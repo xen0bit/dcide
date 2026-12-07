@@ -1,0 +1,22 @@
+# Binaries. Anchored to the repository root so a directory named dcide is not
+# swallowed.
+/dcide
+/dcide.exe
+
+# Compiled test binaries.
+*.test
+
+# GoReleaser output
+/dist/
+
+# Coverage files
+coverage.out
+coverage.html
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+__pycache__/

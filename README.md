@@ -1,1 +1,240 @@
 # dcide
+
+dcide asks typed questions about text, pictures and video, and prints
+calibrated answers. The answers come from
+[LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
+which runs on your own machine, on the CPU or an NVIDIA GPU.
+
+```console
+$ echo "I was charged twice for my order" | dcide "Is this a billing issue?"
+{"answers":{"q1":{"noul":0.974,"type":"noul"}},"input_tokens":58,"seconds":0.49,"device":"cpu"}
+
+$ dcide -f photo.jpg -c "Which animal?" --options cat,dog,bird -a
+cat
+
+$ if git log -1 --format=%B | dcide -e "Does this commit fix a bug?"; then echo bugfix; fi
+```
+
+d1-2B doesn't generate text. It reads the input once and scores each typed
+question in that one pass, so an answer is a probability rather than prose,
+and on a CPU it takes a fraction of a second.
+
+## Install
+
+**apt** (Debian/Ubuntu, amd64 and arm64):
+
+```bash
+sudo curl -fsSL https://xen0bit.github.io/dcide/dcide-archive-keyring.gpg \
+     -o /usr/share/keyrings/dcide-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/dcide-archive-keyring.gpg] https://xen0bit.github.io/dcide stable main" \
+     | sudo tee /etc/apt/sources.list.d/dcide.list
+sudo apt update && sudo apt install dcide
+```
+
+**Release archives** for Linux (amd64, arm64), macOS (Apple silicon) and
+Windows (amd64, arm64), plus `.rpm` and `.apk` packages, are on
+[GitHub Releases](https://github.com/xen0bit/dcide/releases). `checksums.txt`
+is signed with cosign (keyless):
+
+```bash
+cosign verify-blob checksums.txt --signature checksums.txt.sig --certificate checksums.txt.pem \
+  --certificate-identity-regexp 'https://github.com/xen0bit/dcide/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**From source** (Go 1.27+, no cgo):
+
+```bash
+go install github.com/xen0bit/dcide/cmd/dcide@latest
+```
+
+The first question downloads the model (about 2 GB) and ONNX Runtime into
+the user cache directory. To do it ahead of time, run `dcide fetch`; to also
+get the CUDA libraries, run `dcide fetch --gpu`. If pwrq has already
+downloaded the same pinned files, dcide reads them from pwrq's cache. It never
+writes there.
+
+## Input
+
+dcide reads stdin when something is piped in and no `-f` or `--state` is
+given. It works out what the input is from its first bytes:
+
+| input | read as |
+|---|---|
+| text | the state, with a trailing newline dropped |
+| a JSON object or array | a JSON state, key order kept (`-t text` keeps it as text) |
+| PNG, JPEG, GIF, WebP, BMP | a picture |
+| MP4, MOV, M4V, 3GP, MKV, WebM (H.264, HEVC, VP8, VP9, AV1) | a video, 2 frames/s, at least 4 and at most 768 frames |
+
+`-f FILE` adds an input and can be repeated. `-f -` is stdin. `--state TEXT`
+gives the text inline. Each call reads one text or JSON state and any number
+of pictures and videos. `--start`/`--end` choose the seconds of video to read.
+
+## Questions
+
+A bare argument is a yes-or-no ("noul") question. Every other type has its
+own flag, and the modifier flags that follow it shape it. Prefix `NAME=` to
+name a question; unnamed ones are `q1`, `q2`, ... in the order given.
+
+| flag | answer |
+|---|---|
+| `QUESTION`, `-q Q` [`--if-yes T` `--if-no T`] | `{"noul": P(yes)}` |
+| `-c Q -o a -o b=desc` / `--options a,b` [`--multiple`] | `{"choice", "confidence", "probabilities"}` / `{"choices", "probabilities"}` |
+| `--score Q --levels low,mid,high` | `{"score", "confidence", "probabilities", "legend"}` |
+| `-n Q` [`--unit EUR`] | a number read from the input: `{"number", "found", "span", "text", "unit"}` |
+| `-n Q --range 0,100` [`--step 5`] | an estimate: `{"number", "interval": [p10, p90]}` |
+| `--text Q`, `--date Q` | a span read from the input, a date as ISO 8601 |
+| `--box Q`, `--boxes Q` [`--max N`] | edges as fractions of the picture (exactly one picture) |
+
+`--schema` takes the d1 / TypeSafe question object as JSON: inline, from a
+file, or `-` for stdin. A saved request with a `"questions"` member works as
+is. Its questions come after any given with flags.
+
+```bash
+dcide -f ticket.txt -s '{
+  "urgent":  {"type": "noul",   "instructions": "Does this need action today?"},
+  "team":    {"type": "choice", "instructions": "Which team owns it?",
+              "criteria": {"billing": "Charges and refunds", "shipping": "Delivery"}},
+  "amount":  {"type": "number", "instructions": "The amount in dispute", "unit": "USD"}
+}'
+```
+
+## Output
+
+| flag | prints |
+|---|---|
+| (default) | `{"answers": {...}, "input_tokens", "seconds", "device"}`, indented on a terminal |
+| `--raw` | just the answers object |
+| `-a`, `--answer` | one bare value per question per line: P(yes), the choice (`a,b` for multiple), the score, the value read (empty if not found), a box as JSON |
+| `-e`, `--exit-code` | for one yes-or-no: exit 0 when P(yes) ≥ `--threshold` (0.5), else 1; prints nothing unless `-a`/`--raw` is also given |
+
+Errors exit with status 2, as grep's do.
+
+## Batches
+
+`--each` asks the same questions of many inputs. The model is loaded once,
+and results stream out as items finish, so `tail -f` works.
+
+```bash
+find photos -name '*.jpg' | dcide --each paths -e "Is there a dog?"     # the matching files
+find . -name '*.png' -print0 | dcide --each paths -0 -a -c "Shape?" --options circle,square
+tail -f app.log | dcide --each lines -e "Is this worth paging someone for?"
+dcide --each jsonl "Is it a refund request?" < tickets.jsonl          # NDJSON out
+dcide --each files -f a.txt -f b.txt "Is it signed?"
+```
+
+| mode | each item is |
+|---|---|
+| `paths` | a file named on a stdin line: text, JSON, picture or video |
+| `lines` | a stdin line, as text |
+| `jsonl` | a stdin line, as JSON |
+| `files` | each `-f FILE` |
+
+`-f` files and `--state` given beside `paths`, `lines` or `jsonl` go with every
+item: `--each lines -f reference.png` asks each line about the same picture.
+
+| flag | |
+|---|---|
+| `-0`, `--null` | stdin items end in NUL (`find -print0`) |
+| `-j`, `--jobs N` | items in flight (2) |
+| `--unordered` | print as items finish, not in input order |
+| `--fail-fast` | stop at the first failure |
+| `--invert-match` | with `-e`, list the items that are no |
+
+The output is one record per item. By default that is a JSON line,
+`{"input", "answers", "input_tokens", "seconds"}`, or `{"input", "error"}`
+(lines and jsonl add `"line"`). `--raw` drops the timing. `-a` prints
+`input<TAB>answer...`, with tabs and newlines escaped. `-e` prints the inputs
+that are yes, like `grep -l`. The exit status is 0, 1 when `-e` matched
+nothing, or 2 if any item failed; a failed item doesn't stop the rest.
+
+## Keeping the model loaded
+
+Without anything else, each call loads d1-2B (a second or two, and 2–4 GB)
+and frees it on exit. To keep it loaded:
+
+```bash
+dcide load                 # or: dcide load --device cpu --idle-timeout 30m
+echo hi | dcide "Is it a greeting?"   # ~0.3 s instead of ~2.5 s
+dcide status               # "daemon": pid, device, requests, ...
+dcide unload
+```
+
+`dcide load` starts a background `dcide serve` holding the model and waits
+until it is ready. Every call after that uses it automatically, batches
+included. Answers are the same as a call's own model on the same device. It
+stays loaded until `dcide unload`, its `--idle-timeout`, or a reboot.
+
+- A call asking for another `--device`, `--model-dir` or `--ort-lib` than the
+  loaded model's is refused, never quietly given a second model. Use
+  `dcide unload` first, or `--no-daemon` to load one just for that call.
+- `--no-daemon` (or `DCIDE_DAEMON=never`) ignores the loaded model.
+- Load-time settings (`--threads`, `--max-tokens`) are the daemon's; a call's
+  own are ignored.
+- The daemon listens only on a unix socket, readable by you alone, in
+  `$XDG_RUNTIME_DIR/dcide`, or `~/.cache/dcide/run` (macOS: `~/Library/Caches`,
+  Windows: `%LocalAppData%`). Its log is `dcide.log` there.
+  `DCIDE_RUNTIME_DIR` moves the folder; `--socket`/`DCIDE_SOCKET` names the
+  socket, so you can run several.
+- `dcide unload` lets requests in flight finish; `--force` kills it if it
+  won't stop.
+
+To have it loaded from login, the packages install a systemd user unit:
+`systemctl --user enable --now dcide`. On macOS, see
+`contrib/launchd/io.github.xen0bit.dcide.plist` in the release archive.
+
+## Model and runtime
+
+| flag | environment | default |
+|---|---|---|
+| `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else CPU. Also `cpu`, `gpu`, `coreml` (macOS) |
+| `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
+| `--gpu-id` | `DCIDE_GPU_ID` | 0 |
+| `--model-dir` | `DCIDE_MODEL_DIR` | the cache |
+| `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
+| `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime 1.30 |
+| `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
+| `--max-tokens` | `DCIDE_MAX_TOKENS` | 65536 |
+| | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
+| `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
+| `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
+| | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
+| | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
+
+pwrq's `PWRQ_D1_*` names are honoured too, so a machine already set up for
+pwrq works unchanged. `dcide status` reports the loaded model, what is
+cached, the GPU, and where the model would run. It never downloads anything.
+
+Platforms: Linux, macOS and Windows on amd64 or arm64, except Intel Macs,
+which have no ONNX Runtime build. dcide compiles everywhere Go does; on other
+platforms it explains why it can't load the model.
+
+## Development
+
+```bash
+make build        # ./dcide
+make test         # offline: never downloads the model
+make test-model   # also the tests that run the real model, from dcide's or pwrq's cache
+make lint
+make snapshot     # goreleaser dry run into dist/
+```
+
+The d1 runtime in `internal/d1` is vendored from pwrq. See
+[NOTICE.md](NOTICE.md) for what changed and where it came from.
+
+CI (`.github/workflows/ci.yml`) runs:
+
+- tests on Go 1.27 and the latest Go on Linux, and on Go 1.27 on macOS and
+  Windows;
+- gofmt, vet, golangci-lint and govulncheck;
+- a cross-build of every target;
+- a release dry run that builds the packages and a signed apt repository,
+  then reads that repository with apt.
+
+Pushing a `v*` tag runs `release.yml`, which runs GoReleaser and then
+publishes the apt repository to GitHub Pages. That needs two things set up
+once:
+
+- an `APT_SIGNING_KEY` secret: an armored GPG private key with no passphrase;
+- Pages enabled with the source set to "GitHub Actions" (the workflow enables
+  it on its first run).

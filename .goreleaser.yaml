@@ -1,0 +1,137 @@
+# GoReleaser configuration for dcide, adapted from pwrq's.
+# https://goreleaser.com  —  docs for every stanza below.
+#
+# Local usage:
+#   goreleaser check                      # validate this file
+#   goreleaser build --snapshot --clean   # build binaries without releasing
+#   goreleaser release --snapshot --clean # full pipeline dry-run (no publish)
+#   goreleaser release --clean            # real release (needs a git tag + GITHUB_TOKEN)
+#
+# dcide is CGO-free: ONNX Runtime is loaded at run time through purego, and the
+# video decoders are pure Go, so every target cross-compiles from one runner.
+#
+# Targets are the platforms d1-2B can actually run on - those with an ONNX
+# Runtime build pinned in internal/d1/assets/d1.lock.json: linux, macOS and
+# Windows on arm64, linux and Windows on amd64. There is no darwin/amd64
+# onnxruntime wheel, so an Intel Mac build would only ever say it cannot run;
+# it is left out rather than shipped broken. The ort package still compiles
+# everywhere else (see the cross job in ci.yml), it just cannot load a runtime.
+
+version: 2
+
+project_name: dcide
+
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+
+builds:
+  - id: dcide
+    binary: dcide
+    main: ./cmd/dcide
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: darwin
+        goarch: amd64
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .ShortCommit }}
+
+archives:
+  - id: dcide
+    ids: [dcide]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - NOTICE.md
+      - contrib/**/*
+
+# Linux packages, amd64 and arm64 only: those are the Linux architectures
+# ONNX Runtime ships for, so they are the only ones where dcide answers.
+nfpms:
+  - id: dcide
+    package_name: dcide
+    ids: [dcide]
+    vendor: dcide
+    homepage: https://github.com/xen0bit/dcide
+    maintainer: Remy <21974988+xen0bit@users.noreply.github.com>
+    description: |-
+      Typed questions about text, pictures and video, answered locally.
+      dcide pipes text, an image or a video into LiquidAI's d1-2B decision
+      model and prints calibrated answers: yes-or-no probabilities, choices,
+      scores, numbers, dates, spans and bounding boxes. The model (about 2 GB)
+      and ONNX Runtime are downloaded on first use, or with `dcide fetch`.
+    formats: [deb, rpm, apk]
+    bindir: /usr/bin
+    contents:
+      - src: README.md
+        dst: /usr/share/doc/dcide/README.md
+      - src: NOTICE.md
+        dst: /usr/share/doc/dcide/NOTICE.md
+      # A user unit for keeping the model loaded from login, installed but
+      # not enabled: `systemctl --user enable --now dcide`.
+      - src: contrib/systemd/dcide.service
+        dst: /usr/lib/systemd/user/dcide.service
+        file_info:
+          mode: 0644
+
+checksum:
+  name_template: "checksums.txt"
+
+# Cosign keyless signing of the checksum file, via GitHub's OIDC identity. One
+# signature over checksums.txt covers every artifact it lists. This is separate
+# from the GPG key that signs the apt repository (APT_SIGNING_KEY): apt only
+# understands OpenPGP.
+signs:
+  - cmd: cosign
+    certificate: "${artifact}.pem"
+    args:
+      - "sign-blob"
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
+# A CycloneDX SBOM per binary.
+sboms:
+  - artifacts: binary
+    documents:
+      - "{{ .Binary }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}.sbom.json"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
+
+release:
+  draft: false
+  prerelease: auto
+  footer: |
+    ## apt (amd64, arm64)
+
+    ```bash
+    sudo curl -fsSL https://xen0bit.github.io/dcide/dcide-archive-keyring.gpg \
+         -o /usr/share/keyrings/dcide-archive-keyring.gpg
+    echo "deb [signed-by=/usr/share/keyrings/dcide-archive-keyring.gpg] https://xen0bit.github.io/dcide stable main" \
+         | sudo tee /etc/apt/sources.list.d/dcide.list
+    sudo apt update && sudo apt install dcide
+    ```

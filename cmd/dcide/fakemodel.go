@@ -1,0 +1,20 @@
+//go:build dcide_fakemodel
+
+package main
+
+import (
+	"context"
+
+	"github.com/xen0bit/dcide/internal/cli"
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/fakemodel"
+)
+
+// A dcide_fakemodel build answers with internal/fakemodel instead of d1-2B:
+// the end-to-end tests run the real binary, daemon and all, without a
+// two-gigabyte model. Never released.
+func init() {
+	openModel = func(ctx context.Context, o d1.Options) (cli.Model, error) {
+		return fakemodel.Open(ctx, o)
+	}
+}

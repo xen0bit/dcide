@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps d1-2B loaded for your user from login, so every dcide call skips
+  loading it. Put dcide on the path below, copy this file to
+  ~/Library/LaunchAgents/, and
+
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.xen0bit.dcide.plist
+
+  `launchctl bootout gui/$(id -u)/io.github.xen0bit.dcide` stops it. KeepAlive
+  restarts it only if it crashes, so `dcide unload` stays unloaded.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.xen0bit.dcide</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/dcide</string>
+    <string>serve</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/dcide.log</string>
+</dict>
+</plist>
