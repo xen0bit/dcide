@@ -37,12 +37,12 @@ jobs:
         # below go.mod's floor.
         go: ["1.27", "1.x"]
         os: [ubuntu-latest]
-        # dcide ships for macOS and Windows too, and its file locking, library
-        # loading and temporary-file handling differ there, so the pinned
-        # toolchain runs the suite on both as well.
+        # dcide ships for Windows too, and its file locking, library loading
+        # and temporary-file handling differ there, so the pinned toolchain
+        # runs the suite there as well. No macOS leg: no macOS runner picks
+        # jobs up for this repository; the cross-build job still compiles
+        # darwin/arm64.
         include:
-          - go: "1.27"
-            os: macos-latest
           - go: "1.27"
             os: windows-latest
     steps:

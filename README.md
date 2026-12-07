@@ -224,8 +224,7 @@ The d1 runtime in `internal/d1` is vendored from pwrq. See
 
 CI (`.github/workflows/ci.yml`) runs:
 
-- tests on Go 1.27 and the latest Go on Linux, and on Go 1.27 on macOS and
-  Windows;
+- tests on Go 1.27 and the latest Go on Linux, and on Go 1.27 on Windows;
 - gofmt, vet, golangci-lint and govulncheck;
 - a cross-build of every target;
 - a release dry run that builds the packages and a signed apt repository,
