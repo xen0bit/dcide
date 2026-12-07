@@ -1,0 +1,93 @@
+CURRENT_REVISION := $(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION          := $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
+LDFLAGS          := -s -w -X main.version=$(VERSION) -X main.commit=$(CURRENT_REVISION)
+
+.PHONY: all
+all: build
+
+.PHONY: build
+build:
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o dcide ./cmd/dcide
+
+.PHONY: install
+install:
+	CGO_ENABLED=0 go install -trimpath -ldflags="$(LDFLAGS)" ./cmd/dcide
+
+# Tests never download the model: DCIDE_OFFLINE makes one that tries fail.
+# The model's own tests run when DCIDE_TEST_D1_DIR and DCIDE_TEST_ORT_LIB
+# name a copy (see test-model).
+.PHONY: test
+test:
+	DCIDE_OFFLINE=1 go test -race -timeout 30m ./...
+
+.PHONY: test-short
+test-short:
+	DCIDE_OFFLINE=1 go test -short ./...
+
+# test-model runs the model-gated tests against dcide's (or pwrq's) cache.
+# `dcide fetch` first if neither has the model.
+.PHONY: test-model
+test-model:
+	@ucache=$$(dirname "$$(go env GOCACHE)"); \
+	for cache in "$$DCIDE_CACHE_DIR" "$$ucache/dcide/d1" "$$ucache/pwrq/d1"; do \
+		dir=$$(ls -d "$$cache"/models/*/* 2>/dev/null | head -1); \
+		lib=$$(ls "$$cache"/runtime/*-cpu/*onnxruntime*.so* "$$cache"/runtime/*-cpu/*onnxruntime*.dylib "$$cache"/runtime/*-cpu/onnxruntime.dll 2>/dev/null | head -1); \
+		if [ -n "$$dir" ] && [ -n "$$lib" ]; then break; fi; \
+	done; \
+	test -n "$$dir" -a -n "$$lib" || { echo "no cached model: run dcide fetch"; exit 1; }; \
+	echo "model $$dir"; echo "runtime $$lib"; \
+	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
+
+.PHONY: test-coverage
+test-coverage:
+	DCIDE_OFFLINE=1 go test -coverprofile=coverage.out ./...
+	go tool cover -html=coverage.out -o coverage.html
+
+.PHONY: lint
+lint:
+	go vet ./...
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run ./...; \
+	else echo "golangci-lint not installed; skipped"; fi
+
+.PHONY: fmt
+fmt:
+	go fmt ./...
+
+# d1.lock re-pins internal/d1/assets/d1.lock.json against Hugging Face and
+# PyPI.
+.PHONY: d1.lock
+d1.lock:
+	go run ./internal/tools/d1assets lock
+
+# d1.fixtures regenerates internal/d1/testdata from d1-2B's own Python code. It
+# needs that checkpoint, its ONNX export and a Python environment with
+# transformers, torch, torchvision and onnxruntime; see the scripts.
+.PHONY: d1.fixtures
+d1.fixtures:
+	@test -n "$(D1_SNAPSHOT)" -a -n "$(D1_ONNX)" -a -n "$(PYTHON)" || \
+		(echo "set D1_SNAPSHOT, D1_ONNX and PYTHON" && exit 1)
+	$(PYTHON) internal/tools/d1fixtures/tokenizer_fixtures.py $(D1_ONNX)/tokenizer.json internal/d1/testdata/tokenizer_fixtures.json
+	$(PYTHON) internal/tools/d1fixtures/parsing_fixtures.py $(D1_SNAPSHOT) internal/d1/testdata/parsing_fixtures.json
+	$(PYTHON) internal/tools/d1fixtures/reference.py $(D1_SNAPSHOT) $(D1_ONNX) internal/d1/testdata
+	$(PYTHON) internal/tools/d1fixtures/vision_fixtures.py $(D1_SNAPSHOT) internal/d1/testdata
+
+.PHONY: snapshot
+snapshot:
+	goreleaser release --snapshot --clean --skip=sign,publish,announce
+
+.PHONY: clean
+clean:
+	rm -f dcide dcide.exe coverage.out coverage.html
+	rm -rf dist
+	go clean ./...
+
+.PHONY: help
+help:
+	@echo "make build        - build ./dcide"
+	@echo "make install      - go install dcide"
+	@echo "make test         - offline tests (no model download)"
+	@echo "make test-model   - also run the tests that need the real model"
+	@echo "make lint         - go vet and golangci-lint"
+	@echo "make snapshot     - goreleaser dry run into dist/"
+	@echo "make d1.lock      - re-pin the model and runtime downloads"
+	@echo "make d1.fixtures  - regenerate internal/d1/testdata from d1-2B's Python code"

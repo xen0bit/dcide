@@ -1,0 +1,23 @@
+# Keeps d1-2B loaded for your user from login, so every dcide call skips
+# loading it. Installed disabled; turn it on with
+#
+#   systemctl --user enable --now dcide
+#
+# and off with `systemctl --user disable --now dcide` (or `dcide unload`,
+# which this unit does not restart after, since that is a clean exit).
+# Model flags go on ExecStart, e.g. `dcide serve --device cpu`; edit with
+# `systemctl --user edit dcide`.
+[Unit]
+Description=dcide: d1-2B decision model, kept loaded
+Documentation=https://github.com/xen0bit/dcide
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dcide serve
+# The same folder `dcide` looks in when XDG_RUNTIME_DIR is set.
+Environment=DCIDE_RUNTIME_DIR=%t/dcide
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

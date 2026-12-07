@@ -1,0 +1,534 @@
+// Package cli is dcide's command line: typed questions about text, pictures
+// and video, answered by LiquidAI's d1-2B decision model on this machine.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/spf13/pflag"
+
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/prompt"
+	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/input"
+)
+
+// Exit statuses, as grep has them: --exit-code's yes and no, and trouble.
+const (
+	ExitOK    = 0
+	ExitNo    = 1
+	ExitError = 2
+)
+
+// Model is what dcide asks: a loaded d1.Model, or a fake in tests.
+type Model = engine.Model
+
+// Opener loads a model.
+type Opener func(ctx context.Context, o d1.Options) (Model, error)
+
+// OpenD1 loads d1-2B, downloading it on first use.
+func OpenD1(ctx context.Context, o d1.Options) (Model, error) {
+	m, err := d1.Open(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Env is the world a run sees.
+type Env struct {
+	Stdin     io.Reader
+	Stdout    io.Writer
+	Stderr    io.Writer
+	StdinTTY  bool // stdin is a terminal: nothing was piped in
+	StdoutTTY bool
+	StderrTTY bool
+	Open      Opener
+	Version   string
+	// Exe is this program, which `dcide load` starts again as the daemon.
+	Exe string
+}
+
+// SystemEnv is the process's own stdin, stdout and stderr.
+func SystemEnv(version string) Env {
+	return Env{
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		StdinTTY: isTerminal(os.Stdin), StdoutTTY: isTerminal(os.Stdout), StderrTTY: isTerminal(os.Stderr),
+		Open: OpenD1, Version: version, Exe: executable(),
+	}
+}
+
+func executable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return os.Args[0]
+	}
+	return exe
+}
+
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// usageError is a mistake on the command line: it is reported with a
+// pointer to --help.
+type usageError struct{ error }
+
+func usagef(format string, args ...any) error { return usageError{fmt.Errorf(format, args...)} }
+
+// Main runs dcide with args (without the program name) and returns its exit
+// status.
+func Main(args []string, env Env) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	code, err := run(ctx, args, env)
+	if err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return ExitOK
+		}
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: %v\n", err)
+		var ue usageError
+		if errors.As(err, &ue) {
+			_, _ = fmt.Fprintln(env.Stderr, "Run 'dcide --help' for usage.")
+		}
+		return ExitError
+	}
+	return code
+}
+
+func run(ctx context.Context, args []string, env Env) (int, error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "fetch":
+			return ExitOK, runFetch(ctx, args[1:], env)
+		case "status":
+			return ExitOK, runStatus(ctx, args[1:], env)
+		case "load":
+			return ExitOK, runLoad(ctx, args[1:], env)
+		case "unload":
+			return ExitOK, runUnload(ctx, args[1:], env)
+		case "serve":
+			return ExitOK, runServe(ctx, args[1:], env)
+		case "version":
+			_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
+			return ExitOK, nil
+		case "help":
+			_, _ = fmt.Fprint(env.Stdout, usage)
+			return ExitOK, nil
+		}
+	}
+	return ask(ctx, args, env)
+}
+
+// options are the flags of an ask.
+type options struct {
+	qs     questions
+	schema string
+
+	files    []string
+	state    string
+	hasState bool
+	kind     string
+	start    float64
+	end      float64
+
+	daemon   string
+	noDaemon bool
+	socket   string
+
+	each      string
+	null      bool
+	jobs      int
+	unordered bool
+	failFast  bool
+	invert    bool
+
+	raw       bool
+	answer    bool
+	exitCode  bool
+	threshold float64
+
+	model        modelFlags
+	setSize      int
+	uncalibrated bool
+	scoreReadout string
+	abstainBelow float64
+
+	help, version bool
+}
+
+// modelFlags say where the model comes from and what it runs on; unset, the
+// DCIDE_* environment decides.
+type modelFlags struct {
+	device, modelDir, cacheDir, ortLib string
+	threads, gpuID, maxTokens          int
+	offline, fetchGPU, verbose         bool
+}
+
+func (m *modelFlags) register(fs *pflag.FlagSet) {
+	fs.StringVar(&m.device, "device", "", "auto, cpu, gpu (CUDA) or coreml (default $DCIDE_DEVICE, else auto)")
+	fs.IntVar(&m.threads, "threads", 0, "CPU threads for inference (default: ONNX Runtime's choice)")
+	fs.IntVar(&m.gpuID, "gpu-id", 0, "which CUDA device to use")
+	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the d1-2B ONNX files, used as is")
+	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
+	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
+	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")
+	fs.BoolVar(&m.offline, "offline", false, "never download; fail if the model is not cached")
+	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download the CUDA stack (several GB)")
+	fs.BoolVarP(&m.verbose, "verbose", "v", false, "say what is loaded and where it runs, on stderr")
+}
+
+// apply lays the flags that were given over the environment's options.
+func (m *modelFlags) apply(fs *pflag.FlagSet, o d1.Options) d1.Options {
+	set := func(name string) bool { f := fs.Lookup(name); return f != nil && f.Changed }
+	if set("device") {
+		o.Device = m.device
+	}
+	if set("threads") {
+		o.Threads = m.threads
+	}
+	if set("gpu-id") {
+		o.GPUID = m.gpuID
+	}
+	if set("model-dir") {
+		o.ModelDir = m.modelDir
+	}
+	if set("cache-dir") {
+		o.CacheDir = m.cacheDir
+	}
+	if set("ort-lib") {
+		o.ORTLib = m.ortLib
+	}
+	if set("max-tokens") {
+		o.MaxTokens = m.maxTokens
+	}
+	if m.offline {
+		o.Offline = true
+	}
+	if m.fetchGPU {
+		o.FetchGPU = true
+	}
+	return o
+}
+
+// funcValue is a flag whose every use calls set: how question flags keep
+// the order they were given in.
+type funcValue struct {
+	set func(string) error
+	typ string
+}
+
+func (f funcValue) String() string     { return "" }
+func (f funcValue) Set(s string) error { return f.set(s) }
+func (f funcValue) Type() string       { return f.typ }
+
+func newFlags(o *options) *pflag.FlagSet {
+	fs := pflag.NewFlagSet("dcide", pflag.ContinueOnError)
+	fs.SetInterspersed(true)
+	fs.SortFlags = false
+	fs.Usage = func() {}
+
+	question := func(name, short, typ, help string) {
+		fs.VarP(funcValue{func(v string) error { o.qs.add("--"+name, typ, v); return nil }, "question"}, name, short, help)
+	}
+	question("noul", "q", prompt.Noul, "a yes-or-no question: answers the probability of yes")
+	question("choice", "c", prompt.Choice, "pick one of the --option values that follow it")
+	question("score", "", prompt.Score, "rate on the --levels that follow it, lowest first")
+	question("number", "n", prompt.Number, "read a number from the input (or estimate one with --range)")
+	question("text", "", prompt.Text, "read a span of text from the input")
+	question("date", "", prompt.Date, "read a date from the input")
+	question("box", "", prompt.Box, "locate one thing in the picture")
+	question("boxes", "", prompt.Boxes, "locate every such thing in the picture")
+
+	modifier := func(name, short, typ, help string, f func(*spec, string) error) *pflag.Flag {
+		return fs.VarPF(funcValue{func(v string) error {
+			return o.qs.modify(func(s *spec) error { return f(s, v) })
+		}, typ}, name, short, help)
+	}
+	modifier("option", "o", "name[=desc]", "a --choice option, with what it means", addOption)
+	modifier("options", "", "a,b,c", "several --choice options at once", func(s *spec, v string) error {
+		for _, name := range splitList(v) {
+			if err := addOption(s, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	modifier("multiple", "", "bool", "the --choice may pick any number of its options", func(s *spec, v string) error {
+		if err := needType("--multiple", s, prompt.Choice); err != nil {
+			return err
+		}
+		s.multiple = v != "false"
+		return nil
+	}).NoOptDefVal = "true"
+	modifier("levels", "", "a,b,c", "a --score's levels, lowest first", func(s *spec, v string) error {
+		if err := needType("--levels", s, prompt.Score); err != nil {
+			return err
+		}
+		s.levels = append(s.levels, splitList(v)...)
+		return nil
+	})
+	modifier("level", "", "text", "one --score level (repeat, lowest first)", func(s *spec, v string) error {
+		if err := needType("--level", s, prompt.Score); err != nil {
+			return err
+		}
+		s.levels = append(s.levels, v)
+		return nil
+	})
+	modifier("if-yes", "", "text", "what yes means, for a --noul", func(s *spec, v string) error {
+		if err := needType("--if-yes", s, prompt.Noul); err != nil {
+			return err
+		}
+		s.ifYes = &v
+		return nil
+	})
+	modifier("if-no", "", "text", "what no means, for a --noul", func(s *spec, v string) error {
+		if err := needType("--if-no", s, prompt.Noul); err != nil {
+			return err
+		}
+		s.ifNo = &v
+		return nil
+	})
+	modifier("unit", "", "unit", "a --number's unit", func(s *spec, v string) error {
+		if err := needType("--unit", s, prompt.Number); err != nil {
+			return err
+		}
+		s.unit = &v
+		return nil
+	})
+	modifier("range", "", "low,high", "estimate a --number between these bounds", setRange)
+	modifier("step", "", "number", "an estimate's step within its --range", func(s *spec, v string) error {
+		if err := needType("--step", s, prompt.Number); err != nil {
+			return err
+		}
+		f, err := parseNumber("--step", v)
+		s.step = f
+		return err
+	})
+	modifier("max", "", "n", "the most --boxes to find (1-16)", func(s *spec, v string) error {
+		if err := needType("--max", s, prompt.Boxes); err != nil {
+			return err
+		}
+		// A whole number, kept an int: sent to a daemon as 3.0, a float
+		// would not read back as one.
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("--max is a whole number, not %q", v)
+		}
+		s.max = n
+		return nil
+	})
+
+	fs.StringVarP(&o.schema, "schema", "s", "", "questions as JSON: inline, a file, or - for stdin")
+
+	fs.StringArrayVarP(&o.files, "file", "f", nil, "an input file: text, JSON, a picture or a video (repeat; - is stdin)")
+	fs.VarP(funcValue{func(v string) error { o.state, o.hasState = v, true; return nil }, "text"}, "state", "", "the text to ask about, given inline")
+	fs.StringVarP(&o.kind, "type", "t", "auto", "what stdin is: auto, text, json, image or video")
+	fs.Float64Var(&o.start, "start", 0, "read videos from this many seconds in")
+	fs.Float64Var(&o.end, "end", 0, "read videos up to this many seconds in (0: the end)")
+
+	fs.BoolVar(&o.raw, "raw", false, "print only the answers object")
+	fs.BoolVarP(&o.answer, "answer", "a", false, "print each answer's bare value, one a line")
+	fs.BoolVarP(&o.exitCode, "exit-code", "e", false, "one noul question: exit 0 for yes, 1 for no, and print nothing unless asked")
+	fs.Float64Var(&o.threshold, "threshold", 0.5, "the probability of yes --exit-code counts as yes")
+
+	fs.IntVar(&o.setSize, "set-size", 0, "questions read together in one pass (default 16, as trained)")
+	fs.BoolVar(&o.uncalibrated, "uncalibrated", false, "skip the model's calibration")
+	fs.StringVar(&o.scoreReadout, "score-readout", "", "how a score reads its level: median (default), mean or argmax")
+	fs.Float64Var(&o.abstainBelow, "abstain-below", 0, "pick a choice's \"I don't know\" option below this confidence")
+	o.model.register(fs)
+
+	defDaemon := os.Getenv("DCIDE_DAEMON")
+	if defDaemon == "" {
+		defDaemon = daemonAuto
+	}
+	fs.StringVar(&o.daemon, "daemon", defDaemon, "auto: use the loaded model when there is one; never: always load one for this call")
+	fs.BoolVar(&o.noDaemon, "no-daemon", false, "same as --daemon never")
+	fs.StringVar(&o.socket, "socket", "", "the loaded model's socket (default $DCIDE_SOCKET, else the runtime folder)")
+
+	fs.StringVar(&o.each, "each", "", "ask of many inputs: paths, lines or jsonl from stdin, or files (each -f)")
+	fs.BoolVarP(&o.null, "null", "0", false, "with --each, stdin items end in NUL, as find -print0 writes them")
+	fs.IntVarP(&o.jobs, "jobs", "j", 2, "with --each, items in flight at once")
+	fs.BoolVar(&o.unordered, "unordered", false, "with --each, print results as they finish rather than in input order")
+	fs.BoolVar(&o.failFast, "fail-fast", false, "with --each, stop at the first item that fails")
+	fs.BoolVar(&o.invert, "invert-match", false, "with --each and --exit-code, list the inputs that are no")
+
+	fs.BoolVarP(&o.help, "help", "h", false, "show this help")
+	fs.BoolVarP(&o.version, "version", "V", false, "print the version")
+	return fs
+}
+
+// stdinReader reads stdin once, however many things want it.
+type stdinReader struct {
+	r    io.Reader
+	once sync.Once
+	data []byte
+	err  error
+	used string // what read it, so a second use can be refused
+}
+
+func (s *stdinReader) read(by string) ([]byte, error) {
+	if s.used != "" && s.used != by {
+		return nil, usagef("stdin is already %s; it can be only one thing", s.used)
+	}
+	s.used = by
+	s.once.Do(func() { s.data, s.err = io.ReadAll(s.r) })
+	return s.data, s.err
+}
+
+func ask(ctx context.Context, args []string, env Env) (int, error) {
+	var o options
+	fs := newFlags(&o)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			_, _ = fmt.Fprint(env.Stdout, usage)
+			return ExitOK, err
+		}
+		return ExitError, usageError{err}
+	}
+	if o.help {
+		_, _ = fmt.Fprint(env.Stdout, usage)
+		return ExitOK, nil
+	}
+	if o.version {
+		_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
+		return ExitOK, nil
+	}
+	for _, a := range fs.Args() {
+		o.qs.addPositional(a)
+	}
+	stdin := &stdinReader{r: env.Stdin}
+
+	// Questions.
+	var sc *schema
+	if o.schema != "" {
+		var err error
+		if sc, err = readSchema(o.schema, func() ([]byte, error) { return stdin.read("the --schema") }); err != nil {
+			return ExitError, err
+		}
+	}
+	qs, schemaObj, err := o.qs.build(sc)
+	if err != nil {
+		return ExitError, usageError{err}
+	}
+	if len(qs) == 0 {
+		return ExitError, usagef("no question: give one as an argument, or with --choice, --score, ... or --schema")
+	}
+	if o.exitCode && (len(qs) != 1 || qs[0].Question.Type != prompt.Noul) {
+		return ExitError, usageError{errExitCode}
+	}
+	if o.raw && o.answer {
+		return ExitError, usagef("--raw and --answer are two different outputs; pick one")
+	}
+	schemaRaw, err := schemaJSON(schemaObj)
+	if err != nil {
+		return ExitError, err
+	}
+	kind, err := input.ParseKind(o.kind)
+	if err != nil {
+		return ExitError, usageError{err}
+	}
+	jobOf := func(sources []input.Source) work {
+		j := engine.Job{Questions: qs, Sources: sources, Input: input.Options{Start: o.start, End: o.end},
+			Options: engine.Options{SetSize: o.setSize, Uncalibrated: o.uncalibrated, ScoreReadout: o.scoreReadout}}
+		if fs.Lookup("abstain-below").Changed {
+			j.Options.AbstainBelow = &o.abstainBelow
+		}
+		return work{job: j, schema: schemaRaw}
+	}
+	if o.each != "" {
+		return runBatch(ctx, env, &o, fs, stdin, kind, jobOf)
+	}
+
+	// Inputs: stdin when it was piped and nothing else names an input, the
+	// files in order, and --state.
+	var sources []input.Source
+	explicitStdin := false
+	for _, f := range o.files {
+		if f == "-" {
+			explicitStdin = true
+		}
+	}
+	if !explicitStdin && len(o.files) == 0 && !o.hasState && !env.StdinTTY && stdin.used == "" {
+		data, err := stdin.read("the input")
+		if err != nil {
+			return ExitError, fmt.Errorf("reading stdin: %w", err)
+		}
+		if len(strings.TrimSpace(string(data))) > 0 {
+			sources = append(sources, input.Source{Name: "stdin", Data: data, Kind: kind})
+		}
+	}
+	for _, f := range o.files {
+		if f == "-" {
+			data, err := stdin.read("the input")
+			if err != nil {
+				return ExitError, err
+			}
+			sources = append(sources, input.Source{Name: "stdin", Data: data, Kind: kind})
+			continue
+		}
+		sources = append(sources, input.Source{Name: f, Path: f})
+	}
+	if o.hasState {
+		sources = append(sources, input.Source{Name: "--state", Data: []byte(o.state)})
+	}
+	if len(sources) == 0 {
+		return ExitError, usagef("nothing to ask about: pipe text, a picture or a video into dcide, or give -f FILE or --state TEXT")
+	}
+
+	// The model: the loaded one, or one of this call's own.
+	a, err := chooseAsker(ctx, env, &o, fs)
+	if err != nil {
+		return ExitError, err
+	}
+	defer a.close()
+	res, err := a.ask(ctx, jobOf(sources))
+	if err != nil {
+		var ie *engine.InputError
+		if errors.As(err, &ie) && errors.Is(err, engine.ErrNothingToAsk) {
+			return ExitError, usageError{err}
+		}
+		return ExitError, err
+	}
+	answers, err := res.MarshalAnswers()
+	if err != nil {
+		return ExitError, err
+	}
+
+	switch {
+	case o.answer:
+		for _, n := range res.Names {
+			s, err := scalar(res.Answers[n])
+			if err != nil {
+				return ExitError, fmt.Errorf("answer %q: %w", n, err)
+			}
+			_, _ = fmt.Fprintln(env.Stdout, s)
+		}
+	case o.raw:
+		if err := writeJSON(env.Stdout, json.RawMessage(answers), env.StdoutTTY); err != nil {
+			return ExitError, err
+		}
+	case o.exitCode:
+		// grep -q: the status is the answer.
+	default:
+		out := envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}
+		if err := writeJSON(env.Stdout, out, env.StdoutTTY); err != nil {
+			return ExitError, err
+		}
+	}
+	if o.exitCode {
+		return verdict(res.Answers[res.Names[0]], o.threshold)
+	}
+	return ExitOK, nil
+}

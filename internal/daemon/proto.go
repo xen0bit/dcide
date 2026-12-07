@@ -1,0 +1,128 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/engine"
+)
+
+// ProtocolVersion changes when a client and a daemon of different versions
+// could no longer understand each other. A client refuses a daemon that
+// speaks another, rather than guess.
+const ProtocolVersion = 1
+
+// Daemon states.
+const (
+	StateLoading  = "loading"
+	StateReady    = "ready"
+	StateError    = "error"
+	StateStopping = "stopping"
+)
+
+// ModelOptions are what the daemon was loaded with: what decides whether it
+// can serve a client that asks for a particular device or model.
+type ModelOptions struct {
+	Device    string `json:"device"`
+	ModelDir  string `json:"model_dir,omitempty"`
+	ORTLib    string `json:"ort_lib,omitempty"`
+	Threads   int    `json:"threads,omitempty"`
+	GPUID     int    `json:"gpu_id,omitempty"`
+	MaxTokens int    `json:"max_tokens,omitempty"`
+}
+
+// OptionsOf is o as the daemon reports it.
+func OptionsOf(o d1.Options) ModelOptions {
+	dev := o.Device
+	if dev == "" {
+		dev = d1.Auto
+	}
+	return ModelOptions{Device: dev, ModelDir: o.ModelDir, ORTLib: o.ORTLib, Threads: o.Threads, GPUID: o.GPUID, MaxTokens: o.MaxTokens}
+}
+
+// Fetch is a download in progress while the daemon loads.
+type Fetch struct {
+	File  string `json:"file"`
+	Done  int64  `json:"done"`
+	Total int64  `json:"total"`
+}
+
+// Status is GET /v1/status.
+type Status struct {
+	Version     string       `json:"version"`
+	Protocol    int          `json:"protocol"`
+	PID         int          `json:"pid"`
+	State       string       `json:"state"`
+	Error       string       `json:"error,omitempty"`
+	Fetch       *Fetch       `json:"fetch,omitempty"`
+	Options     ModelOptions `json:"options"`
+	Info        *d1.Info     `json:"info,omitempty"`
+	Started     time.Time    `json:"started"`
+	LastUsed    time.Time    `json:"last_used"`
+	Requests    int64        `json:"requests"`
+	InFlight    int64        `json:"in_flight"`
+	IdleTimeout string       `json:"idle_timeout,omitempty"`
+	Paths       Paths        `json:"paths"`
+}
+
+// Input is one input of a request: a file the daemon reads, or bytes sent
+// along (base64 in the JSON).
+type Input struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+	Data []byte `json:"data,omitempty"`
+	Kind string `json:"kind,omitempty"`
+}
+
+// AskRequest is POST /v1/ask.
+type AskRequest struct {
+	// Questions is the d1 question object, name to question, in order.
+	Questions json.RawMessage `json:"questions"`
+	Inputs    []Input         `json:"inputs"`
+	Start     float64         `json:"start,omitempty"`
+	End       float64         `json:"end,omitempty"`
+	engine.Options
+}
+
+// AskResponse is a successful POST /v1/ask.
+type AskResponse struct {
+	// Answers is name to answer, in the questions' order.
+	Answers     json.RawMessage `json:"answers"`
+	InputTokens int             `json:"input_tokens"`
+	Seconds     float64         `json:"seconds"`
+	Device      string          `json:"device"`
+	Fallback    string          `json:"fallback,omitempty"`
+}
+
+// Error codes.
+const (
+	CodeBadRequest = "bad_request" // the request itself is malformed
+	CodeInput      = "input"       // an input could not be read
+	CodeModel      = "model"       // the model failed, or could not load
+	CodeStopping   = "stopping"    // the daemon is unloading
+	CodeCanceled   = "canceled"
+)
+
+// Error is a failed request, as the daemon reports it.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+type errorBody struct {
+	Error *Error `json:"error"`
+}
+
+// IsInput reports whether err is a request's input being unreadable.
+func IsInput(err error) bool {
+	e, ok := err.(*Error)
+	return ok && e.Code == CodeInput
+}
+
+func errorf(code, format string, args ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}

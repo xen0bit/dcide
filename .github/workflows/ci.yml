@@ -1,0 +1,257 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref (e.g. rapid PR pushes).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# The d1-2B decision model is two gigabytes. No test may fetch it: one that
+# reaches for it fails offline instead, which is how a test that meant to stay
+# on the fast path but did not is caught here rather than costing every run a
+# download. The model's own tests skip unless DCIDE_TEST_D1_DIR and
+# DCIDE_TEST_ORT_LIB name a copy; its prompt, tokenizer, vision and readout
+# are checked against fixtures.
+env:
+  DCIDE_OFFLINE: "1"
+
+jobs:
+  test:
+    name: test (go ${{ matrix.go }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        # Pinned + latest, so upcoming-toolchain breakage is caught before it
+        # lands on users. check-latest is load-bearing for the "1.x" leg:
+        # setup-go's manifest lags go.dev, and a stale "1.x" could resolve
+        # below go.mod's floor.
+        go: ["1.27", "1.x"]
+        os: [ubuntu-latest]
+        # dcide ships for Windows too, and its file locking, library loading
+        # and temporary-file handling differ there, so the pinned toolchain
+        # runs the suite there as well. No macOS leg: no macOS runner picks
+        # jobs up for this repository; the cross-build job still compiles
+        # darwin/arm64.
+        include:
+          - go: "1.27"
+            os: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+          cache: true
+
+      - name: Verify go.mod is tidy
+        if: runner.os == 'Linux'
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Test
+        run: go test -race -timeout 30m ./...
+
+  lint:
+    name: lint & vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Exactly 1.27.0, not "1.27": golangci-lint v2.13.1 cannot typecheck
+      # against 1.27.2's export data. Move this with the linter, not before it.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.0"
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted=$(find . -name '*.go' -not -path '*/testdata/*' -print0 | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          # Pinned, not "latest": a linter that moves on its own schedule turns
+          # a green build red without a change on our side.
+          version: v2.13.1
+
+  # Compile every release target, and the platforms d1 cannot run on as well:
+  # there internal/d1/ort builds its unsupported stub, and a change that only
+  # compiles where ONNX Runtime does would otherwise surface as a broken
+  # `go install` on someone's Raspberry Pi.
+  cross:
+    name: cross-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Build every target
+        run: |
+          set -euo pipefail
+          # goos/goarch/extra-env. The first five are what .goreleaser.yaml
+          # releases; the rest only have to compile.
+          targets=(
+            "linux/amd64/" "linux/arm64/" "darwin/arm64/" "windows/amd64/" "windows/arm64/"
+            "darwin/amd64/" "linux/arm/GOARM=7" "linux/386/GO386=softfloat"
+            "linux/riscv64/" "linux/ppc64le/" "linux/s390x/" "freebsd/amd64/"
+          )
+          fail=0
+          for t in "${targets[@]}"; do
+            IFS=/ read -r goos goarch extra <<< "$t"
+            if env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" $extra \
+                 go build -o /dev/null ./cmd/dcide; then
+              echo "ok    $goos/$goarch $extra"
+            else
+              echo "::error::$goos/$goarch ($extra) failed to build"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # govulncheck reports the standard-library version it is run under, so
+      # it is pinned to a patched release rather than whatever "1.27" resolves
+      # to. Step env beats setup-go's exported GOTOOLCHAIN=local.
+      - name: Run govulncheck
+        env:
+          GOTOOLCHAIN: go1.27.4
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  # A release is a bad place to find out the packaging config is wrong, so the
+  # whole publishing path runs on every pull request: build the real
+  # artifacts, build the real repository from them with the real script, and
+  # have apt actually consume it. The only thing not exercised here is the
+  # production signing key, which is replaced by a throwaway one.
+  release-dry-run:
+    name: release dry run (apt repo)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Install apt repository tooling
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
+
+      # Pinned to the same versions as release.yml. cosign is what
+      # goreleaser-action verifies its own download with; syft builds the
+      # SBOMs, where a duplicate-name failure once only showed at release.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v2.6.5"
+
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@v0
+        with:
+          syft-version: "v1.18.1"
+
+      - name: Build a snapshot release
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          # Signing is skipped: cosign keyless needs an OIDC identity this job
+          # has no business holding.
+          args: release --snapshot --clean --skip=sign,publish,announce
+
+      - name: Build and verify the apt repository
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          gpg --batch --quick-generate-key --passphrase '' \
+              "dcide ci <ci@example.invalid>" default default never
+
+          mkdir -p "$RUNNER_TEMP/debs"
+          cp dist/*.deb "$RUNNER_TEMP/debs/"
+          .github/scripts/build-apt-repo.sh "$RUNNER_TEMP/debs" "$RUNNER_TEMP/site"
+
+          # Consume it as a user would: signature verification on, and the
+          # foreign architecture, so this also proves the arm64 index is real
+          # rather than merely present.
+          A="$RUNNER_TEMP/aptroot"
+          mkdir -p "$A"/{etc/apt/sources.list.d,etc/apt/trusted.gpg.d,etc/apt/preferences.d,var/lib/apt/lists/partial,var/cache/apt/archives/partial,var/lib/dpkg}
+          touch "$A/var/lib/dpkg/status"
+          cp "$RUNNER_TEMP/site/dcide-archive-keyring.gpg" "$A/etc/apt/trusted.gpg.d/dcide.gpg"
+          echo "deb [signed-by=$A/etc/apt/trusted.gpg.d/dcide.gpg arch=arm64] file://$RUNNER_TEMP/site stable main" \
+            > "$A/etc/apt/sources.list.d/dcide.list"
+          opts=(-o "Dir=$A" -o "Dir::State=$A/var/lib/apt"
+                -o "Dir::State::status=$A/var/lib/dpkg/status"
+                -o "Dir::Cache=$A/var/cache/apt"
+                -o "Dir::Etc::sourcelist=$A/etc/apt/sources.list.d/dcide.list"
+                -o "Dir::Etc::sourceparts=-"
+                -o "Dir::Etc::trusted.gpg.d=$A/etc/apt/trusted.gpg.d"
+                -o "APT::Architecture=arm64")
+          apt-get "${opts[@]}" update
+          apt-cache "${opts[@]}" policy dcide
+          cd "$A" && apt-get "${opts[@]}" download dcide
+          for d in *.deb; do
+            echo "--- $d"
+            dpkg-deb -f "$d" Package Version Architecture
+          done
+
+      # The amd64 package installs and runs: --help and an offline ask that
+      # fails with the "not available offline" error, not a crash.
+      - name: Install and run the amd64 package
+        run: |
+          set -euo pipefail
+          sudo dpkg -i dist/dcide_*_amd64.deb
+          dcide --version
+          dcide --help > /dev/null
+          if echo hello | dcide --offline "Is it a greeting?" 2> err.txt; then
+            echo "::error::an offline ask with no model succeeded"; exit 1
+          fi
+          grep -q "not available offline" err.txt
