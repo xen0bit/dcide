@@ -10,6 +10,7 @@ import (
 
 const d1Testdata = "../d1/testdata"
 const videoTestdata = "../d1/video/testdata"
+const audioTestdata = "../audio/testdata"
 
 func read(t *testing.T, path string) []byte {
 	t.Helper()
@@ -35,6 +36,13 @@ func TestSniff(t *testing.T) {
 		{"mov", read(t, filepath.Join(videoTestdata, "hevc10.mov")), Video},
 		{"webm", read(t, filepath.Join(videoTestdata, "vp9.webm")), Video},
 		{"mkv", read(t, filepath.Join(videoTestdata, "h264.mkv")), Video},
+		{"wav", read(t, filepath.Join(audioTestdata, "tone-s16.wav")), Audio},
+		{"flac", read(t, filepath.Join(audioTestdata, "tone.flac")), Audio},
+		{"mp3", read(t, filepath.Join(audioTestdata, "tone.mp3")), Audio},
+		{"ogg", read(t, filepath.Join(audioTestdata, "tone.ogg")), Audio},
+		{"opus", read(t, filepath.Join(audioTestdata, "tone.opus")), Audio},
+		{"aac", read(t, filepath.Join(audioTestdata, "tone.aac")), Audio},
+		{"aiff", read(t, filepath.Join(audioTestdata, "tone.aiff")), Audio},
 	}
 	for _, c := range cases {
 		got, err := Sniff(c.data)
@@ -49,7 +57,6 @@ func TestSniffRefuses(t *testing.T) {
 		"empty":  []byte(" \n"),
 		"binary": {0x00, 0x01, 0xfe, 0xff, 0x10, 0x80, 0x81},
 		"avi":    read(t, filepath.Join(videoTestdata, "other.avi")),
-		"wav":    append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), make([]byte, 32)...),
 	} {
 		if k, err := Sniff(data); err == nil {
 			t.Errorf("%s: Sniff = %q, want an error", name, k)
@@ -131,12 +138,12 @@ func TestLoadVideoWindow(t *testing.T) {
 }
 
 func TestParseKind(t *testing.T) {
-	for _, s := range []string{"", "auto", "TEXT", "json", "image", "video"} {
+	for _, s := range []string{"", "auto", "TEXT", "json", "image", "video", "audio"} {
 		if _, err := ParseKind(s); err != nil {
 			t.Errorf("ParseKind(%q): %v", s, err)
 		}
 	}
-	if _, err := ParseKind("audio"); err == nil {
-		t.Error("ParseKind(audio) succeeded")
+	if _, err := ParseKind("sound"); err == nil {
+		t.Error("ParseKind(sound) succeeded")
 	}
 }

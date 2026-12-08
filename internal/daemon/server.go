@@ -25,6 +25,9 @@ type Config struct {
 	Paths   Paths
 	Options d1.Options
 	Open    func(ctx context.Context, o d1.Options) (engine.Model, error)
+	// OpenASR loads the speech model, on the first request with sound;
+	// nil refuses sound.
+	OpenASR func(ctx context.Context) (engine.Transcriber, error)
 	// IdleTimeout unloads after this long without a request; 0 never does.
 	IdleTimeout time.Duration
 	// MaxConcurrent bounds the requests decoding or running at once, and so
@@ -54,6 +57,8 @@ type server struct {
 	fetch *Fetch
 	model engine.Model
 	info  *d1.Info
+	// speech is opened by the first request with sound, and kept.
+	speech *engine.Speech
 
 	ready    chan struct{} // closed when loading ends, either way
 	stop     chan string   // why to stop
@@ -104,6 +109,18 @@ func Serve(ctx context.Context, cfg Config) error {
 	s := &server{
 		cfg: cfg, started: time.Now(), state: StateLoading,
 		ready: make(chan struct{}), stop: make(chan string, 1), sem: make(chan struct{}, cfg.MaxConcurrent),
+	}
+	if cfg.OpenASR != nil {
+		s.speech = &engine.Speech{Open: func(ctx context.Context) (engine.Transcriber, error) {
+			// Loaded for one request, kept for all: not tied to the
+			// request that happened to load it.
+			t, err := cfg.OpenASR(context.WithoutCancel(ctx))
+			if err == nil {
+				info := t.Info()
+				s.logf("speech model (%s) loaded in %.1fs", info.Source, info.LoadSeconds)
+			}
+			return t, err
+		}}
 	}
 	s.lastUsed.Store(time.Now().UnixNano())
 
@@ -181,6 +198,9 @@ wait:
 	if m != nil {
 		m.Close()
 	}
+	if s.speech != nil {
+		s.speech.Close()
+	}
 	s.logf("unloaded")
 	if failed != nil && !errors.Is(failed, http.ErrServerClosed) {
 		return failed
@@ -249,6 +269,12 @@ func (s *server) status() Status {
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()
+	}
+	if s.speech != nil {
+		if t, ok := s.speech.Loaded(); ok {
+			info := t.Info()
+			st.ASR = &info
+		}
 	}
 	return st
 }
@@ -325,6 +351,7 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		s.lastUsed.Store(time.Now().UnixNano())
 	}()
 
+	job.Input.Transcribe = s.speech.Func(ctx)
 	res, err := engine.Run(ctx, m, job)
 	if err != nil {
 		var ie *engine.InputError
@@ -387,7 +414,7 @@ func jobOf(req AskRequest) (engine.Job, *Error) {
 		}
 		job.Sources = append(job.Sources, src)
 	}
-	job.Input = input.Options{Start: req.Start, End: req.End}
+	job.Input = input.Options{Start: req.Start, End: req.End, NoAudio: req.NoAudio}
 	job.Options = req.Options
 	return job, nil
 }

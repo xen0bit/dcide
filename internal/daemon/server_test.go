@@ -130,7 +130,7 @@ func TestAskErrors(t *testing.T) {
 		{"no questions", AskRequest{Inputs: []Input{{Data: []byte("x")}}}, CodeBadRequest},
 		{"bad question", AskRequest{Questions: json.RawMessage(`{"a": {"type": "noul"}}`), Inputs: []Input{{Data: []byte("x")}}}, CodeBadRequest},
 		{"relative path", AskRequest{Questions: q, Inputs: []Input{{Path: "in.txt"}}}, CodeBadRequest},
-		{"bad kind", AskRequest{Questions: q, Inputs: []Input{{Data: []byte("x"), Kind: "audio"}}}, CodeBadRequest},
+		{"bad kind", AskRequest{Questions: q, Inputs: []Input{{Data: []byte("x"), Kind: "sound"}}}, CodeBadRequest},
 		{"unreadable input", AskRequest{Questions: q, Inputs: []Input{{Name: "bad", Data: []byte("{nope"), Kind: "json"}}}, CodeInput},
 		{"missing file", AskRequest{Questions: q, Inputs: []Input{{Path: filepath.Join(t.TempDir(), "gone.png")}}}, CodeInput},
 		{"empty input", AskRequest{Questions: q, Inputs: []Input{{Data: []byte("  ")}}}, CodeInput},

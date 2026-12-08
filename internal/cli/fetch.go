@@ -37,17 +37,19 @@ func (m *modelFlags) assetOptions(o d1.Options, env Env) assets.Options {
 	return ao
 }
 
-// runFetch is `dcide fetch [--gpu]`: the model and ONNX Runtime downloaded
-// ahead of the first question, and with --gpu the CUDA stack too.
+// runFetch is `dcide fetch [--gpu] [--audio]`: the model and ONNX Runtime
+// downloaded ahead of the first question, with --gpu the CUDA stack too,
+// and with --audio the speech model.
 func runFetch(ctx context.Context, args []string, env Env) error {
 	fs, m := subFlags("fetch")
 	gpu := fs.Bool("gpu", false, "also fetch the CUDA 13 / cuDNN 9 libraries and the GPU decoder (several GB)")
+	speech := fs.Bool("audio", false, "also fetch the Parakeet speech model sound is written down with (about 670 MB)")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
 		return usageError{err}
 	}
 	if *help {
-		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question.\n\n%s", fs.FlagUsages())
+		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu] [--audio] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
 		return nil
 	}
 	if fs.NArg() > 0 {
@@ -69,6 +71,15 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
 	}
 	_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B and ONNX Runtime are ready (cache %s)\n", ao.Cache())
+	if *speech {
+		if _, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: m.asrDir, Fetch: true}); err != nil {
+			return err
+		}
+		if env.StderrTTY {
+			_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
+		}
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model is ready (cache %s)\n", ao.Cache())
+	}
 	if !*gpu {
 		return nil
 	}
@@ -114,15 +125,17 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 		_, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, GPU: gpu})
 		return err == nil
 	}
+	_, asrErr := assets.ResolveASR(ctx, assets.ASROptions{Options: ao})
 	missing := slices.Clone(g.Missing)
 	slices.Sort(missing)
 	out := map[string]any{
 		"version":     env.Version,
 		"model":       map[string]any{"repo": l.Model.Repo, "revision": l.Model.Revision},
+		"asr":         map[string]any{"repo": l.ASR.Repo, "revision": l.ASR.Revision},
 		"onnxruntime": l.ONNXRuntime.Version,
 		"platform":    assets.Platform(),
 		"cache":       ao.Cache(),
-		"cached":      map[string]any{"cpu": cached(false), "gpu": cached(true)},
+		"cached":      map[string]any{"cpu": cached(false), "gpu": cached(true), "asr": asrErr == nil},
 		"gpu":         map[string]any{"driver": g.Driver, "usable": g.Usable(), "why": g.Why(), "missing": missing},
 	}
 	if lc := ao.LegacyCache(); lc != "" {
@@ -162,7 +175,7 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 }
 
 const usage = `dcide asks LiquidAI's d1-2B decision model typed questions about text,
-pictures and video, on this machine, and prints calibrated answers.
+pictures, video and sound, on this machine, and prints calibrated answers.
 
 Usage:
   <input> | dcide [flags] [QUESTION...]
@@ -170,16 +183,23 @@ Usage:
   <list> | dcide --each paths|lines|jsonl [flags] [QUESTION...]
   dcide load               keep the model loaded for the calls that follow
   dcide unload             free it
-  dcide fetch [--gpu]      download the model ahead of the first question
+  dcide fetch [--gpu] [--audio]  download the models ahead of the first question
+  dcide transcribe [FILE...]     write down what a sound or a video says
   dcide status             the loaded model, the cache, where the model would run
   dcide version
 
 Input (stdin is read when piped and no -f or --state is given):
-  -f, --file FILE          text, JSON, a picture (PNG, JPEG, GIF, WebP, BMP) or a
-                           video (MP4, MOV, MKV, WebM); repeat, - is stdin
+  -f, --file FILE          text, JSON, a picture (PNG, JPEG, GIF, WebP, BMP), a
+                           video (MP4, MOV, MKV, WebM) or a sound (WAV, AIFF,
+                           FLAC, MP3, Ogg, Opus, AAC, M4A); repeat, - is stdin
       --state TEXT         the text to ask about, given inline
-  -t, --type KIND          what stdin is: auto (default), text, json, image, video
-      --start S, --end S   the seconds of each video to read
+  -t, --type KIND          what stdin is: auto (default), text, json, image,
+                           video, audio
+      --start S, --end S   the seconds of each video and sound to read
+      --no-audio           leave videos' sound tracks unread
+  Sound, and a video's sound track, is written down by a speech model
+  (Parakeet, 25 European languages; about 670 MB, downloaded on first use)
+  and asked about as text.
 
 Batches (one model for every item; results stream out as items finish):
       --each MODE          paths: each stdin line is a file; lines: each line is
@@ -220,7 +240,7 @@ Output (default: {"answers": {...}, "input_tokens", "seconds", "device"}):
 Model:
       --device D           auto (default), cpu, gpu (CUDA) or coreml
       --threads N, --gpu-id N, --max-tokens N, --set-size N
-      --model-dir DIR, --cache-dir DIR, --ort-lib PATH
+      --model-dir DIR, --asr-dir DIR, --cache-dir DIR, --ort-lib PATH
       --offline            never download
       --fetch-gpu          let --device auto download the CUDA stack
       --uncalibrated, --score-readout median|mean|argmax, --abstain-below P
@@ -235,15 +255,16 @@ The loaded model (dcide load [--device D] [--idle-timeout 30m], dcide unload):
   second. It stays until 'dcide unload' (or --idle-timeout). A call that
   asks for another --device or --model-dir than the loaded one is refused.
 
-Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_CACHE_DIR, DCIDE_ORT_LIB,
-DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS, DCIDE_CUDA_PATH
-(pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON, DCIDE_SOCKET,
-DCIDE_RUNTIME_DIR, HF_ENDPOINT, HF_TOKEN.
+Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_CACHE_DIR,
+DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
+DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,
+DCIDE_SOCKET, DCIDE_RUNTIME_DIR, HF_ENDPOINT, HF_TOKEN.
 
 Examples:
   echo "I was charged twice" | dcide "Is this a billing issue?"
   dcide -f photo.jpg -c "Which animal?" --options cat,dog,bird -a
   cat clip.mp4 | dcide "Is it outdoors?" "Is anyone running?"
+  dcide -f call.mp3 -c "Which team?" --options billing,shipping,other -a
   if git log -1 --format=%B | dcide -e "Does this fix a bug?"; then ...; fi
   dcide load && find photos -name '*.jpg' | dcide --each paths -e "Is there a dog?"
   tail -f app.log | dcide --each lines -e "Is this an error worth paging for?"

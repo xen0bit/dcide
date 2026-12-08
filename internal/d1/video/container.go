@@ -119,72 +119,11 @@ func readVideoTrak(trak *mp4.TrakBox) (*track, error) {
 		}
 		return nil, fmt.Errorf("the video is %s; %s", name, otherCodecs)
 	}
-	if stbl.Stsz == nil || stbl.Stsc == nil || stbl.Stts == nil || (stbl.Stco == nil && stbl.Co64 == nil) {
-		return nil, errors.New("the video track's sample table is incomplete")
+	samples, err := sampleTable(stbl, "video track", "frames")
+	if err != nil {
+		return nil, err
 	}
-
-	n := int(stbl.Stsz.SampleNumber)
-	if n == 0 {
-		return nil, errors.New("the video track has no frames")
-	}
-	t.samples = make([]sample, n)
-	size := func(i int) uint32 { // i 0-based
-		if stbl.Stsz.SampleUniformSize != 0 {
-			return stbl.Stsz.SampleUniformSize
-		}
-		return stbl.Stsz.SampleSize[i]
-	}
-	if stbl.Stsz.SampleUniformSize == 0 && len(stbl.Stsz.SampleSize) < n {
-		return nil, errors.New("the video track's sample sizes are truncated")
-	}
-
-	// Offsets: chunk by chunk, each chunk's samples back to back.
-	var chunks []uint64
-	if stbl.Stco != nil {
-		for _, o := range stbl.Stco.ChunkOffset {
-			chunks = append(chunks, uint64(o))
-		}
-	} else {
-		chunks = stbl.Co64.ChunkOffset
-	}
-	next := 0
-	for c := range chunks {
-		ch, err := stbl.Stsc.GetChunk(uint32(c + 1))
-		if err != nil {
-			return nil, fmt.Errorf("the video track's chunk table: %w", err)
-		}
-		off := chunks[c]
-		for k := uint32(0); k < ch.NrSamples && next < n; k++ {
-			i := int(ch.StartSampleNr+k) - 1
-			if i != next {
-				return nil, errors.New("the video track's chunk table is out of order")
-			}
-			t.samples[i].offset = off
-			t.samples[i].size = size(i)
-			off += uint64(t.samples[i].size)
-			next++
-		}
-	}
-	if next != n {
-		return nil, fmt.Errorf("the video track's chunk table covers %d of %d frames", next, n)
-	}
-
-	// Times: decoding times from stts, plus the composition offset.
-	dts := int64(0)
-	i := 0
-	for e, count := range stbl.Stts.SampleCount {
-		for k := uint32(0); k < count && i < n; k++ {
-			t.samples[i].pts = dts
-			if stbl.Ctts != nil {
-				t.samples[i].pts += int64(stbl.Ctts.GetCompositionTimeOffset(uint32(i + 1)))
-			}
-			dts += int64(stbl.Stts.SampleTimeDelta[e])
-			i++
-		}
-	}
-	for ; i < n; i++ {
-		t.samples[i].pts = dts
-	}
+	t.samples = samples
 	for i := range t.samples {
 		t.samples[i].sync = stbl.Stss == nil || stbl.Stss.IsSyncSample(uint32(i+1))
 	}
@@ -226,4 +165,78 @@ func (t *track) syncBefore(i int) int {
 		}
 	}
 	return 0
+}
+
+// sampleTable reads where each sample of a track is and when it is shown:
+// offsets chunk by chunk, decoding times from stts plus the composition
+// offset. what names the track in errors ("video track"), units its
+// samples ("frames").
+func sampleTable(stbl *mp4.StblBox, what, units string) ([]sample, error) {
+	if stbl.Stsz == nil || stbl.Stsc == nil || stbl.Stts == nil || (stbl.Stco == nil && stbl.Co64 == nil) {
+		return nil, fmt.Errorf("the %s's sample table is incomplete", what)
+	}
+
+	n := int(stbl.Stsz.SampleNumber)
+	if n == 0 {
+		return nil, fmt.Errorf("the %s has no %s", what, units)
+	}
+	samples := make([]sample, n)
+	size := func(i int) uint32 { // i 0-based
+		if stbl.Stsz.SampleUniformSize != 0 {
+			return stbl.Stsz.SampleUniformSize
+		}
+		return stbl.Stsz.SampleSize[i]
+	}
+	if stbl.Stsz.SampleUniformSize == 0 && len(stbl.Stsz.SampleSize) < n {
+		return nil, fmt.Errorf("the %s's sample sizes are truncated", what)
+	}
+
+	// Offsets: chunk by chunk, each chunk's samples back to back.
+	var chunks []uint64
+	if stbl.Stco != nil {
+		for _, o := range stbl.Stco.ChunkOffset {
+			chunks = append(chunks, uint64(o))
+		}
+	} else {
+		chunks = stbl.Co64.ChunkOffset
+	}
+	next := 0
+	for c := range chunks {
+		ch, err := stbl.Stsc.GetChunk(uint32(c + 1))
+		if err != nil {
+			return nil, fmt.Errorf("the %s's chunk table: %w", what, err)
+		}
+		off := chunks[c]
+		for k := uint32(0); k < ch.NrSamples && next < n; k++ {
+			i := int(ch.StartSampleNr+k) - 1
+			if i != next {
+				return nil, fmt.Errorf("the %s's chunk table is out of order", what)
+			}
+			samples[i].offset = off
+			samples[i].size = size(i)
+			off += uint64(samples[i].size)
+			next++
+		}
+	}
+	if next != n {
+		return nil, fmt.Errorf("the %s's chunk table covers %d of %d %s", what, next, n, units)
+	}
+
+	// Times: decoding times from stts, plus the composition offset.
+	dts := int64(0)
+	i := 0
+	for e, count := range stbl.Stts.SampleCount {
+		for k := uint32(0); k < count && i < n; k++ {
+			samples[i].pts = dts
+			if stbl.Ctts != nil {
+				samples[i].pts += int64(stbl.Ctts.GetCompositionTimeOffset(uint32(i + 1)))
+			}
+			dts += int64(stbl.Stts.SampleTimeDelta[e])
+			i++
+		}
+	}
+	for ; i < n; i++ {
+		samples[i].pts = dts
+	}
+	return samples, nil
 }

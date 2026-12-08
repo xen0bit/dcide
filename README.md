@@ -1,9 +1,12 @@
 # dcide
 
-dcide asks typed questions about text, pictures and video, and prints
+dcide asks typed questions about text, pictures, video and sound, and prints
 calibrated answers. The answers come from
 [LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
-which runs on your own machine, on the CPU or an NVIDIA GPU.
+which runs on your own machine, on the CPU or an NVIDIA GPU. Sound is first
+written down by NVIDIA's
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+speech model, on the same machine.
 
 ```console
 $ echo "I was charged twice for my order" | dcide "Is this a billing issue?"
@@ -13,6 +16,9 @@ $ dcide -f photo.jpg -c "Which animal?" --options cat,dog,bird -a
 cat
 
 $ if git log -1 --format=%B | dcide -e "Does this commit fix a bug?"; then echo bugfix; fi
+
+$ dcide -f voicemail.m4a -c "Which team?" --options billing,shipping,other -a
+billing
 ```
 
 d1-2B doesn't generate text. It reads the input once and scores each typed
@@ -49,8 +55,9 @@ go install github.com/xen0bit/dcide/cmd/dcide@latest
 ```
 
 The first question downloads the model (about 2 GB) and ONNX Runtime into
-the user cache directory. To do it ahead of time, run `dcide fetch`; to also
-get the CUDA libraries, run `dcide fetch --gpu`. If pwrq has already
+the user cache directory, and the first question about sound downloads the
+speech model (about 670 MB). To do it ahead of time, run `dcide fetch`; add
+`--audio` for the speech model and `--gpu` for the CUDA libraries. If pwrq has already
 downloaded the same pinned files, dcide reads them from pwrq's cache. It never
 writes there.
 
@@ -64,11 +71,49 @@ given. It works out what the input is from its first bytes:
 | text | the state, with a trailing newline dropped |
 | a JSON object or array | a JSON state, key order kept (`-t text` keeps it as text) |
 | PNG, JPEG, GIF, WebP, BMP | a picture |
-| MP4, MOV, M4V, 3GP, MKV, WebM (H.264, HEVC, VP8, VP9, AV1) | a video, 2 frames/s, at least 4 and at most 768 frames |
+| MP4, MOV, M4V, 3GP, MKV, WebM (H.264, HEVC, VP8, VP9, AV1) | a video, 2 frames/s, at least 4 and at most 768 frames, and its sound track written down |
+| WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus, AAC, M4A, MKA | sound, written down and read as text (see [Sound](#sound)) |
 
 `-f FILE` adds an input and can be repeated. `-f -` is stdin. `--state TEXT`
-gives the text inline. Each call reads one text or JSON state and any number
-of pictures and videos. `--start`/`--end` choose the seconds of video to read.
+gives the text inline. Each call reads one text or JSON state, any number of
+sounds, and any number of pictures and videos. `--start`/`--end` choose the
+seconds of video and sound to read. `-t` forces what stdin is: `text`,
+`json`, `image`, `video` or `audio`.
+
+## Sound
+
+d1-2B itself reads no sound, so dcide writes sound down first, with NVIDIA's
+Parakeet TDT 0.6B v3 (CC-BY-4.0, run through ONNX Runtime on the CPU), and
+d1-2B reads the transcript as text. It understands 25 European languages:
+Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French,
+German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
+Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and
+Ukrainian. It writes words, not sounds: a question about a dog barking or
+music playing cannot be answered from its transcript.
+
+```bash
+dcide -f call.wav "Is the caller asking for a refund?"
+dcide -f meeting.mp4 -c "Topic?" --options budget,hiring,roadmap   # frames and what is said
+dcide -f clip.mkv --no-audio "Is it outdoors?"                     # frames only
+dcide transcribe interview.mp3                                     # just the words
+dcide transcribe --json a.flac b.opus                              # with each word's times
+```
+
+- What a sound says is the state. Beside text, or beside another sound, the
+  state is a JSON object of each input's name to its text, in order:
+  `{"notes.txt": "...", "call.wav": "..."}`.
+- A video's sound track is read too, unless `--no-audio` is given. A video
+  whose sound track cannot be read (an unsupported codec) is read for its
+  frames, with a warning. So is one whose sound needs a speech model that
+  is not downloaded while dcide is offline.
+- Sound is decoded in Go, as video is: PCM, A-law and µ-law WAV, AIFF, FLAC,
+  MP3, Ogg Vorbis, Opus, ADTS AAC, and AAC, MP3, Opus, Vorbis, FLAC or PCM in
+  MP4, MOV, M4A, MKV, MKA and WebM. AC-3, AMR, ALAC, WMA and DTS are refused:
+  convert them first, e.g. `ffmpeg -i in -vn -ar 16000 -ac 1 out.wav`.
+- Long recordings are cut at quiet moments into windows of at most a minute.
+- `--asr-dir`/`DCIDE_ASR_DIR` points at a folder holding the speech model's
+  files, used as is. The speech model loads only when a question has sound,
+  and a loaded daemon keeps it once loaded.
 
 ## Questions
 
@@ -191,6 +236,7 @@ To have it loaded from login, the packages install a systemd user unit:
 | `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
 | `--gpu-id` | `DCIDE_GPU_ID` | 0 |
 | `--model-dir` | `DCIDE_MODEL_DIR` | the cache |
+| `--asr-dir` | `DCIDE_ASR_DIR` | the cache (the speech model) |
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
 | `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime 1.30 |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |

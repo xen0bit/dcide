@@ -232,7 +232,7 @@ func TestUsageErrors(t *testing.T) {
 		"unknown flag":              {"--nope", "Q?"},
 		"bad schema":                {"-s", `{"a": {"type": "noul"}}`},
 		"unknown key in the schema": {"-s", `{"a": {"type": "noul", "instructions": "A?", "criterion": {}}}`},
-		"bad type":                  {"-t", "audio", "Q?"},
+		"bad type":                  {"-t", "sound", "Q?"},
 	}
 	for name, args := range cases {
 		r := runT(t, "x", args...)

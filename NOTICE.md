@@ -39,6 +39,18 @@ repository's. ONNX Runtime is downloaded the same way, from Microsoft's PyPI
 wheels. With `dcide fetch --gpu` the same goes for NVIDIA's CUDA and cuDNN
 wheels, each under its own license.
 
+## The speech model
+
+dcide does not include the speech model either. The first question about
+sound, or `dcide fetch --audio`, downloads NVIDIA's Parakeet TDT 0.6B v3
+(<https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3>, CC-BY-4.0) as
+exported to ONNX for onnx-asr by Ilya Stupakov
+(`istupakov/parakeet-tdt-0.6b-v3-onnx`, pinned by revision and sha256 in
+`internal/d1/assets/d1.lock.json`). Its use is governed by CC-BY-4.0. The
+decoding in `internal/asr` (the greedy token-and-duration loop and how tokens
+are joined into text) follows onnx-asr's (MIT,
+<https://github.com/istupakov/onnx-asr>).
+
 ## Go modules
 
 These are linked into the binary under their own licenses:
@@ -50,6 +62,13 @@ These are linked into the binary under their own licenses:
 - github.com/gen2brain/gav1d (BSD-2-Clause, a port of dav1d)
 - github.com/thesyncim/govpx (BSD-3-Clause)
 - github.com/mgvs/go-vp9 (BSD-2-Clause)
+- github.com/mewkiz/flac, github.com/mewkiz/pkg, github.com/mewpkg/term
+  (public domain, the Unlicense)
+- github.com/hajimehoshi/go-mp3 (Apache-2.0)
+- github.com/jfreymuth/oggvorbis, github.com/jfreymuth/vorbis (MIT)
+- github.com/kazzmir/opus-go (BSD-3-Clause, libopus transpiled to Go)
+- github.com/gen2brain/aac (MIT)
+- github.com/icza/bitio (Apache-2.0)
 - github.com/dlclark/regexp2 (MIT)
 - github.com/spf13/pflag (BSD-3-Clause)
 - golang.org/x/image, golang.org/x/sys, golang.org/x/text (BSD-3-Clause)

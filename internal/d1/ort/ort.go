@@ -76,12 +76,13 @@ type ElementType int
 
 const (
 	Float32 ElementType = 1
+	Int32   ElementType = 6
 	Int64   ElementType = 7
 )
 
 func (t ElementType) size() uintptr {
 	switch t {
-	case Float32:
+	case Float32, Int32:
 		return 4
 	case Int64:
 		return 8
@@ -89,12 +90,13 @@ func (t ElementType) size() uintptr {
 	return 0
 }
 
-// Tensor is a dense tensor handed to or returned by a run. Exactly one of F32
-// and I64 holds the data, matching Type.
+// Tensor is a dense tensor handed to or returned by a run. Exactly one of F32,
+// I32 and I64 holds the data, matching Type.
 type Tensor struct {
 	Type  ElementType
 	Shape []int64
 	F32   []float32
+	I32   []int32
 	I64   []int64
 }
 
@@ -108,6 +110,12 @@ func F32Tensor(data []float32, shape ...int64) Tensor {
 func I64Tensor(data []int64, shape ...int64) Tensor {
 	mustFill(len(data), shape)
 	return Tensor{Type: Int64, Shape: shape, I64: data}
+}
+
+// I32Tensor builds an int32 input tensor, as I64Tensor does.
+func I32Tensor(data []int32, shape ...int64) Tensor {
+	mustFill(len(data), shape)
+	return Tensor{Type: Int32, Shape: shape, I32: data}
 }
 
 func mustFill(n int, shape []int64) {
@@ -133,7 +141,17 @@ type Library struct {
 var (
 	loadMu sync.Mutex
 	loaded = map[string]*Library{}
+	last   *Library
 )
+
+// Loaded is the library this process loaded last, or nil: a second model
+// in the process runs on it rather than loading another onnxruntime beside
+// it (a CUDA build runs CPU sessions too).
+func Loaded() *Library {
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	return last
+}
 
 // Load opens the onnxruntime library at path. It must be a full path: the
 // system's search path is never used, so an unrelated onnxruntime on it cannot
@@ -143,6 +161,7 @@ func Load(path string) (*Library, error) {
 	loadMu.Lock()
 	defer loadMu.Unlock()
 	if l, ok := loaded[path]; ok {
+		last = l
 		return l, nil
 	}
 	if !strings.HasPrefix(path, "/proc/self/fd/") {
@@ -164,6 +183,7 @@ func Load(path string) (*Library, error) {
 	}
 	l := &Library{Path: path, Version: version, api: toPointer(api)}
 	loaded[path] = l
+	last = l
 	return l, nil
 }
 
@@ -439,6 +459,9 @@ func (s *Session) Run(ctx context.Context, inputs map[string]Tensor, outputs []s
 		case Float32:
 			data, count = ptrOf(t.F32), len(t.F32)
 			keep = append(keep, t.F32)
+		case Int32:
+			data, count = ptrOf(t.I32), len(t.I32)
+			keep = append(keep, t.I32)
 		case Int64:
 			data, count = ptrOf(t.I64), len(t.I64)
 			keep = append(keep, t.I64)
@@ -548,6 +571,8 @@ func (l *Library) readTensor(v uintptr) (Tensor, error) {
 	switch t.Type {
 	case Float32:
 		t.F32 = append([]float32(nil), unsafe.Slice((*float32)(toPointer(data)), n)...)
+	case Int32:
+		t.I32 = append([]int32(nil), unsafe.Slice((*int32)(toPointer(data)), n)...)
 	case Int64:
 		t.I64 = append([]int64(nil), unsafe.Slice((*int64)(toPointer(data)), n)...)
 	default:

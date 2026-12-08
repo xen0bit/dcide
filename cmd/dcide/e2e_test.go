@@ -105,6 +105,19 @@ func TestDaemonEndToEnd(t *testing.T) {
 		t.Errorf("batch: exit %d, %q, %s", code, out, errs)
 	}
 
+	// Sound, through the daemon: a file by path, and piped.
+	tone := filepath.Join("..", "..", "internal", "audio", "testdata", "tone.flac")
+	if out, errs, code := run("", "-a", "-f", tone, "Is it yes?"); code != 0 || out != "0.9\n" {
+		t.Errorf("a sound file: exit %d, %q, %s", code, out, errs)
+	}
+	m4a, err := os.ReadFile(filepath.Join("..", "..", "internal", "audio", "testdata", "tone.m4a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, errs, code := run(string(m4a), "-a", "Is it yes?"); code != 0 || out != "0.9\n" {
+		t.Errorf("a piped sound: exit %d, %q, %s", code, out, errs)
+	}
+
 	out, _, code = run("", "status")
 	var status struct {
 		Daemon *struct {
@@ -143,5 +156,9 @@ func TestDaemonEndToEnd(t *testing.T) {
 	// With no daemon, the call loads the model itself.
 	if out, errs, code := run("yes", "-v", "-a", "Q?"); code != 0 || out != "0.9\n" || strings.Contains(errs, "asking the loaded model") {
 		t.Errorf("after unload: exit %d, %q, %s", code, out, errs)
+	}
+	// And transcribes on its own.
+	if out, errs, code := run("", "transcribe", tone); code != 0 || out != "yes, 1.0 seconds of sound\n" {
+		t.Errorf("transcribe: exit %d, %q, %s", code, out, errs)
 	}
 }
