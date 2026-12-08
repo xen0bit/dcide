@@ -231,7 +231,7 @@ func TestTranscribe(t *testing.T) {
 		t.Error("DCIDE_OFFLINE did not reach the speech model")
 	}
 	r = runSpeech(t, nil, nil, "transcribe", "-f", flac, opus)
-	if want := flac + "\tyes, 1.0 seconds of sound\n" + opus + "\tyes, 1.0 seconds of sound\n"; r.code != ExitOK || r.stdout != want {
+	if want := tsvEscape(flac) + "\tyes, 1.0 seconds of sound\n" + tsvEscape(opus) + "\tyes, 1.0 seconds of sound\n"; r.code != ExitOK || r.stdout != want {
 		t.Errorf("two files: exit %d, %q", r.code, r.stdout)
 	}
 	data, err := os.ReadFile(filepath.Join(audioTestdata, "vp9+sound.webm"))
