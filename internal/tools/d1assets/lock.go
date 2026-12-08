@@ -23,6 +23,10 @@ const (
 	modelRepo     = "LiquidAI/d1-2B-ONNX"
 	modelRevision = "2fd61486312020c30a1e3aa5aa677424672b2b37"
 	ortVersion    = "1.30.0"
+	// asrRepo is the speech-to-text model audio is transcribed with:
+	// NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0) as onnx-asr exports it.
+	asrRepo     = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+	asrRevision = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
 	// The CPython tag of the wheels the runtime is taken from. Only the shared
 	// library inside is used; the tag just picks one of the identical copies.
 	pyTag = "cp312"
@@ -36,6 +40,8 @@ var (
 		"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE",
 	}
 	gpuFiles = []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"}
+	// asrFiles are the int8 graphs, the log-mel front end and the vocabulary.
+	asrFiles = []string{"nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt", "config.json"}
 )
 
 // wheelPlatforms maps a Go platform to the PyPI wheel platform tag that
@@ -135,39 +141,13 @@ func lock(ctx context.Context, out string) error {
 	l.Model.Files = map[string]assets.File{}
 
 	all := append(append([]string(nil), cpuFiles...), gpuFiles...)
-	form := url.Values{}
-	for _, p := range all {
-		form.Add("paths", p)
-	}
-	var info []struct {
-		Path string `json:"path"`
-		Size int64  `json:"size"`
-		LFS  *struct {
-			OID string `json:"oid"`
-		} `json:"lfs"`
-	}
-	endpoint := fmt.Sprintf("https://huggingface.co/api/models/%s/paths-info/%s", modelRepo, modelRevision)
-	if err := getJSON(ctx, endpoint, strings.NewReader(form.Encode()), &info); err != nil {
+	var err error
+	if l.Model.Files, err = pinRepo(ctx, modelRepo, modelRevision, all); err != nil {
 		return err
 	}
-	for _, f := range info {
-		sum := ""
-		if f.LFS != nil {
-			sum = f.LFS.OID
-		} else { // a small file kept in git: hash its bytes
-			raw, err := download(ctx, fmt.Sprintf("https://huggingface.co/%s/resolve/%s/%s", modelRepo, modelRevision, f.Path))
-			if err != nil {
-				return err
-			}
-			h := sha256.Sum256(raw)
-			sum = hex.EncodeToString(h[:])
-		}
-		l.Model.Files[f.Path] = assets.File{SHA256: sum, Size: f.Size}
-	}
-	for _, p := range all {
-		if _, ok := l.Model.Files[p]; !ok {
-			return fmt.Errorf("%s has no %s at %s", modelRepo, p, modelRevision)
-		}
+	l.ASR.Repo, l.ASR.Revision, l.ASR.Use = asrRepo, asrRevision, asrFiles
+	if l.ASR.Files, err = pinRepo(ctx, asrRepo, asrRevision, asrFiles); err != nil {
+		return err
 	}
 
 	l.ONNXRuntime.Version = ortVersion
@@ -218,6 +198,48 @@ func lock(ctx context.Context, out string) error {
 		return err
 	}
 	return os.WriteFile(out, append(raw, '\n'), 0o644)
+}
+
+// pinRepo is the sha256 and size of each of paths in a Hugging Face repo
+// at a revision: an LFS file's from its pointer, a small file's from its
+// bytes.
+func pinRepo(ctx context.Context, repo, revision string, paths []string) (map[string]assets.File, error) {
+	form := url.Values{}
+	for _, p := range paths {
+		form.Add("paths", p)
+	}
+	var info []struct {
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+		LFS  *struct {
+			OID string `json:"oid"`
+		} `json:"lfs"`
+	}
+	endpoint := fmt.Sprintf("https://huggingface.co/api/models/%s/paths-info/%s", repo, revision)
+	if err := getJSON(ctx, endpoint, strings.NewReader(form.Encode()), &info); err != nil {
+		return nil, err
+	}
+	files := map[string]assets.File{}
+	for _, f := range info {
+		sum := ""
+		if f.LFS != nil {
+			sum = f.LFS.OID
+		} else { // a small file kept in git: hash its bytes
+			raw, err := download(ctx, fmt.Sprintf("https://huggingface.co/%s/resolve/%s/%s", repo, revision, f.Path))
+			if err != nil {
+				return nil, err
+			}
+			h := sha256.Sum256(raw)
+			sum = hex.EncodeToString(h[:])
+		}
+		files[f.Path] = assets.File{SHA256: sum, Size: f.Size}
+	}
+	for _, p := range paths {
+		if _, ok := files[p]; !ok {
+			return nil, fmt.Errorf("%s has no %s at %s", repo, p, revision)
+		}
+	}
+	return files, nil
 }
 
 func download(ctx context.Context, u string) ([]byte, error) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/daemon"
@@ -39,10 +40,35 @@ type localAsker struct {
 	env     Env
 	opts    d1.Options
 	verbose bool
+	// speech writes sound down; it is opened only for a request with sound,
+	// after d1-2B, so the two share one ONNX Runtime.
+	speech *engine.Speech
 
 	mu  sync.Mutex
 	m   Model
 	err error
+}
+
+// newLocalAsker is a localAsker whose speech model opens with so.
+func newLocalAsker(env Env, o d1.Options, so asr.Options, verbose bool) *localAsker {
+	l := &localAsker{env: env, opts: o, verbose: verbose}
+	if env.OpenASR != nil {
+		l.speech = &engine.Speech{Open: func(ctx context.Context) (engine.Transcriber, error) {
+			if _, err := l.model(ctx); err != nil {
+				return nil, err
+			}
+			t, err := env.OpenASR(ctx, so)
+			if err != nil {
+				return nil, fmt.Errorf("loading the speech model: %w", err)
+			}
+			if verbose {
+				info := t.Info()
+				_, _ = fmt.Fprintf(env.Stderr, "dcide: speech model (%s) loaded in %.1fs\n", info.Source, info.LoadSeconds)
+			}
+			return t, nil
+		}}
+	}
+	return l
 }
 
 func (l *localAsker) model(ctx context.Context) (Model, error) {
@@ -74,6 +100,7 @@ func (l *localAsker) model(ctx context.Context) (Model, error) {
 }
 
 func (l *localAsker) ask(ctx context.Context, w work) (*engine.Result, error) {
+	w.job.Input.Transcribe = l.speech.Func(ctx)
 	req, err := engine.Prepare(w.job)
 	if err != nil {
 		return nil, err
@@ -88,6 +115,9 @@ func (l *localAsker) ask(ctx context.Context, w work) (*engine.Result, error) {
 func (l *localAsker) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.speech != nil {
+		l.speech.Close()
+	}
 	if l.m != nil {
 		l.m.Close()
 		l.m = nil
@@ -103,7 +133,7 @@ type remoteAsker struct {
 func (r *remoteAsker) close() { r.c.Close() }
 
 func (r *remoteAsker) ask(ctx context.Context, w work) (*engine.Result, error) {
-	req := daemon.AskRequest{Questions: w.schema, Start: w.job.Input.Start, End: w.job.Input.End, Options: w.job.Options}
+	req := daemon.AskRequest{Questions: w.schema, Start: w.job.Input.Start, End: w.job.Input.End, NoAudio: w.job.Input.NoAudio, Options: w.job.Options}
 	for _, src := range w.job.Sources {
 		in, cleanup, err := wireInput(src)
 		if cleanup != nil {
@@ -160,14 +190,16 @@ func wireInput(src input.Source) (daemon.Input, func(), error) {
 			kind = k
 		}
 	}
-	if kind != input.Video {
+	// Videos and sound go by a file, not in the request: the daemon seeks
+	// in them, and they can be large.
+	if kind != input.Video && kind != input.Audio {
 		in.Data = src.Data
 		if in.Data == nil {
 			in.Data = []byte{}
 		}
 		return in, nil, nil
 	}
-	f, err := os.CreateTemp("", "dcide-*.video")
+	f, err := os.CreateTemp("", "dcide-*.media")
 	if err != nil {
 		return in, nil, err
 	}
@@ -179,7 +211,9 @@ func wireInput(src input.Source) (daemon.Input, func(), error) {
 	if err != nil {
 		return in, cleanup, err
 	}
-	in.Path, in.Kind = f.Name(), string(input.Video)
+	// The kind stays as given: an .m4a sniffs as video, and only its
+	// tracks tell, which the daemon reads.
+	in.Path = f.Name()
 	return in, cleanup, nil
 }
 
@@ -195,7 +229,8 @@ const (
 // another protocol - is an error: quietly loading a second copy of the
 // model beside it is what the daemon exists to avoid.
 func chooseAsker(ctx context.Context, env Env, o *options, fs *pflag.FlagSet) (asker, error) {
-	local := &localAsker{env: env, opts: o.model.apply(fs, d1.OptionsFromEnv()), verbose: o.model.verbose}
+	dopts := o.model.apply(fs, d1.OptionsFromEnv())
+	local := newLocalAsker(env, dopts, o.model.speech(fs, dopts, env), o.model.verbose)
 	if o.model.verbose {
 		local.opts.Log = func(format string, args ...any) {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: "+format+"\n", args...)

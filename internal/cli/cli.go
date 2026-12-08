@@ -1,5 +1,6 @@
-// Package cli is dcide's command line: typed questions about text, pictures
-// and video, answered by LiquidAI's d1-2B decision model on this machine.
+// Package cli is dcide's command line: typed questions about text, pictures,
+// video and sound, answered by LiquidAI's d1-2B decision model on this
+// machine (sound written down first by a speech model).
 package cli
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
@@ -44,6 +46,18 @@ func OpenD1(ctx context.Context, o d1.Options) (Model, error) {
 	return m, nil
 }
 
+// SpeechOpener loads a speech model.
+type SpeechOpener func(ctx context.Context, o asr.Options) (engine.Transcriber, error)
+
+// OpenASR loads Parakeet, downloading it on first use.
+func OpenASR(ctx context.Context, o asr.Options) (engine.Transcriber, error) {
+	m, err := asr.Open(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // Env is the world a run sees.
 type Env struct {
 	Stdin     io.Reader
@@ -53,7 +67,10 @@ type Env struct {
 	StdoutTTY bool
 	StderrTTY bool
 	Open      Opener
-	Version   string
+	// OpenASR loads the speech model sound is written down with; nil
+	// refuses sound.
+	OpenASR SpeechOpener
+	Version string
 	// Exe is this program, which `dcide load` starts again as the daemon.
 	Exe string
 }
@@ -63,7 +80,7 @@ func SystemEnv(version string) Env {
 	return Env{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		StdinTTY: isTerminal(os.Stdin), StdoutTTY: isTerminal(os.Stdout), StderrTTY: isTerminal(os.Stderr),
-		Open: OpenD1, Version: version, Exe: executable(),
+		Open: OpenD1, OpenASR: OpenASR, Version: version, Exe: executable(),
 	}
 }
 
@@ -78,6 +95,13 @@ func executable() string {
 func isTerminal(f *os.File) bool {
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// warnTo reports on stderr what an input was read without.
+func warnTo(env Env) func(string, ...any) {
+	return func(format string, args ...any) {
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: "+format+"\n", args...)
+	}
 }
 
 // usageError is a mistake on the command line: it is reported with a
@@ -111,6 +135,8 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 		switch args[0] {
 		case "fetch":
 			return ExitOK, runFetch(ctx, args[1:], env)
+		case "transcribe":
+			return ExitOK, runTranscribe(ctx, args[1:], env)
 		case "status":
 			return ExitOK, runStatus(ctx, args[1:], env)
 		case "load":
@@ -141,6 +167,7 @@ type options struct {
 	kind     string
 	start    float64
 	end      float64
+	noAudio  bool
 
 	daemon   string
 	noDaemon bool
@@ -171,6 +198,7 @@ type options struct {
 // DCIDE_* environment decides.
 type modelFlags struct {
 	device, modelDir, cacheDir, ortLib string
+	asrDir                             string
 	threads, gpuID, maxTokens          int
 	offline, fetchGPU, verbose         bool
 }
@@ -182,6 +210,7 @@ func (m *modelFlags) register(fs *pflag.FlagSet) {
 	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the d1-2B ONNX files, used as is")
 	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
 	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
+	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the Parakeet speech model's ONNX files, used as is")
 	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")
 	fs.BoolVar(&m.offline, "offline", false, "never download; fail if the model is not cached")
 	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download the CUDA stack (several GB)")
@@ -219,6 +248,27 @@ func (m *modelFlags) apply(fs *pflag.FlagSet, o d1.Options) d1.Options {
 		o.FetchGPU = true
 	}
 	return o
+}
+
+// speech is the speech model's options: the environment's, with the
+// flags given, and the d1 options o this run settled on (cache, runtime,
+// threads, offline).
+func (m *modelFlags) speech(fs *pflag.FlagSet, o d1.Options, env Env) asr.Options {
+	a := asr.OptionsFromEnv()
+	if f := fs.Lookup("asr-dir"); f != nil && f.Changed {
+		a.Dir = m.asrDir
+	}
+	a.CacheDir, a.ORTLib, a.Threads, a.Offline, a.Verbose = o.CacheDir, o.ORTLib, o.Threads, o.Offline, m.verbose
+	if env.StderrTTY || m.verbose {
+		p := &progress{w: env.Stderr, tty: env.StderrTTY}
+		a.Progress = p.asset
+	}
+	if m.verbose {
+		a.Log = func(format string, args ...any) {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: "+format+"\n", args...)
+		}
+	}
+	return a
 }
 
 // funcValue is a flag whose every use calls set: how question flags keep
@@ -331,11 +381,12 @@ func newFlags(o *options) *pflag.FlagSet {
 
 	fs.StringVarP(&o.schema, "schema", "s", "", "questions as JSON: inline, a file, or - for stdin")
 
-	fs.StringArrayVarP(&o.files, "file", "f", nil, "an input file: text, JSON, a picture or a video (repeat; - is stdin)")
+	fs.StringArrayVarP(&o.files, "file", "f", nil, "an input file: text, JSON, a picture, a video or a sound (repeat; - is stdin)")
 	fs.VarP(funcValue{func(v string) error { o.state, o.hasState = v, true; return nil }, "text"}, "state", "", "the text to ask about, given inline")
-	fs.StringVarP(&o.kind, "type", "t", "auto", "what stdin is: auto, text, json, image or video")
-	fs.Float64Var(&o.start, "start", 0, "read videos from this many seconds in")
-	fs.Float64Var(&o.end, "end", 0, "read videos up to this many seconds in (0: the end)")
+	fs.StringVarP(&o.kind, "type", "t", "auto", "what stdin is: auto, text, json, image, video or audio")
+	fs.Float64Var(&o.start, "start", 0, "read videos and sound from this many seconds in")
+	fs.Float64Var(&o.end, "end", 0, "read videos and sound up to this many seconds in (0: the end)")
+	fs.BoolVar(&o.noAudio, "no-audio", false, "leave videos' sound tracks unread (sound files are still read)")
 
 	fs.BoolVar(&o.raw, "raw", false, "print only the answers object")
 	fs.BoolVarP(&o.answer, "answer", "a", false, "print each answer's bare value, one a line")
@@ -440,7 +491,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 		return ExitError, usageError{err}
 	}
 	jobOf := func(sources []input.Source) work {
-		j := engine.Job{Questions: qs, Sources: sources, Input: input.Options{Start: o.start, End: o.end},
+		j := engine.Job{Questions: qs, Sources: sources, Input: input.Options{Start: o.start, End: o.end, NoAudio: o.noAudio, Warn: warnTo(env)},
 			Options: engine.Options{SetSize: o.setSize, Uncalibrated: o.uncalibrated, ScoreReadout: o.scoreReadout}}
 		if fs.Lookup("abstain-below").Changed {
 			j.Options.AbstainBelow = &o.abstainBelow
@@ -484,7 +535,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 		sources = append(sources, input.Source{Name: "--state", Data: []byte(o.state)})
 	}
 	if len(sources) == 0 {
-		return ExitError, usagef("nothing to ask about: pipe text, a picture or a video into dcide, or give -f FILE or --state TEXT")
+		return ExitError, usagef("nothing to ask about: pipe text, a picture, a video or a sound into dcide, or give -f FILE or --state TEXT")
 	}
 
 	// The model: the loaded one, or one of this call's own.

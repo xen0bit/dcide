@@ -15,6 +15,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
+	"github.com/xen0bit/dcide/internal/engine"
 )
 
 // serveFlags are the flags `load` and `serve` share: the model's, and the
@@ -87,8 +88,17 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var openASR func(context.Context) (engine.Transcriber, error)
+	if env.OpenASR != nil {
+		so := f.model.speech(fs, o, Env{Stderr: env.Stderr})
+		if f.model.verbose {
+			so.Log = log
+		}
+		so.Progress = nil
+		openASR = func(ctx context.Context) (engine.Transcriber, error) { return env.OpenASR(ctx, so) }
+	}
 	err = daemon.Serve(ctx, daemon.Config{
-		Paths: paths, Options: o, Open: env.Open,
+		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR,
 		IdleTimeout: f.idleTimeout, MaxConcurrent: f.maxConcurrent,
 		Version: env.Version, Log: log,
 	})

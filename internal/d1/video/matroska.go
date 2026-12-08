@@ -221,6 +221,18 @@ func isMatroska(head []byte) bool {
 
 // readMatroska reads a Matroska or WebM file's first video track.
 func readMatroska(r io.ReaderAt, size int64) (*track, error) {
+	m, err := scanMatroska(r, size, true, false)
+	if err != nil {
+		return nil, err
+	}
+	return m.t, nil
+}
+
+// scanMatroska walks a Matroska or WebM file once, collecting the first
+// video track's samples when video is set and the first audio track's
+// packets when audio is set. A file with no video track is an error only
+// when video is wanted and audio is not.
+func scanMatroska(r io.ReaderAt, size int64, video, audio bool) (*mkvReader, error) {
 	e := &ebmlReader{r: r, size: size}
 	hdr, err := e.element(0, size)
 	if err != nil || hdr.id != idEBML {
@@ -254,11 +266,11 @@ func readMatroska(r io.ReaderAt, size int64) (*track, error) {
 		off = el.end
 	}
 
-	m := &mkvReader{e: e, scale: 1_000_000}
+	m := &mkvReader{e: e, scale: 1_000_000, wantVideo: video, wantAudio: audio}
 	for off := seg.start; off < seg.end; {
 		el, err := e.element(off, seg.end)
 		if err != nil {
-			if m.t != nil && len(m.t.samples) > 0 {
+			if m.read() {
 				break // the rest of a recording that stopped mid-write
 			}
 			return nil, err
@@ -269,8 +281,11 @@ func readMatroska(r io.ReaderAt, size int64) (*track, error) {
 		case idTracks:
 			err = m.tracks(el)
 		case idCluster:
-			if m.t == nil {
-				return nil, errNoVideo
+			if m.t == nil && m.a == nil {
+				if video {
+					return nil, errNoVideo
+				}
+				return nil, ErrNoAudio
 			}
 			el.end, err = m.cluster(el)
 		default:
@@ -279,22 +294,33 @@ func readMatroska(r io.ReaderAt, size int64) (*track, error) {
 			}
 		}
 		if err != nil {
-			if m.t != nil && len(m.t.samples) > 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+			if m.read() && errors.Is(err, io.ErrUnexpectedEOF) {
 				break
 			}
 			return nil, err
 		}
 		off = el.end
 	}
-	if m.t == nil {
-		return nil, errNoVideo
+	if video {
+		if m.t == nil {
+			return nil, errNoVideo
+		}
+		if len(m.t.samples) == 0 {
+			return nil, errors.New("the video track has no frames")
+		}
+		m.t.timescale = 1e9 / float64(m.scale)
+		m.t.samples[0].sync = true
 	}
-	if len(m.t.samples) == 0 {
-		return nil, errors.New("the video track has no frames")
+	if m.a != nil {
+		m.a.Timescale = 1e9 / float64(m.scale)
 	}
-	m.t.timescale = 1e9 / float64(m.scale)
-	m.t.samples[0].sync = true
-	return m.t, nil
+	return m, nil
+}
+
+// read reports whether some of what is wanted has been read already, so a
+// file cut short mid-write still gives what it holds.
+func (m *mkvReader) read() bool {
+	return m.t != nil && len(m.t.samples) > 0 || m.a != nil && len(m.a.packets) > 0
 }
 
 type mkvReader struct {
@@ -302,6 +328,10 @@ type mkvReader struct {
 	scale  uint64 // nanoseconds a timecode unit
 	number uint64 // the video track's number
 	t      *track
+
+	wantVideo, wantAudio bool
+	anumber              uint64 // the audio track's number
+	a                    *AudioTrack
 }
 
 func (m *mkvReader) info(el element) error {
@@ -319,7 +349,7 @@ func (m *mkvReader) info(el element) error {
 
 func (m *mkvReader) tracks(el element) error {
 	return m.e.children(el, func(c element) error {
-		if c.id != idTrackEntry || m.t != nil {
+		if c.id != idTrackEntry || (m.t != nil || !m.wantVideo) && (m.a != nil || !m.wantAudio) {
 			return nil
 		}
 		var (
@@ -373,8 +403,19 @@ func (m *mkvReader) tracks(el element) error {
 			}
 			return err
 		})
-		if err != nil || kind != 1 {
+		if err != nil {
 			return err
+		}
+		if kind == 2 && m.wantAudio && m.a == nil {
+			a, err := mkvAudio(c, m.e, codec, private, encoded)
+			if err != nil {
+				return err
+			}
+			m.anumber, m.a = number, a
+			return nil
+		}
+		if kind != 1 || !m.wantVideo || m.t != nil {
+			return nil
 		}
 		if encoded {
 			// Header stripping or zlib on frames: rare, and every
@@ -485,7 +526,10 @@ func (m *mkvReader) block(el element, tc int64, key *bool) error {
 	if err != nil {
 		return err
 	}
-	if uint64(num) != m.number {
+	if m.a != nil && uint64(num) == m.anumber {
+		return m.audioBlock(el, n, tc)
+	}
+	if m.t == nil || uint64(num) != m.number {
 		return nil
 	}
 	h, err := m.e.bytes(el.start+int64(n), 3)

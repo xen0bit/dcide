@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/engine"
 )
@@ -51,20 +52,22 @@ type Fetch struct {
 
 // Status is GET /v1/status.
 type Status struct {
-	Version     string       `json:"version"`
-	Protocol    int          `json:"protocol"`
-	PID         int          `json:"pid"`
-	State       string       `json:"state"`
-	Error       string       `json:"error,omitempty"`
-	Fetch       *Fetch       `json:"fetch,omitempty"`
-	Options     ModelOptions `json:"options"`
-	Info        *d1.Info     `json:"info,omitempty"`
-	Started     time.Time    `json:"started"`
-	LastUsed    time.Time    `json:"last_used"`
-	Requests    int64        `json:"requests"`
-	InFlight    int64        `json:"in_flight"`
-	IdleTimeout string       `json:"idle_timeout,omitempty"`
-	Paths       Paths        `json:"paths"`
+	Version  string       `json:"version"`
+	Protocol int          `json:"protocol"`
+	PID      int          `json:"pid"`
+	State    string       `json:"state"`
+	Error    string       `json:"error,omitempty"`
+	Fetch    *Fetch       `json:"fetch,omitempty"`
+	Options  ModelOptions `json:"options"`
+	Info     *d1.Info     `json:"info,omitempty"`
+	// ASR is the speech model, once a request with sound has loaded it.
+	ASR         *asr.Info `json:"asr,omitempty"`
+	Started     time.Time `json:"started"`
+	LastUsed    time.Time `json:"last_used"`
+	Requests    int64     `json:"requests"`
+	InFlight    int64     `json:"in_flight"`
+	IdleTimeout string    `json:"idle_timeout,omitempty"`
+	Paths       Paths     `json:"paths"`
 }
 
 // Input is one input of a request: a file the daemon reads, or bytes sent
@@ -83,6 +86,8 @@ type AskRequest struct {
 	Inputs    []Input         `json:"inputs"`
 	Start     float64         `json:"start,omitempty"`
 	End       float64         `json:"end,omitempty"`
+	// NoAudio leaves videos' sound tracks unread.
+	NoAudio bool `json:"no_audio,omitempty"`
 	engine.Options
 }
 

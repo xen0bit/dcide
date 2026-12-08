@@ -34,6 +34,7 @@ type Model struct {
 	closed      bool
 	canceled    int
 	options     d1.Options
+	lastState   any
 }
 
 // Open is an Opener that returns a new fake.
@@ -46,6 +47,7 @@ func (m *Model) Ask(ctx context.Context, req d1.Request) (*d1.Response, error) {
 	m.mu.Lock()
 	m.inFlight++
 	m.asks++
+	m.lastState = req.State
 	m.maxInFlight = max(m.maxInFlight, m.inFlight)
 	m.mu.Unlock()
 	defer func() {
@@ -121,11 +123,13 @@ type Stats struct {
 	Asks, MaxInFlight, Canceled int
 	Closed                      bool
 	Options                     d1.Options
+	// LastState is the state of the last request.
+	LastState any
 }
 
 // Stats reports what the fake has seen.
 func (m *Model) Stats() Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return Stats{Asks: m.asks, MaxInFlight: m.maxInFlight, Canceled: m.canceled, Closed: m.closed, Options: m.options}
+	return Stats{Asks: m.asks, MaxInFlight: m.maxInFlight, Canceled: m.canceled, Closed: m.closed, Options: m.options, LastState: m.lastState}
 }

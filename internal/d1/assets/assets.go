@@ -67,6 +67,13 @@ type Lock struct {
 		CUDA    map[string]Wheel `json:"cuda"`
 	} `json:"onnxruntime"`
 	CUDA map[string][]Wheel `json:"cuda"`
+	// ASR is the speech-to-text model sound is transcribed with.
+	ASR struct {
+		Repo     string          `json:"repo"`
+		Revision string          `json:"revision"`
+		Use      []string        `json:"use"`
+		Files    map[string]File `json:"files"`
+	} `json:"asr"`
 }
 
 var (
