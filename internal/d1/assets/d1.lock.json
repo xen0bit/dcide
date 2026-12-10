@@ -232,35 +232,50 @@
     ]
   },
   "asr": {
-    "repo": "istupakov/parakeet-tdt-0.6b-v3-onnx",
-    "revision": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+    "repo": "onnx-community/cohere-transcribe-2.0-ONNX",
+    "revision": "03597dd031704c6ca168d70cfe7026176dd952b5",
     "use": [
-      "nemo128.onnx",
-      "encoder-model.int8.onnx",
-      "decoder_joint-model.int8.onnx",
-      "vocab.txt",
-      "config.json"
+      "onnx/encoder_model_q4.onnx",
+      "onnx/encoder_model_q4.onnx_data",
+      "onnx/encoder_model_q4.onnx_data_1",
+      "onnx/decoder_model_merged_q4.onnx",
+      "onnx/decoder_model_merged_q4.onnx_data",
+      "tokenizer.json",
+      "config.json",
+      "preprocessor_config.json"
     ],
     "files": {
       "config.json": {
-        "sha256": "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466",
-        "size": 97
+        "sha256": "645d69ec3aa6b45c2075e560cd8e1d47aeabe9cbf226f9dce20592a12b01d697",
+        "size": 2314
       },
-      "decoder_joint-model.int8.onnx": {
-        "sha256": "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
-        "size": 18202004
+      "onnx/decoder_model_merged_q4.onnx": {
+        "sha256": "3feaf38843453f8d214ebfa74fe71fae1f2e34bdbc1a42a4568f53ff6599fb7d",
+        "size": 455346
       },
-      "encoder-model.int8.onnx": {
-        "sha256": "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
-        "size": 652183999
+      "onnx/decoder_model_merged_q4.onnx_data": {
+        "sha256": "02df5f34e56c9df9731cb07df306f28893d20eeb0f6a605296be9084b0792e3c",
+        "size": 161583104
       },
-      "nemo128.onnx": {
-        "sha256": "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
-        "size": 139764
+      "onnx/encoder_model_q4.onnx": {
+        "sha256": "34dbbc4dff74a1cf1e419f65494bad993953e125fa385cf9f32cf12a008773bf",
+        "size": 2067265
       },
-      "vocab.txt": {
-        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        "size": 93939
+      "onnx/encoder_model_q4.onnx_data": {
+        "sha256": "6e94aa110c11a693595ddbd338454807fb67af1b7c7d4f3113008b278bd3422f",
+        "size": 1073694164
+      },
+      "onnx/encoder_model_q4.onnx_data_1": {
+        "sha256": "8b083a54bbb5f4acdb043a2465b09b1c3a9fa11807f6bf5d629ba82eeb06f5e7",
+        "size": 1047756800
+      },
+      "preprocessor_config.json": {
+        "sha256": "e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1",
+        "size": 393
+      },
+      "tokenizer.json": {
+        "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+        "size": 1816684
       }
     }
   }

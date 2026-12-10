@@ -1,0 +1,11 @@
+{
+ "bins": 128,
+ "clips": [
+  {
+   "name": "speech.wav",
+   "samples": 96720,
+   "frames": 604,
+   "offset": 0
+  }
+ ]
+}

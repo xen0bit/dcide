@@ -4,8 +4,8 @@ dcide asks typed questions about text, pictures, video and sound, and prints
 calibrated answers. The answers come from
 [LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
 which runs on your own machine, on the CPU or an NVIDIA GPU. Sound is first
-written down by NVIDIA's
-[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+written down by Cohere's
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 speech model, on the same machine.
 
 ```console
@@ -56,7 +56,7 @@ go install github.com/xen0bit/dcide/cmd/dcide@latest
 
 The first question downloads the model (about 2 GB) and ONNX Runtime into
 the user cache directory, and the first question about sound downloads the
-speech model (about 670 MB). To do it ahead of time, run `dcide fetch`; add
+speech model (about 2.3 GB). To do it ahead of time, run `dcide fetch`; add
 `--audio` for the speech model and `--gpu` for the CUDA libraries. If pwrq has already
 downloaded the same pinned files, dcide reads them from pwrq's cache. It never
 writes there.
@@ -82,21 +82,22 @@ seconds of video and sound to read. `-t` forces what stdin is: `text`,
 
 ## Sound
 
-d1-2B itself reads no sound, so dcide writes sound down first, with NVIDIA's
-Parakeet TDT 0.6B v3 (CC-BY-4.0, run through ONNX Runtime on the CPU), and
-d1-2B reads the transcript as text. It understands 25 European languages:
-Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French,
-German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
-Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and
-Ukrainian. It writes words, not sounds: a question about a dog barking or
-music playing cannot be answered from its transcript.
+d1-2B itself reads no sound, so dcide writes sound down first, with Cohere
+Transcribe 2 (2B, Apache-2.0, q4, run through ONNX Runtime), and d1-2B reads
+the transcript as text. It understands 14 languages: Arabic, Chinese, Dutch,
+English, French, German, Greek, Italian, Japanese, Korean, Polish,
+Portuguese, Spanish and Vietnamese. It detects which is spoken; on clips
+under 4 s, or to be sure, say it with `--language` (`ar`, `de`, `el`, `en`,
+`es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`). It writes
+words, not sounds: a question about a dog barking or music playing cannot be
+answered from its transcript.
 
 ```bash
 dcide -f call.wav "Is the caller asking for a refund?"
 dcide -f meeting.mp4 -c "Topic?" --options budget,hiring,roadmap   # frames and what is said
 dcide -f clip.mkv --no-audio "Is it outdoors?"                     # frames only
 dcide transcribe interview.mp3                                     # just the words
-dcide transcribe --json a.flac b.opus                              # with each word's times
+dcide transcribe --language ja --json a.flac b.opus                # JSON lines
 ```
 
 - What a sound says is the state. Beside text, or beside another sound, the
@@ -110,10 +111,18 @@ dcide transcribe --json a.flac b.opus                              # with each w
   MP3, Ogg Vorbis, Opus, ADTS AAC, and AAC, MP3, Opus, Vorbis, FLAC or PCM in
   MP4, MOV, M4A, MKV, MKA and WebM. AC-3, AMR, ALAC, WMA and DTS are refused:
   convert them first, e.g. `ffmpeg -i in -vn -ar 16000 -ac 1 out.wav`.
-- Long recordings are cut at quiet moments into windows of at most a minute.
+- Long recordings are cut at quiet moments into windows of at most 35 s.
+- It runs on the GPU when d1 does (`--asr-device auto`, the default), and
+  on the GPU with `--asr-device gpu` alone, as `dcide transcribe` has no d1
+  to follow; `--asr-device cpu` keeps it on the CPU. On the GPU it needs
+  the same CUDA stack d1 does (`dcide fetch --gpu`) and up to about 4 GB
+  of video memory beside d1's. If auto cannot open it there, it runs on the CPU
+  and says why with `-v`.
+- Words are not timed yet: `dcide transcribe --json` gives `"words": []`.
 - `--asr-dir`/`DCIDE_ASR_DIR` points at a folder holding the speech model's
   files, used as is. The speech model loads only when a question has sound,
-  and a loaded daemon keeps it once loaded.
+  and a loaded daemon keeps it once loaded, with the language and device
+  of the daemon's own flags.
 
 ## Questions
 
@@ -237,6 +246,8 @@ To have it loaded from login, the packages install a systemd user unit:
 | `--gpu-id` | `DCIDE_GPU_ID` | 0 |
 | `--model-dir` | `DCIDE_MODEL_DIR` | the cache |
 | `--asr-dir` | `DCIDE_ASR_DIR` | the cache (the speech model) |
+| `--asr-device` | `DCIDE_ASR_DEVICE` | `auto`: the GPU when d1 runs on it, else CPU. Also `cpu`, `gpu` |
+| `--language` | `DCIDE_ASR_LANGUAGE` | detected by the speech model |
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
 | `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime 1.30 |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |

@@ -42,14 +42,15 @@ wheels, each under its own license.
 ## The speech model
 
 dcide does not include the speech model either. The first question about
-sound, or `dcide fetch --audio`, downloads NVIDIA's Parakeet TDT 0.6B v3
-(<https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3>, CC-BY-4.0) as
-exported to ONNX for onnx-asr by Ilya Stupakov
-(`istupakov/parakeet-tdt-0.6b-v3-onnx`, pinned by revision and sha256 in
-`internal/d1/assets/d1.lock.json`). Its use is governed by CC-BY-4.0. The
-decoding in `internal/asr` (the greedy token-and-duration loop and how tokens
-are joined into text) follows onnx-asr's (MIT,
-<https://github.com/istupakov/onnx-asr>).
+sound, or `dcide fetch --audio`, downloads Cohere Transcribe 2 by Cohere and
+Cohere Labs (<https://huggingface.co/CohereLabs/cohere-transcribe-2.0>,
+Apache-2.0) as converted to ONNX by onnx-community
+(`onnx-community/cohere-transcribe-2.0-ONNX`, Apache-2.0, pinned by
+revision and sha256 in `internal/d1/assets/d1.lock.json`). Its use is
+governed by the Apache License 2.0. The log-mel front end, the decoder
+prompt and how windows' texts are joined in `internal/asr` follow
+transformers' CohereAsrFeatureExtractor and CohereAsrV2Processor (Apache-2.0,
+<https://github.com/huggingface/transformers>).
 
 ## Go modules
 

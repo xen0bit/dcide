@@ -43,7 +43,7 @@ func (m *modelFlags) assetOptions(o d1.Options, env Env) assets.Options {
 func runFetch(ctx context.Context, args []string, env Env) error {
 	fs, m := subFlags("fetch")
 	gpu := fs.Bool("gpu", false, "also fetch the CUDA 13 / cuDNN 9 libraries and the GPU decoder (several GB)")
-	speech := fs.Bool("audio", false, "also fetch the Parakeet speech model sound is written down with (about 670 MB)")
+	speech := fs.Bool("audio", false, "also fetch the speech model sound is written down with, Cohere Transcribe 2 (about 2.3 GB)")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
 		return usageError{err}
@@ -197,9 +197,11 @@ Input (stdin is read when piped and no -f or --state is given):
                            video, audio
       --start S, --end S   the seconds of each video and sound to read
       --no-audio           leave videos' sound tracks unread
+      --language L         the language spoken (default: detected)
+      --asr-device D       auto (default: the GPU when d1 is on it), cpu or gpu
   Sound, and a video's sound track, is written down by a speech model
-  (Parakeet, 25 European languages; about 670 MB, downloaded on first use)
-  and asked about as text.
+  (Cohere Transcribe 2: ar de el en es fr it ja ko nl pl pt vi zh; about
+  2.3 GB, downloaded on first use) and asked about as text.
 
 Batches (one model for every item; results stream out as items finish):
       --each MODE          paths: each stdin line is a file; lines: each line is
@@ -255,7 +257,8 @@ The loaded model (dcide load [--device D] [--idle-timeout 30m], dcide unload):
   second. It stays until 'dcide unload' (or --idle-timeout). A call that
   asks for another --device or --model-dir than the loaded one is refused.
 
-Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_CACHE_DIR,
+Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_DEVICE,
+DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR,
 DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
 DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,
 DCIDE_SOCKET, DCIDE_RUNTIME_DIR, HF_ENDPOINT, HF_TOKEN.

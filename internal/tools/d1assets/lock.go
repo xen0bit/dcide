@@ -24,9 +24,9 @@ const (
 	modelRevision = "2fd61486312020c30a1e3aa5aa677424672b2b37"
 	ortVersion    = "1.30.0"
 	// asrRepo is the speech-to-text model audio is transcribed with:
-	// NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0) as onnx-asr exports it.
-	asrRepo     = "istupakov/parakeet-tdt-0.6b-v3-onnx"
-	asrRevision = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+	// Cohere Transcribe 2 (2B, Apache-2.0) as onnx-community exports it.
+	asrRepo     = "onnx-community/cohere-transcribe-2.0-ONNX"
+	asrRevision = "03597dd031704c6ca168d70cfe7026176dd952b5"
 	// The CPython tag of the wheels the runtime is taken from. Only the shared
 	// library inside is used; the tag just picks one of the identical copies.
 	pyTag = "cp312"
@@ -40,8 +40,13 @@ var (
 		"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE",
 	}
 	gpuFiles = []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"}
-	// asrFiles are the int8 graphs, the log-mel front end and the vocabulary.
-	asrFiles = []string{"nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt", "config.json"}
+	// asrFiles are the q4 encoder and cached decoder, and the tokenizer and
+	// configuration they are read with.
+	asrFiles = []string{
+		"onnx/encoder_model_q4.onnx", "onnx/encoder_model_q4.onnx_data", "onnx/encoder_model_q4.onnx_data_1",
+		"onnx/decoder_model_merged_q4.onnx", "onnx/decoder_model_merged_q4.onnx_data",
+		"tokenizer.json", "config.json", "preprocessor_config.json",
+	}
 )
 
 // wheelPlatforms maps a Go platform to the PyPI wheel platform tag that

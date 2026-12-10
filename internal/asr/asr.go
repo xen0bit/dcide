@@ -1,13 +1,12 @@
-// Package asr transcribes speech with NVIDIA's Parakeet TDT 0.6B v3
-// (CC-BY-4.0), as onnx-asr exports it to ONNX, on the ONNX Runtime the d1
-// engine loads: a log-mel front end (nemo128.onnx), a FastConformer
-// encoder (int8) and a token-and-duration transducer whose joint network
-// is run a step at a time, greedily, as onnx-asr's NemoConformerTdt does.
+// Package asr transcribes speech with Cohere Transcribe 2 (2B, Apache-2.0),
+// as onnx-community exports it to ONNX (q4), on the ONNX Runtime the d1
+// engine loads: a log-mel front end in Go, a FastConformer encoder, and a
+// Transformer decoder run greedily over its key-value cache, as transformers'
+// CohereAsrV2ForConditionalGeneration generates.
 //
-// Parakeet v3 reads 25 European languages: Bulgarian, Croatian, Czech,
-// Danish, Dutch, English, Estonian, Finnish, French, German, Greek,
-// Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese,
-// Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
+// It reads 14 languages: Arabic, Chinese, Dutch, English, French, German,
+// Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and
+// Vietnamese, detecting which unless told.
 package asr
 
 import (
@@ -17,14 +16,15 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/xen0bit/dcide/internal/audio"
 	"github.com/xen0bit/dcide/internal/d1/assets"
+	"github.com/xen0bit/dcide/internal/d1/cuda"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 )
 
@@ -35,34 +35,58 @@ type Word struct {
 	End   float64 `json:"end"`
 }
 
-// Transcript is what was said.
+// Transcript is what was said. Words are not timed yet: they are always
+// empty.
+//
+// TODO(alignment): time words as CohereAsrV2Processor.align_word_timestamps
+// does, from the encoder's word_timestamp_logits (CTC forced alignment over
+// the alignment tokenizer's labels, _align_row) and word_boundary_logits
+// (_place_word_boundaries).
 type Transcript struct {
 	Text  string `json:"text"`
 	Words []Word `json:"words"`
 }
 
-// Options say where the speech model and ONNX Runtime come from.
+// The devices the speech model runs on.
+const (
+	Auto = "auto" // the GPU when d1 runs on it, else the CPU
+	CPU  = "cpu"
+	GPU  = "gpu" // CUDA
+)
+
+// Options say where the speech model and ONNX Runtime come from, what it
+// runs on, and the language it hears.
 type Options struct {
 	Dir      string // a folder holding the model's files: used as is
 	CacheDir string
 	ORTLib   string
 	Offline  bool
 	Threads  int
+	Device   string // Auto (""), CPU or GPU
+	GPUID    int
+	Language string // one of Languages; "": the model detects it
 	Verbose  bool
 	Log      func(format string, args ...any)
 	Progress func(assets.Event)
 }
 
-// OptionsFromEnv reads DCIDE_ASR_DIR, DCIDE_CACHE_DIR, DCIDE_ORT_LIB,
-// DCIDE_OFFLINE and DCIDE_THREADS.
+// OptionsFromEnv reads DCIDE_ASR_DIR, DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE,
+// DCIDE_CACHE_DIR, DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS and
+// DCIDE_GPU_ID.
 func OptionsFromEnv() Options {
-	o := Options{Dir: assets.Env("ASR_DIR"), CacheDir: assets.Env("CACHE_DIR"), ORTLib: assets.LibFromEnv()}
+	o := Options{
+		Dir: assets.Env("ASR_DIR"), CacheDir: assets.Env("CACHE_DIR"), ORTLib: assets.LibFromEnv(),
+		Device: assets.Env("ASR_DEVICE"), Language: assets.Env("ASR_LANGUAGE"),
+	}
 	switch strings.ToLower(assets.Env("OFFLINE")) {
 	case "1", "true", "yes":
 		o.Offline = true
 	}
 	if n, err := strconv.Atoi(assets.Env("THREADS")); err == nil && n > 0 {
 		o.Threads = n
+	}
+	if n, err := strconv.Atoi(assets.Env("GPU_ID")); err == nil && n >= 0 {
+		o.GPUID = n
 	}
 	return o
 }
@@ -73,157 +97,250 @@ func (o Options) logf(format string, args ...any) {
 	}
 }
 
+// Check reports a device or language the model does not know.
+func (o Options) Check() error {
+	switch strings.ToLower(o.Device) {
+	case "", Auto, CPU, GPU:
+	default:
+		return fmt.Errorf("speech device %q: want auto, cpu or gpu", o.Device)
+	}
+	if o.Language != "" && !slices.Contains(Languages, o.Language) {
+		return fmt.Errorf("language %q: the speech model knows %s", o.Language, strings.Join(Languages, ", "))
+	}
+	return nil
+}
+
 // Info describes a loaded model.
 type Info struct {
 	Source      string  `json:"source"`
 	Revision    string  `json:"revision"`
+	Device      string  `json:"device"`
+	Fallback    string  `json:"fallback,omitempty"` // why auto did not use the GPU
 	LoadSeconds float64 `json:"load_seconds"`
 }
 
-// Model is a loaded Parakeet. Transcribe is safe for concurrent use; runs
-// are serialised.
+// FallbackNote is why auto settled for the CPU, as a clause to end a
+// sentence with, or "".
+func (i Info) FallbackNote() string {
+	if i.Fallback == "" {
+		return ""
+	}
+	return " (not the GPU: " + i.Fallback + ")"
+}
+
+// Model is a loaded Cohere Transcribe. Transcribe is safe for concurrent
+// use; runs are serialised.
 type Model struct {
-	info  Info
-	pre   *ort.Session
-	enc   *ort.Session
-	dec   *ort.Session
-	vocab []string
-	blank int
-	mu    sync.Mutex
+	info     Info
+	enc      *ort.Session
+	dec      *ort.Session
+	tok      *tokens
+	prompt   []int64
+	eos      int
+	language string
+	mu       sync.Mutex
 }
 
 // Info describes the model.
 func (m *Model) Info() Info { return m.info }
 
-// Open loads the speech model, downloading it (about 670 MB) when it is
-// not in the cache and o is not Offline. It runs on the CPU, on the ONNX
-// Runtime this process loaded already if it loaded one.
+// Open loads the speech model, downloading it (about 2.3 GB) when it is not
+// in the cache and o is not Offline. It runs on the ONNX Runtime this
+// process loaded already if it loaded one: on the GPU when that runtime is
+// the CUDA build (Device auto) or when asked to (Device gpu), else on the
+// CPU.
 func Open(ctx context.Context, o Options) (*Model, error) {
 	if !ort.Supported {
 		return nil, fmt.Errorf("transcribing needs ONNX Runtime, which has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
+	if err := o.Check(); err != nil {
+		return nil, err
+	}
+	device := strings.ToLower(o.Device)
+	if device == "" {
+		device = Auto
+	}
 	start := time.Now()
 	ao := assets.Options{CacheDir: o.CacheDir, Offline: o.Offline, Log: o.Log, Progress: o.Progress}
-	lib := ort.Loaded()
-	if lib == nil || o.ORTLib != "" {
-		rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, Fetch: true})
-		if err != nil {
-			return nil, err
-		}
-		if lib, err = ort.Load(rt.Path); err != nil {
-			return nil, err
-		}
-	}
 	files, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: o.Dir, Fetch: true})
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(files.Path(assets.ASRVocab))
+	raw, err := os.ReadFile(files.Path(assets.ASRTokenizer))
 	if err != nil {
 		return nil, err
 	}
-	vocab, blank, err := parseVocab(string(raw))
+	tok, err := parseTokens(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", assets.ASRVocab, err)
+		return nil, fmt.Errorf("%s: %w", assets.ASRTokenizer, err)
 	}
-	so := ort.SessionOptions{Provider: ort.CPU, Threads: o.Threads, Verbose: o.Verbose}
-	m := &Model{vocab: vocab, blank: blank, info: Info{Source: files.Source, Revision: files.Revision}}
-	for _, s := range []struct {
-		dst  **ort.Session
-		name string
-	}{{&m.pre, assets.ASRPreprocessor}, {&m.enc, assets.ASREncoder}, {&m.dec, assets.ASRDecoder}} {
-		o.logf("asr: loading %s", s.name)
-		if *s.dst, err = lib.NewSession(ort.ModelSource{Path: files.Path(s.name)}, so); err != nil {
-			m.Close()
-			return nil, fmt.Errorf("loading %s: %w", s.name, err)
+	m := &Model{tok: tok, language: o.Language, info: Info{Source: files.Source, Revision: files.Revision}}
+	if m.prompt, m.eos, err = decoderPrompt(tok, o.Language); err != nil {
+		return nil, err
+	}
+
+	lib, provider, fallback, err := pickRuntime(ctx, o, ao, device)
+	if err != nil {
+		return nil, err
+	}
+	if provider == ort.CUDA {
+		err = m.load(lib, files, ort.SessionOptions{Provider: ort.CUDA, Device: o.GPUID, Threads: o.Threads, Verbose: o.Verbose}, o)
+		if err == nil {
+			m.info.Device = GPU
+		} else if device == GPU {
+			return nil, fmt.Errorf("the speech model on the GPU: %w (use --asr-device cpu to run it on the CPU)", err)
+		} else {
+			fallback = err.Error()
+			o.logf("asr: running on the CPU: %s", fallback)
 		}
+	}
+	if m.info.Device == "" {
+		if err := m.load(lib, files, ort.SessionOptions{Provider: ort.CPU, Threads: o.Threads, Verbose: o.Verbose}, o); err != nil {
+			return nil, err
+		}
+		m.info.Device = CPU
+	}
+	if device == Auto {
+		m.info.Fallback = fallback
 	}
 	m.info.LoadSeconds = time.Since(start).Seconds()
 	return m, nil
 }
 
+// pickRuntime is the ONNX Runtime the speech model runs on and the
+// provider to try first: for auto, the runtime d1 loaded and CUDA when it is
+// the GPU build; for gpu, the GPU build (loaded unless d1 loaded another).
+// fallback says why auto settled for the CPU.
+func pickRuntime(ctx context.Context, o Options, ao assets.Options, device string) (*ort.Library, ort.Provider, string, error) {
+	lib := ort.Loaded()
+	if o.ORTLib != "" {
+		lib = nil // a runtime named for this run: resolved below
+	}
+	switch device {
+	case GPU:
+		if lib != nil && !lib.HasProvider(cuda.Provider) {
+			return nil, "", "", fmt.Errorf("the speech model on the GPU needs the GPU build of ONNX Runtime, and %s is loaded already (run d1 on the GPU too, --device gpu)", lib.Path)
+		}
+		if lib == nil {
+			var err error
+			if _, lib, err = cuda.Load(ctx, ao, o.ORTLib, true); err != nil {
+				return nil, "", "", fmt.Errorf("the speech model on the GPU: %w", err)
+			}
+		}
+		return lib, ort.CUDA, "", nil
+	case Auto:
+		if lib != nil && lib.HasProvider(cuda.Provider) {
+			return lib, ort.CUDA, "", nil
+		}
+	}
+	fallback := ""
+	if device == Auto {
+		fallback = "d1 is not on the GPU (--asr-device gpu puts the speech model there)"
+	}
+	if lib == nil {
+		rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, Fetch: true})
+		if err != nil {
+			return nil, "", "", err
+		}
+		if lib, err = ort.Load(rt.Path); err != nil {
+			return nil, "", "", err
+		}
+	}
+	return lib, ort.CPU, fallback, nil
+}
+
+func (m *Model) load(lib *ort.Library, files *assets.ASR, so ort.SessionOptions, o Options) error {
+	m.Close()
+	var err error
+	for _, s := range []struct {
+		dst  **ort.Session
+		name string
+	}{{&m.enc, assets.ASREncoder}, {&m.dec, assets.ASRDecoder}} {
+		o.logf("asr: loading %s (%s)", s.name, so.Provider)
+		if *s.dst, err = lib.NewSession(ort.ModelSource{Path: files.Path(s.name)}, so); err != nil {
+			m.Close()
+			return fmt.Errorf("loading %s: %w", s.name, err)
+		}
+	}
+	return nil
+}
+
 // Close frees the sessions.
 func (m *Model) Close() {
-	for _, s := range []*ort.Session{m.pre, m.enc, m.dec} {
+	for _, s := range []*ort.Session{m.enc, m.dec} {
 		if s != nil {
 			s.Close()
 		}
 	}
-	m.pre, m.enc, m.dec = nil, nil, nil
+	m.enc, m.dec = nil, nil
 }
 
-// parseVocab reads vocab.txt: a token and its id a line, ▁ for a space.
-// The blank is <blk>.
-func parseVocab(s string) ([]string, int, error) {
-	var vocab []string
-	blank := -1
-	for line := range strings.SplitSeq(strings.TrimRight(s, "\n"), "\n") {
-		line = strings.TrimRight(line, "\r")
-		i := strings.LastIndexByte(line, ' ')
-		if i < 0 {
-			return nil, 0, fmt.Errorf("malformed line %q", line)
-		}
-		id, err := strconv.Atoi(line[i+1:])
-		if err != nil || id < 0 || id > 1<<20 {
-			return nil, 0, fmt.Errorf("malformed line %q", line)
-		}
-		for len(vocab) <= id {
-			vocab = append(vocab, "")
-		}
-		tok := line[:i]
-		vocab[id] = strings.ReplaceAll(tok, "▁", " ")
-		if tok == "<blk>" {
-			blank = id
-		}
+// decoderPrompt is the tokens every window's transcript starts from, as
+// the processor's prompt_template writes them for punctuated verbatim
+// transcripts, and the end-of-text token.
+func decoderPrompt(t *tokens, language string) ([]int64, int, error) {
+	lang := "<|unklang|>"
+	if language != "" {
+		lang = "<|" + language + "|>"
 	}
-	if blank < 0 {
-		return nil, 0, errors.New("no <blk> token")
+	var ids []int64
+	for _, piece := range []string{"▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>", lang} {
+		id, err := t.id(piece)
+		if err != nil {
+			return nil, 0, err
+		}
+		ids = append(ids, int64(id))
 	}
-	return vocab, blank, nil
+	eos, err := t.id("<|endoftext|>")
+	return ids, eos, err
 }
 
 // Constants of the model and of how it is run.
 const (
-	frameSeconds   = 0.08 // an encoder frame: 10 ms features, subsampled 8x
-	maxPerStep     = 10   // tokens emitted at one frame at most (onnx-asr's default)
-	windowSeconds  = 60   // the most audio encoded at once, bounding the encoder's memory
-	searchSeconds  = 10   // where in a window's end to look for a quiet place to cut
-	quietSeconds   = 0.1
-	encoderWidth   = 1024
-	durationLogits = 5 // TDT durations 0 to 4 frames
+	windowSeconds = 35  // the longest window read at once (max_audio_clip_s)
+	searchSeconds = 5   // where in a window's end to look for a quiet place to cut
+	quietSeconds  = 0.1 // the stretch whose energy is weighed (1600 samples)
+	maxLength     = 512 // tokens in a window's sequence, prompt included (generation_config)
+
+	decoderLayers  = 8
+	decoderKVHeads = 4
+	encoderKVHeads = 8
+	headDim        = 128
+	hiddenWidth    = 1024
 )
 
-// Transcribe writes down what is said in p. Audio longer than a minute is
-// cut at its quietest moments into windows of at most a minute, each read
-// on its own.
+// Transcribe writes down what is said in p. Audio longer than 35 s is cut
+// at its quietest moments into windows of at most 35 s, each read on its
+// own, and their texts joined.
 func (m *Model) Transcribe(ctx context.Context, p audio.PCM) (Transcript, error) {
 	if p.Rate != audio.Rate {
 		return Transcript{}, fmt.Errorf("transcribing takes %d Hz sound, not %d Hz", audio.Rate, p.Rate)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.pre == nil {
+	if m.enc == nil {
 		return Transcript{}, errors.New("the speech model is closed")
 	}
-	var out Transcript
 	var texts []string
 	for _, w := range windows(p.Samples, p.Rate) {
-		ids, frames, err := m.window(ctx, p.Samples[w[0]:w[1]])
+		ids, err := m.window(ctx, p.Samples[w[0]:w[1]])
 		if err != nil {
 			return Transcript{}, err
 		}
-		offset := float64(w[0]) / float64(p.Rate)
-		text, words := detokenize(m.vocab, ids, frames, offset)
-		if text != "" {
+		if text := strings.TrimSpace(m.tok.decode(ids)); text != "" {
 			texts = append(texts, text)
 		}
-		out.Words = append(out.Words, words...)
 	}
-	out.Text = strings.Join(texts, " ")
-	if out.Words == nil {
-		out.Words = []Word{}
+	return Transcript{Text: join(texts, m.language), Words: []Word{}}, nil
+}
+
+// join joins windows' texts as the processor's decode does: with a space,
+// or none for Chinese and Japanese.
+func join(texts []string, language string) string {
+	if joined := strings.Join(texts, ""); unspaced(language, joined) {
+		return joined
 	}
-	return out, nil
+	return strings.Join(texts, " ")
 }
 
 // windows cuts n samples into windows of at most windowSeconds, each
@@ -247,110 +364,118 @@ func windows(s []float32, rate int) [][2]int {
 	return out
 }
 
-// quietest is the middle of the quietest stretch of width samples in
-// s[lo:hi], stepping half a width at a time.
+// quietest is where the quietest stretch of width samples in s[lo:hi]
+// starts, stepping a width at a time, as the feature extractor's
+// _find_split_point_energy does.
 func quietest(s []float32, lo, hi, width int) int {
-	best, at := math.Inf(1), hi
-	for i := lo; i+width <= hi; i += width / 2 {
+	if hi-lo <= width {
+		return (lo + hi) / 2
+	}
+	best, at := math.Inf(1), lo
+	for i := lo; i < hi-width; i += width {
 		var e float64
 		for _, v := range s[i : i+width] {
 			e += float64(v) * float64(v)
 		}
 		if e < best {
-			best, at = e, i+width/2
+			best, at = e, i
 		}
 	}
 	return at
 }
 
-// minSamples is the shortest window worth running: under one window of
-// the front end's FFT, the encoder has no frame to give.
-const minSamples = 400
+// minSamples is the shortest window worth running: a second of feature
+// frames is far from needed, but under a few frames the encoder's 8x
+// subsampling has nothing to give.
+const minSamples = 8 * hopLength
 
-// window transcribes one window: the token ids emitted and the encoder
-// frame each was emitted at.
-func (m *Model) window(ctx context.Context, s []float32) ([]int, []int, error) {
+// window transcribes one window: the token ids generated after the prompt.
+func (m *Model) window(ctx context.Context, s []float32) ([]int, error) {
 	if len(s) < minSamples {
-		return nil, nil, nil
+		return nil, nil
 	}
-	n := int64(len(s))
-	feats, err := m.pre.Run(ctx, map[string]ort.Tensor{
-		"waveforms":      ort.F32Tensor(s, 1, n),
-		"waveforms_lens": ort.I64Tensor([]int64{n}, 1),
-	}, []string{"features", "features_lens"})
-	if err != nil {
-		return nil, nil, fmt.Errorf("the speech front end: %w", err)
-	}
-	f, fl := feats["features"], feats["features_lens"]
+	feats, frames := logMel(s, dither)
 	enc, err := m.enc.Run(ctx, map[string]ort.Tensor{
-		"audio_signal": f,
-		"length":       fl,
-	}, []string{"outputs", "encoded_lengths"})
+		"input_features": ort.F32Tensor(feats, 1, int64(frames), melBins),
+	}, []string{"last_hidden_state"})
 	if err != nil {
-		return nil, nil, fmt.Errorf("the speech encoder: %w", err)
+		return nil, fmt.Errorf("the speech encoder: %w", err)
 	}
-	out, lens := enc["outputs"], enc["encoded_lengths"]
-	if len(out.Shape) != 3 || out.Shape[1] != encoderWidth || len(lens.I64) != 1 {
-		return nil, nil, fmt.Errorf("the speech encoder gave a %v tensor", out.Shape)
+	hidden := enc["last_hidden_state"]
+	if len(hidden.Shape) != 3 || hidden.Shape[2] != hiddenWidth {
+		return nil, fmt.Errorf("the speech encoder gave a %v tensor", hidden.Shape)
 	}
-	frames := int(out.Shape[2])
-	used := min(int(lens.I64[0]), frames)
-	return greedy(ctx, &joint{s: m.dec}, out.F32, frames, used, m.blank, len(m.vocab))
+	return m.generate(ctx, hidden)
 }
 
-// stepper runs the joint network for one frame and the last token emitted.
-type stepper interface {
-	step(ctx context.Context, frame []float32, last int, st state) (logits []float32, next state, err error)
-	start() state
-}
-
-// state is the prediction network's two LSTM states.
-type state struct{ h, c []float32 }
-
-// greedy decodes a token-and-duration transducer greedily: at each frame
-// the joint network gives token logits and duration logits; a non-blank
-// token is kept and advances the prediction network, and the frame moves
-// on by the most likely duration (by one after a blank that says zero, or
-// after maxPerStep tokens at one frame). enc is the encoder's [1, 1024,
-// frames] output.
-func greedy(ctx context.Context, j stepper, enc []float32, frames, used, blank, vocab int) ([]int, []int, error) {
-	var ids, at []int
-	st := j.start()
-	frame := make([]float32, encoderWidth)
-	emitted := 0
-	for t := 0; t < used; {
-		for d := range encoderWidth {
-			frame[d] = enc[d*frames+t]
+// generate decodes greedily from the prompt to <|endoftext|>, feeding the
+// decoder one token at a time over its key-value cache. The encoder's keys
+// and values (the cross-attention's) are computed at the first step and fed
+// back unchanged after it.
+func (m *Model) generate(ctx context.Context, hidden ort.Tensor) ([]int, error) {
+	encLen := hidden.Shape[1]
+	past := map[string]ort.Tensor{}
+	var firstOut, stepOut []string
+	for l := range decoderLayers {
+		for _, kv := range []string{"key", "value"} {
+			dec := fmt.Sprintf("past_key_values.%d.decoder.%s", l, kv)
+			enc := fmt.Sprintf("past_key_values.%d.encoder.%s", l, kv)
+			past[dec] = ort.F32Tensor(nil, 1, decoderKVHeads, 0, headDim)
+			past[enc] = ort.F32Tensor(nil, 1, encoderKVHeads, 0, headDim)
+			firstOut = append(firstOut, present(dec), present(enc))
+			stepOut = append(stepOut, present(dec))
 		}
-		last := blank
-		if len(ids) > 0 {
-			last = ids[len(ids)-1]
+	}
+	firstOut = append(firstOut, "logits")
+	stepOut = append(stepOut, "logits")
+
+	input := slices.Clone(m.prompt)
+	outputs := firstOut
+	var ids []int
+	for length := len(m.prompt); length < maxLength; length++ {
+		in := map[string]ort.Tensor{
+			"input_ids":             ort.I64Tensor(input, 1, int64(len(input))),
+			"encoder_hidden_states": hidden,
 		}
-		logits, next, err := j.step(ctx, frame, last, st)
+		for k, v := range past {
+			in[k] = v
+		}
+		out, err := m.dec.Run(ctx, in, outputs)
 		if err != nil {
-			return nil, nil, err
+			return nil, fmt.Errorf("the speech decoder: %w", err)
 		}
-		if len(logits) < vocab+durationLogits {
-			return nil, nil, fmt.Errorf("the joint network gave %d logits, want %d", len(logits), vocab+durationLogits)
+		logits := out["logits"]
+		vocab := len(m.tok.pieces)
+		if len(logits.Shape) != 3 || int(logits.Shape[2]) < vocab {
+			return nil, fmt.Errorf("the speech decoder gave %v logits", logits.Shape)
 		}
-		token := argmax(logits[:vocab])
-		step := argmax(logits[vocab : vocab+durationLogits])
-		if token != blank {
-			st = next
-			ids = append(ids, token)
-			at = append(at, t)
-			emitted++
+		width := int(logits.Shape[2])
+		last := logits.F32[len(logits.F32)-width:]
+		next := argmax(last)
+		if next == m.eos {
+			break
 		}
-		switch {
-		case step > 0:
-			t += step
-			emitted = 0
-		case token == blank || emitted == maxPerStep:
-			t++
-			emitted = 0
+		ids = append(ids, next)
+		for _, name := range outputs[:len(outputs)-1] {
+			past["past_key_values"+strings.TrimPrefix(name, "present")] = out[name]
 		}
+		if length == len(m.prompt) { // the first step gave the cross-attention cache
+			for l := range decoderLayers {
+				for _, kv := range []string{"key", "value"} {
+					if got := past[fmt.Sprintf("past_key_values.%d.encoder.%s", l, kv)].Shape; len(got) != 4 || got[2] != encLen {
+						return nil, fmt.Errorf("the speech decoder's cross-attention cache is %v, want %d positions", got, encLen)
+					}
+				}
+			}
+			outputs = stepOut
+		}
+		input = []int64{int64(next)}
 	}
-	return ids, at, nil
+	return ids, nil
+}
+
+func present(past string) string {
+	return "present" + strings.TrimPrefix(past, "past_key_values")
 }
 
 func argmax(v []float32) int {
@@ -362,87 +487,3 @@ func argmax(v []float32) int {
 	}
 	return best
 }
-
-// joint is the decoder_joint graph.
-type joint struct{ s *ort.Session }
-
-const (
-	lstmLayers = 2
-	lstmWidth  = 640
-)
-
-func (j *joint) start() state {
-	return state{h: make([]float32, lstmLayers*lstmWidth), c: make([]float32, lstmLayers*lstmWidth)}
-}
-
-func (j *joint) step(ctx context.Context, frame []float32, last int, st state) ([]float32, state, error) {
-	out, err := j.s.Run(ctx, map[string]ort.Tensor{
-		"encoder_outputs": ort.F32Tensor(frame, 1, encoderWidth, 1),
-		"targets":         ort.I32Tensor([]int32{int32(last)}, 1, 1),
-		"target_length":   ort.I32Tensor([]int32{1}, 1),
-		"input_states_1":  ort.F32Tensor(st.h, lstmLayers, 1, lstmWidth),
-		"input_states_2":  ort.F32Tensor(st.c, lstmLayers, 1, lstmWidth),
-	}, []string{"outputs", "output_states_1", "output_states_2"})
-	if err != nil {
-		return nil, state{}, fmt.Errorf("the speech decoder: %w", err)
-	}
-	return out["outputs"].F32, state{h: out["output_states_1"].F32, c: out["output_states_2"].F32}, nil
-}
-
-// detokenize joins tokens into text as onnx-asr does: ▁ is a space, a
-// space at the start or before anything but a letter or digit is dropped.
-// Words start at a token that begins with a space; their times are their
-// tokens' frames, offset seconds in.
-func detokenize(vocab []string, ids, frames []int, offset float64) (string, []Word) {
-	var b strings.Builder
-	var words []Word
-	for k, id := range ids {
-		tok := ""
-		if id >= 0 && id < len(vocab) {
-			tok = vocab[id]
-		}
-		b.WriteString(tok)
-		t := offset + float64(frames[k])*frameSeconds
-		if strings.HasPrefix(tok, " ") || len(words) == 0 {
-			words = append(words, Word{Text: tok, Start: t, End: t + frameSeconds})
-			continue
-		}
-		w := &words[len(words)-1]
-		w.Text += tok
-		w.End = t + frameSeconds
-	}
-	out := words[:0]
-	for _, w := range words {
-		w.Text = strings.TrimSpace(w.Text)
-		w.Start, w.End = round(w.Start), round(w.End)
-		if w.Text != "" {
-			out = append(out, w)
-		}
-	}
-	return spaces(b.String()), out
-}
-
-// spaces drops a leading space and any space not followed by a letter,
-// digit or underscore (onnx-asr's `\A\s|\s\B|(\s)\b`), and makes the rest
-// plain spaces.
-func spaces(s string) string {
-	r := []rune(s)
-	var b strings.Builder
-	for i, c := range r {
-		if !unicode.IsSpace(c) {
-			b.WriteRune(c)
-			continue
-		}
-		if i == 0 || i+1 >= len(r) || !isWord(r[i+1]) {
-			continue
-		}
-		b.WriteByte(' ')
-	}
-	return b.String()
-}
-
-func isWord(c rune) bool {
-	return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) || unicode.Is(unicode.Mn, c)
-}
-
-func round(v float64) float64 { return math.Round(v*100) / 100 }
