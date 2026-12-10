@@ -24,19 +24,21 @@ test:
 test-short:
 	DCIDE_OFFLINE=1 go test -short ./...
 
-# test-model runs the model-gated tests against dcide's (or pwrq's) cache.
-# `dcide fetch` first if neither has the model.
+# test-model runs the model-gated tests against dcide's (or pwrq's) cache:
+# d1-2B's, and the speech model's when `dcide fetch --audio` has fetched it.
+# `dcide fetch` first if neither cache has d1-2B.
 .PHONY: test-model
 test-model:
 	@ucache=$$(dirname "$$(go env GOCACHE)"); \
 	for cache in "$$DCIDE_CACHE_DIR" "$$ucache/dcide/d1" "$$ucache/pwrq/d1"; do \
-		dir=$$(ls -d "$$cache"/models/*/* 2>/dev/null | head -1); \
+		dir=$$(ls -d "$$cache"/models/LiquidAI__d1-2B-ONNX/* 2>/dev/null | head -1); \
 		lib=$$(ls "$$cache"/runtime/*-cpu/*onnxruntime*.so* "$$cache"/runtime/*-cpu/*onnxruntime*.dylib "$$cache"/runtime/*-cpu/onnxruntime.dll 2>/dev/null | head -1); \
 		if [ -n "$$dir" ] && [ -n "$$lib" ]; then break; fi; \
 	done; \
 	test -n "$$dir" -a -n "$$lib" || { echo "no cached model: run dcide fetch"; exit 1; }; \
-	echo "model $$dir"; echo "runtime $$lib"; \
-	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
+	asr=$$(ls -d "$$DCIDE_CACHE_DIR"/models/onnx-community__cohere-transcribe-2.0-ONNX/* "$$ucache"/dcide/d1/models/onnx-community__cohere-transcribe-2.0-ONNX/* 2>/dev/null | head -1); \
+	echo "model $$dir"; echo "runtime $$lib"; echo "speech model $${asr:-none (dcide fetch --audio)}"; \
+	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ASR_DIR=$$asr DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
 
 .PHONY: test-coverage
 test-coverage:

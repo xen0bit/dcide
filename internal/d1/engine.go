@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/d1/assets"
+	"github.com/xen0bit/dcide/internal/d1/cuda"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
@@ -212,32 +213,9 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 }
 
 func openGPU(ctx context.Context, o Options, ao assets.Options, fetch bool) (*Model, error) {
-	g := assets.FindGPU(&ao)
-	if !g.Usable() && fetch && g.Driver != "" {
-		if err := assets.FetchGPU(ctx, &ao); err != nil {
-			return nil, err
-		}
-		g = assets.FindGPU(&ao)
-	}
-	if !g.Usable() {
-		return nil, errors.New(g.Why())
-	}
-	rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, CUDA: true, Fetch: fetch})
-	if err != nil {
-		if errors.Is(err, assets.ErrNotFetched) {
-			return nil, errors.New("the GPU build of ONNX Runtime is not in the cache; `dcide fetch --gpu` installs it")
-		}
-		return nil, err
-	}
-	lib, err := ort.Load(rt.Path)
+	rt, lib, err := cuda.Load(ctx, ao, o.ORTLib, fetch)
 	if err != nil {
 		return nil, err
-	}
-	if !lib.HasProvider("CUDAExecutionProvider") {
-		return nil, fmt.Errorf("%s is not a GPU build of ONNX Runtime", rt.Path)
-	}
-	if err := ort.Preload(g.Libs); err != nil {
-		return nil, fmt.Errorf("loading the CUDA libraries: %w", err)
 	}
 	model, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, Dir: o.ModelDir, GPU: o.ModelDir == "", Fetch: fetch})
 	if err != nil {

@@ -91,6 +91,9 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	var openASR func(context.Context) (engine.Transcriber, error)
 	if env.OpenASR != nil {
 		so := f.model.speech(fs, o, Env{Stderr: env.Stderr})
+		if err := so.Check(); err != nil {
+			return usageError{err}
+		}
 		if f.model.verbose {
 			so.Log = log
 		}

@@ -17,14 +17,16 @@ const transcribeUsage = `Usage: dcide transcribe [flags] [FILE...]
 
 Writes down what is said in sound files (WAV, AIFF, FLAC, MP3, Ogg Vorbis,
 Opus, AAC, M4A, MKA) or in videos' sound tracks (MP4, MOV, MKV, WebM), with
-NVIDIA's Parakeet TDT 0.6B v3, on this machine. It reads 25 European
-languages. stdin is read when piped and no file is given. The speech model
-(about 670 MB) is downloaded on first use; 'dcide fetch --audio' gets it
-ahead of time.
+Cohere Transcribe 2, on this machine. It reads 14 languages (ar de el en
+es fr it ja ko nl pl pt vi zh), detecting which unless --language says; on
+clips under 4 s, saying is more reliable. It runs on the GPU when d1 does,
+or with --asr-device gpu. stdin is read when piped and no file is given.
+The speech model (about 2.3 GB) is downloaded on first use; 'dcide fetch
+--audio' gets it ahead of time.
 
 One input prints its transcript; several print FILE<TAB>transcript a line.
---json prints a JSON line an input: {"input", "text", "words": [{"text",
-"start", "end"}], "seconds"}.
+--json prints a JSON line an input: {"input", "text", "words", "seconds"}.
+Words are not timed yet: "words" is always [].
 
 `
 
@@ -106,8 +108,12 @@ func runTranscribe(ctx context.Context, args []string, env Env) error {
 	}
 
 	o := m.apply(fs, d1.OptionsFromEnv())
+	so := m.speech(fs, o, env)
+	if err := so.Check(); err != nil {
+		return usageError{err}
+	}
 	speech := &engine.Speech{Open: func(ctx context.Context) (engine.Transcriber, error) {
-		return env.OpenASR(ctx, m.speech(fs, o, env))
+		return env.OpenASR(ctx, so)
 	}}
 	defer speech.Close()
 	t, err := speech.Get(ctx)
@@ -116,7 +122,7 @@ func runTranscribe(ctx context.Context, args []string, env Env) error {
 	}
 	if m.verbose {
 		info := t.Info()
-		_, _ = fmt.Fprintf(env.Stderr, "dcide: speech model (%s) loaded in %.1fs\n", info.Source, info.LoadSeconds)
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: speech model (%s) on %s, loaded in %.1fs%s\n", info.Source, info.Device, info.LoadSeconds, info.FallbackNote())
 	}
 	for i, s := range sources {
 		began := time.Now()

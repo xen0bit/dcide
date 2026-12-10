@@ -63,7 +63,7 @@ func newLocalAsker(env Env, o d1.Options, so asr.Options, verbose bool) *localAs
 			}
 			if verbose {
 				info := t.Info()
-				_, _ = fmt.Fprintf(env.Stderr, "dcide: speech model (%s) loaded in %.1fs\n", info.Source, info.LoadSeconds)
+				_, _ = fmt.Fprintf(env.Stderr, "dcide: speech model (%s) on %s, loaded in %.1fs%s\n", info.Source, info.Device, info.LoadSeconds, info.FallbackNote())
 			}
 			return t, nil
 		}}
@@ -230,7 +230,11 @@ const (
 // model beside it is what the daemon exists to avoid.
 func chooseAsker(ctx context.Context, env Env, o *options, fs *pflag.FlagSet) (asker, error) {
 	dopts := o.model.apply(fs, d1.OptionsFromEnv())
-	local := newLocalAsker(env, dopts, o.model.speech(fs, dopts, env), o.model.verbose)
+	so := o.model.speech(fs, dopts, env)
+	if err := so.Check(); err != nil {
+		return nil, usageError{err}
+	}
+	local := newLocalAsker(env, dopts, so, o.model.verbose)
 	if o.model.verbose {
 		local.opts.Log = func(format string, args ...any) {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: "+format+"\n", args...)

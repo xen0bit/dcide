@@ -117,7 +117,7 @@ func Serve(ctx context.Context, cfg Config) error {
 			t, err := cfg.OpenASR(context.WithoutCancel(ctx))
 			if err == nil {
 				info := t.Info()
-				s.logf("speech model (%s) loaded in %.1fs", info.Source, info.LoadSeconds)
+				s.logf("speech model (%s) on %s, loaded in %.1fs%s", info.Source, info.Device, info.LoadSeconds, info.FallbackNote())
 			}
 			return t, err
 		}}

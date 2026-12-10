@@ -49,7 +49,7 @@ func OpenD1(ctx context.Context, o d1.Options) (Model, error) {
 // SpeechOpener loads a speech model.
 type SpeechOpener func(ctx context.Context, o asr.Options) (engine.Transcriber, error)
 
-// OpenASR loads Parakeet, downloading it on first use.
+// OpenASR loads the speech model, downloading it on first use.
 func OpenASR(ctx context.Context, o asr.Options) (engine.Transcriber, error) {
 	m, err := asr.Open(ctx, o)
 	if err != nil {
@@ -198,7 +198,7 @@ type options struct {
 // DCIDE_* environment decides.
 type modelFlags struct {
 	device, modelDir, cacheDir, ortLib string
-	asrDir                             string
+	asrDir, asrDevice, language        string
 	threads, gpuID, maxTokens          int
 	offline, fetchGPU, verbose         bool
 }
@@ -210,7 +210,9 @@ func (m *modelFlags) register(fs *pflag.FlagSet) {
 	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the d1-2B ONNX files, used as is")
 	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
 	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
-	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the Parakeet speech model's ONNX files, used as is")
+	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the speech model's ONNX files, used as is")
+	fs.StringVar(&m.asrDevice, "asr-device", "", "what the speech model runs on: auto (the GPU when d1 is on it), cpu or gpu (default $DCIDE_ASR_DEVICE, else auto)")
+	fs.StringVar(&m.language, "language", "", "the language spoken, "+strings.Join(asr.Languages, ", ")+" (default $DCIDE_ASR_LANGUAGE, else detected)")
 	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")
 	fs.BoolVar(&m.offline, "offline", false, "never download; fail if the model is not cached")
 	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download the CUDA stack (several GB)")
@@ -255,10 +257,18 @@ func (m *modelFlags) apply(fs *pflag.FlagSet, o d1.Options) d1.Options {
 // threads, offline).
 func (m *modelFlags) speech(fs *pflag.FlagSet, o d1.Options, env Env) asr.Options {
 	a := asr.OptionsFromEnv()
-	if f := fs.Lookup("asr-dir"); f != nil && f.Changed {
+	set := func(name string) bool { f := fs.Lookup(name); return f != nil && f.Changed }
+	if set("asr-dir") {
 		a.Dir = m.asrDir
 	}
+	if set("asr-device") {
+		a.Device = m.asrDevice
+	}
+	if set("language") {
+		a.Language = m.language
+	}
 	a.CacheDir, a.ORTLib, a.Threads, a.Offline, a.Verbose = o.CacheDir, o.ORTLib, o.Threads, o.Offline, m.verbose
+	a.GPUID = o.GPUID
 	if env.StderrTTY || m.verbose {
 		p := &progress{w: env.Stderr, tty: env.StderrTTY}
 		a.Progress = p.asset

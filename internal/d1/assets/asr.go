@@ -17,13 +17,19 @@ type ASR struct {
 	Revision string
 }
 
-// The speech model's files, as it runs them.
+// The speech model's files, as it runs them. Each graph's weights are in
+// files beside it (the encoder's in two), which ONNX Runtime finds itself.
 const (
-	ASRPreprocessor = "nemo128.onnx"
-	ASREncoder      = "encoder-model.int8.onnx"
-	ASRDecoder      = "decoder_joint-model.int8.onnx"
-	ASRVocab        = "vocab.txt"
+	ASREncoder   = "onnx/encoder_model_q4.onnx"
+	ASRDecoder   = "onnx/decoder_model_merged_q4.onnx"
+	ASRTokenizer = "tokenizer.json"
 )
+
+// asrDirFiles are what a speech model folder the user names must hold.
+var asrDirFiles = []string{
+	ASREncoder, ASREncoder + "_data", ASREncoder + "_data_1",
+	ASRDecoder, ASRDecoder + "_data", ASRTokenizer,
+}
 
 // Path is a file's path on disk.
 func (a *ASR) Path(name string) string { return filepath.Join(a.Dir, filepath.FromSlash(name)) }
@@ -66,7 +72,7 @@ func ResolveASR(ctx context.Context, o ASROptions) (*ASR, error) {
 	}
 	if o.Dir != "" {
 		a := &ASR{Source: "dir", Dir: o.Dir, Revision: "local"}
-		for _, f := range []string{ASRPreprocessor, ASREncoder, ASRDecoder, ASRVocab} {
+		for _, f := range asrDirFiles {
 			if _, err := os.Stat(a.Path(f)); err != nil {
 				return nil, fmt.Errorf("speech model folder %s: %w", o.Dir, err)
 			}
