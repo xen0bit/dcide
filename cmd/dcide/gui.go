@@ -1,4 +1,8 @@
-//go:build !nogui
+//go:build !nogui && !(freebsd && !cgo)
+
+// The window is left out with -tags nogui, and on FreeBSD without cgo:
+// tk9.0 loads Tcl/Tk there through purego, whose cgo stand-in does not
+// build with CGO_ENABLED=0 on FreeBSD.
 
 package main
 

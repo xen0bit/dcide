@@ -150,7 +150,7 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 			return ExitOK, runServe(ctx, args[1:], env)
 		case "gui", "--gui":
 			if env.GUI == nil {
-				return ExitError, errors.New("this dcide was built without its GUI (-tags nogui); the command line does everything the GUI does: dcide --help")
+				return ExitError, errors.New("this dcide was built without its GUI (-tags nogui, or FreeBSD without cgo); the command line does everything the GUI does: dcide --help")
 			}
 			return ExitOK, env.GUI(args[1:], session.App{Version: env.Version, Exe: env.Exe, Openers: session.Openers{Open: env.Open, OpenASR: env.OpenASR}})
 		case "version":
