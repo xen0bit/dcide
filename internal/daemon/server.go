@@ -30,6 +30,8 @@ type Config struct {
 	OpenASR func(ctx context.Context) (engine.Transcriber, error)
 	// ASRModel names the speech model OpenASR loads, for the status.
 	ASRModel string
+	// HTTP, when set, also serves the API on a TCP port.
+	HTTP *HTTPConfig
 	// IdleTimeout unloads after this long without a request; 0 never does.
 	IdleTimeout time.Duration
 	// MaxConcurrent bounds the requests decoding or running at once, and so
@@ -50,8 +52,9 @@ var ErrRunning = errors.New("a dcide daemon is already running")
 var lingerOnError = 3 * time.Second
 
 type server struct {
-	cfg     Config
-	started time.Time
+	cfg      Config
+	started  time.Time
+	httpAddr string // the TCP address, once listening
 
 	mu    sync.Mutex
 	state string
@@ -107,6 +110,13 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	_ = os.Chmod(cfg.Paths.Socket, 0o600)
 	defer func() { _ = os.Remove(cfg.Paths.Socket) }()
+	var tcp net.Listener
+	if cfg.HTTP != nil {
+		if tcp, err = listenHTTP(cfg.HTTP); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	}
 
 	s := &server{
 		cfg: cfg, started: time.Now(), state: StateLoading,
@@ -128,15 +138,28 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
-	mux.HandleFunc("POST /v1/ask", s.handleAsk)
+	mux.HandleFunc("POST /v1/ask", func(w http.ResponseWriter, r *http.Request) { s.ask(w, r, true) })
 	mux.HandleFunc("POST /v1/unload", s.handleUnload)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
+	var web *http.Server
+	if tcp != nil {
+		s.httpAddr = tcp.Addr().String()
+		web = &http.Server{Handler: s.remote(cfg.HTTP), ReadHeaderTimeout: 10 * time.Second}
+		go func() { served <- web.Serve(tcp) }()
+	}
 	if cfg.Listening != nil {
 		cfg.Listening()
 	}
 	s.logf("pid %d listening on %s", os.Getpid(), cfg.Paths.Socket)
+	if web != nil {
+		auth := "a token"
+		if cfg.HTTP.Token == "" {
+			auth = "no token: any program on this machine may ask"
+		}
+		s.logf("serving HTTP on http://%s (%s)", s.httpAddr, auth)
+	}
 
 	loadCtx, cancelLoad := context.WithCancel(ctx)
 	defer cancelLoad()
@@ -190,6 +213,9 @@ wait:
 	cancelLoad()
 	// Shutdown stops accepting and waits for the requests in flight.
 	_ = srv.Shutdown(context.Background())
+	if web != nil {
+		_ = web.Shutdown(context.Background())
+	}
 	if loadErr != nil {
 		<-loadErr // the load goroutine has seen cancelLoad
 	}
@@ -269,7 +295,7 @@ func (s *server) status() Status {
 		Version: s.cfg.Version, Protocol: ProtocolVersion, PID: os.Getpid(),
 		State: s.state, Error: s.err, Fetch: s.fetch, Options: opts, Info: s.info,
 		Started: s.started, LastUsed: time.Unix(0, s.lastUsed.Load()),
-		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths,
+		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths, HTTP: s.httpAddr,
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()
@@ -307,7 +333,9 @@ func (s *server) handleUnload(w http.ResponseWriter, _ *http.Request) {
 	}
 }
 
-func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
+// ask is POST /v1/ask; paths says whether an input may name a file on this
+// machine (the socket's callers are this user; a port's may not be).
+func (s *server) ask(w http.ResponseWriter, r *http.Request, paths bool) {
 	ctx := r.Context()
 	if s.currentState() == StateStopping {
 		writeError(w, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading"))
@@ -315,10 +343,14 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	var req AskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if tooLarge(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, errorf(CodeBadRequest, "the request is larger than this server takes (--http-max-body)"))
+			return
+		}
 		writeError(w, http.StatusBadRequest, errorf(CodeBadRequest, "reading the request: %v", err))
 		return
 	}
-	job, bad := jobOf(req)
+	job, bad := jobOf(req, paths)
 	if bad != nil {
 		writeError(w, http.StatusBadRequest, bad)
 		return
@@ -378,7 +410,7 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // jobOf checks a request and turns it into a job.
-func jobOf(req AskRequest) (engine.Job, *Error) {
+func jobOf(req AskRequest, paths bool) (engine.Job, *Error) {
 	var job engine.Job
 	if len(req.Questions) == 0 {
 		return job, errorf(CodeBadRequest, "no questions")
@@ -398,9 +430,19 @@ func jobOf(req AskRequest) (engine.Job, *Error) {
 			return job, errorf(CodeBadRequest, "input %d: %v", i, err)
 		}
 		src := input.Source{Name: in.Name, Kind: kind}
+		given := 0
+		for _, set := range []bool{in.Path != "", in.Data != nil, in.Text != nil} {
+			if set {
+				given++
+			}
+		}
 		switch {
-		case in.Path != "" && in.Data != nil:
-			return job, errorf(CodeBadRequest, "input %d has both a path and data", i)
+		case given > 1:
+			return job, errorf(CodeBadRequest, "input %d has more than one of path, data and text", i)
+		case in.Path != "" && !paths:
+			return job, errorf(CodeBadRequest, "input %d: over HTTP, send an input's bytes (\"data\", base64) or \"text\", not a path on the server", i)
+		case in.Text != nil:
+			src.Data = []byte(*in.Text)
 		case in.Path != "":
 			// The daemon's working folder is not the client's.
 			if !filepath.IsAbs(in.Path) {

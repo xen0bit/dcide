@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,10 @@ type serveFlags struct {
 	maxConcurrent int
 	socket        string
 	help          bool
+
+	httpAddr, httpTokenFile string
+	httpOrigins             []string
+	httpMaxBody             int64
 }
 
 func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
@@ -39,6 +44,10 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.DurationVar(&f.idleTimeout, "idle-timeout", 0, "unload after this long without a question, e.g. 30m (default: never)")
 	fs.IntVar(&f.maxConcurrent, "max-concurrent", 4, "requests read and answered at once; the model itself runs one at a time")
 	fs.StringVar(&f.socket, "socket", "", "the socket to listen on (default $DCIDE_SOCKET, else the runtime folder)")
+	fs.StringVar(&f.httpAddr, "http", "", "also serve the API over HTTP on this address, e.g. 127.0.0.1:8080 (default $DCIDE_HTTP; none)")
+	fs.StringVar(&f.httpTokenFile, "http-token-file", "", "a file holding the token HTTP requests must carry (default $DCIDE_HTTP_TOKEN); needed beyond 127.0.0.1")
+	fs.StringSliceVar(&f.httpOrigins, "http-allow-origin", nil, "a web page's origin allowed to call the HTTP API, e.g. https://app.example (repeat; * is any)")
+	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
 	fs.BoolVarP(&f.help, "help", "h", false, "show this help")
 	return fs, f
 }
@@ -48,7 +57,8 @@ const loadUsage = `Usage: dcide load [flags]
 Loads d1-2B into a background process that keeps it, so later dcide calls
 skip loading it. They use it on their own; --no-daemon opts a call out.
 'dcide unload' frees it. The model stays loaded until then, unless
---idle-timeout says otherwise.
+--idle-timeout says otherwise. --http 127.0.0.1:8080 also serves it as an
+HTTP API (see dcide serve --help).
 
 `
 
@@ -56,6 +66,11 @@ const serveUsage = `Usage: dcide serve [flags]
 
 Runs the process 'dcide load' starts, in the foreground: for systemd,
 launchd, or a terminal. SIGINT or SIGTERM, or 'dcide unload', unloads it.
+
+--http ADDR also serves the API over HTTP: POST /v1/ask, GET /v1/health,
+GET /v1/status. Inputs are sent along, never read from the server's files.
+Beyond 127.0.0.1 it needs a token (DCIDE_HTTP_TOKEN or --http-token-file),
+sent as Authorization: Bearer TOKEN.
 
 `
 
@@ -105,8 +120,12 @@ func runServe(ctx context.Context, args []string, env Env) error {
 		}
 		openASR = func(ctx context.Context) (engine.Transcriber, error) { return env.OpenASR(ctx, so) }
 	}
+	hc, err := f.http()
+	if err != nil {
+		return usageError{Err: err}
+	}
 	err = daemon.Serve(ctx, daemon.Config{
-		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR, ASRModel: asrModel,
+		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR, ASRModel: asrModel, HTTP: hc,
 		IdleTimeout: f.idleTimeout, MaxConcurrent: f.maxConcurrent,
 		Version: env.Version, Log: log,
 	})
@@ -137,6 +156,10 @@ func runLoad(ctx context.Context, args []string, env Env) error {
 	if *foreground {
 		return runServe(ctx, withoutFlag(args, "--foreground"), env)
 	}
+	hc, err := f.http()
+	if err != nil {
+		return usageError{Err: err}
+	}
 	want := f.model.apply(fs, d1.OptionsFromEnv())
 	ls, err := session.StartDaemon(ctx, f.socket, want, env.Exe, args)
 	if err != nil {
@@ -144,15 +167,26 @@ func runLoad(ctx context.Context, args []string, env Env) error {
 	}
 	defer ls.Client.Close()
 	if ls.Ready != nil {
+		if err := sameHTTP(ls.Ready, hc); err != nil {
+			return err
+		}
 		_, _ = fmt.Fprintf(env.Stderr, "dcide: already loaded (pid %d)\n", ls.Ready.PID)
 		return writeJSON(env.Stdout, ls.Ready, env.StdoutTTY)
 	}
-	return waitLoaded(ctx, env, ls)
+	return waitLoaded(ctx, env, ls, hc)
+}
+
+// sameHTTP refuses a running daemon that does not serve HTTP as asked.
+func sameHTTP(st *daemon.Status, hc *daemon.HTTPConfig) error {
+	if hc == nil || st.HTTP != "" {
+		return nil
+	}
+	return fmt.Errorf("a model is already loaded (pid %d) without --http; `dcide unload` first to serve it over HTTP", st.PID)
 }
 
 // waitLoaded waits for the daemon's model, drawing its downloads, and
 // prints its status once it is loaded.
-func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart) error {
+func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.HTTPConfig) error {
 	p := &progress{w: env.Stderr, tty: env.StderrTTY}
 	defer p.done()
 	shown := false
@@ -173,8 +207,44 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart) error {
 	if st.Info != nil {
 		dev = st.Info.Device
 	}
+	if err := sameHTTP(st, hc); err != nil {
+		return err
+	}
 	_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B loaded on %s (pid %d); `dcide unload` frees it\n", dev, st.PID)
+	if st.HTTP != "" {
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: the API is served on http://%s\n", st.HTTP)
+	}
 	return writeJSON(env.Stdout, st, env.StdoutTTY)
+}
+
+// http is the HTTP listener the flags and environment ask for, nil for
+// none. The token is read from a file or the environment, never a flag, so
+// it is not on the command line a spawned daemon shows in ps.
+func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
+	addr := f.httpAddr
+	if addr == "" {
+		addr = os.Getenv("DCIDE_HTTP")
+	}
+	if addr == "" {
+		if f.httpTokenFile != "" || len(f.httpOrigins) > 0 {
+			return nil, errors.New("--http-token-file and --http-allow-origin go with --http")
+		}
+		return nil, nil
+	}
+	c := &daemon.HTTPConfig{Addr: addr, Token: os.Getenv("DCIDE_HTTP_TOKEN"), AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20}
+	if f.httpTokenFile != "" {
+		raw, err := os.ReadFile(f.httpTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("--http-token-file: %w", err)
+		}
+		if c.Token = strings.TrimSpace(string(raw)); c.Token == "" {
+			return nil, fmt.Errorf("--http-token-file %s is empty", f.httpTokenFile)
+		}
+	}
+	if f.httpMaxBody <= 0 {
+		return nil, fmt.Errorf("--http-max-body is a positive number of MiB, not %d", f.httpMaxBody)
+	}
+	return c, c.Check()
 }
 
 // withoutFlag is args without a boolean flag.

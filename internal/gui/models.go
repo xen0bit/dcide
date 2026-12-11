@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,7 @@ type modelsView struct {
 	loadTokens  *tk.TEntryWidget
 	idle        *tk.TEntryWidget
 	concurrent  *tk.TSpinboxWidget
+	httpAddr    *tk.TEntryWidget
 	loadBtn     *tk.TButtonWidget
 	unloadBtn   *tk.TButtonWidget
 	force       *tk.TCheckbuttonWidget
@@ -150,6 +152,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	m.loadTokens = f.TEntry(tk.Width(7), tk.Textvariable(itoaOrEmpty(st.D1.MaxTokens)))
 	m.idle = f.TEntry(tk.Width(7), tk.Textvariable(""))
 	m.concurrent = f.TSpinbox(tk.From(1), tk.To(64), tk.Width(5), tk.Textvariable("4"))
+	m.httpAddr = f.TEntry(tk.Width(16), tk.Textvariable(os.Getenv("DCIDE_HTTP")))
 	fields := []struct {
 		text string
 		w    tk.Widget
@@ -161,6 +164,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 		{"Max tokens", m.loadTokens, "--max-tokens: the longest input read (empty: the model's default)"},
 		{"Unload when idle for", m.idle, "--idle-timeout, e.g. 30m or 2h (empty: never)"},
 		{"Requests at once", m.concurrent, "--max-concurrent: read and answered at once; the model itself runs one at a time"},
+		{"Serve HTTP on", m.httpAddr, "--http: also answer POST /v1/ask on this address, e.g. 127.0.0.1:8080 (empty: only this machine's dcide). Beyond 127.0.0.1 it needs DCIDE_HTTP_TOKEN set"},
 	}
 	for i, fd := range fields {
 		tk.Grid(label(f, fd.text, "Muted"), tk.Row(i/2), tk.Column((i%2)*2), tk.Sticky("w"), tk.Padx("0 1m"))
@@ -180,9 +184,9 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	tk.Grid(m.loadBar, tk.Row(0), tk.Column(2), tk.Sticky("we"))
 	tk.GridColumnConfigure(lb, 2, tk.Weight(1))
 	tk.GridRemove(m.loadBar.Window)
-	tk.Grid(lb, tk.Row(3), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"), tk.Pady("0.5m"))
+	tk.Grid(lb, tk.Row(4), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"), tk.Pady("0.5m"))
 	m.loadNote = label(f, "", "Muted", tk.Wraplength("110m"))
-	tk.Grid(m.loadNote, tk.Row(4), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
+	tk.Grid(m.loadNote, tk.Row(5), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
 	tk.Grid(lf, tk.Row(3), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
 
 	uf := r.TLabelframe(tk.Txt(" Unload "), tk.Padding("1m"))
@@ -463,6 +467,9 @@ func (m *modelsView) drawLoaded(st *daemon.Status, problem string) {
 	if st.Info != nil && st.Info.Fallback != "" {
 		kv("note", st.Info.Fallback)
 	}
+	if st.HTTP != "" {
+		kv("HTTP", "http://"+st.HTTP+"/v1/ask")
+	}
 	kv("socket", st.Paths.Socket)
 	kv("log", st.Paths.Log)
 }
@@ -567,6 +574,13 @@ func (m *modelsView) serveArgs() ([]string, error) {
 	}
 	if n := atoi(m.concurrent.Textvariable()); n > 0 && n != 4 {
 		args = append(args, "--max-concurrent", fmt.Sprint(n))
+	}
+	if s := strings.TrimSpace(m.httpAddr.Textvariable()); s != "" {
+		hc := daemon.HTTPConfig{Addr: s, Token: os.Getenv("DCIDE_HTTP_TOKEN")}
+		if err := hc.Check(); err != nil {
+			return nil, err
+		}
+		args = append(args, "--http", s)
 	}
 	p := m.w.prefs
 	for _, kv := range [][2]string{{"model-dir", p.ModelDir}, {"cache-dir", p.CacheDir}, {"ort-lib", p.ORTLib}, {"asr-dir", p.ASRDir}, {"asr-device", p.ASRDevice}, {"language", p.Language}, {"socket", p.Socket}} {

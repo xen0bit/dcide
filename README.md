@@ -244,13 +244,53 @@ stays loaded until `dcide unload`, its `--idle-timeout`, or a reboot.
 - `--no-daemon` (or `DCIDE_DAEMON=never`) ignores the loaded model.
 - Load-time settings (`--threads`, `--max-tokens`) are the daemon's; a call's
   own are ignored.
-- The daemon listens only on a unix socket, readable by you alone, in
+- The daemon listens on a unix socket, readable by you alone, in
   `$XDG_RUNTIME_DIR/dcide`, or `~/.cache/dcide/run` (macOS: `~/Library/Caches`,
   Windows: `%LocalAppData%`). Its log is `dcide.log` there.
   `DCIDE_RUNTIME_DIR` moves the folder; `--socket`/`DCIDE_SOCKET` names the
   socket, so you can run several.
 - `dcide unload` lets requests in flight finish; `--force` kills it if it
   won't stop.
+
+### Over HTTP
+
+`--http ADDR` serves the same API on a TCP port too, for programs in other
+languages, in containers, or on other machines:
+
+```bash
+dcide load --http 127.0.0.1:8080
+curl -s localhost:8080/v1/ask -H 'Content-Type: application/json' -d '{
+  "questions": {"billing": {"type": "noul", "instructions": "Is this a billing issue?"}},
+  "inputs": [{"text": "I was charged twice for my order."}]
+}'
+# {"answers":{"billing":{"noul":0.974,"type":"noul"}},"input_tokens":35,"seconds":0.32,"device":"cpu"}
+```
+
+| endpoint | |
+|---|---|
+| `POST /v1/ask` | `questions`: the [`--schema`](#questions) object; `inputs`: a list of `{"name", "text"}` or `{"name", "data"}` (the bytes, base64: a picture, video or sound), with an optional `"kind"`; and `start`, `end`, `no_audio`, `set_size`, `uncalibrated`, `score_readout`, `abstain_below` as the flags. Answers as `dcide` prints them |
+| `GET /v1/health` | `{"state": "ready"}` with 200 once the model is loaded, 503 before |
+| `GET /v1/status` | what `dcide status` shows of the daemon |
+| `POST /v1/unload` | frees it; only with a token |
+
+Errors are `{"error": {"code", "message"}}`, with a 4xx or 5xx status.
+
+A port is not a socket only you can open, so over HTTP:
+
+- an input is sent along; one naming a file (`"path"`), as `dcide` does over
+  the socket, is refused, since the server's files are not the caller's;
+- with a token (`DCIDE_HTTP_TOKEN`, or `--http-token-file FILE`: never a
+  flag, which `ps` would show), every request needs
+  `Authorization: Bearer TOKEN`. An address other machines can reach
+  (`0.0.0.0:8080`, `:8080`) is refused without one. dcide speaks plain HTTP:
+  beyond your machine, put it behind a TLS proxy;
+- without a token only requests addressed to `localhost`, `127.0.0.1` or
+  `[::1]` are answered, and web pages are refused unless
+  `--http-allow-origin https://your.app` allows theirs (`*`: any);
+- a request is at most `--http-max-body` MiB (256).
+
+`DCIDE_HTTP` sets the address for every `dcide load`, the systemd unit's
+included.
 
 To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
@@ -311,6 +351,8 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
 | `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
+| `--http` (load, serve) | `DCIDE_HTTP` | none: the API only on the socket. See [Over HTTP](#over-http) |
+| `--http-token-file` | `DCIDE_HTTP_TOKEN` | none: loopback addresses only |
 | | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
 | | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
 | | `DCIDE_CONFIG` | `config.json` in dcide's user config folder: the defaults `dcide models use` saves |

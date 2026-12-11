@@ -194,14 +194,16 @@ Model:
 The loaded model (dcide load [--device D] [--idle-timeout 30m], dcide unload):
   'dcide load' starts a background process holding the model; later calls
   use it on their own and skip loading, so a call takes a fraction of a
-  second. It stays until 'dcide unload' (or --idle-timeout). A call that
+  second. It stays until 'dcide unload' (or --idle-timeout). With
+  --http 127.0.0.1:8080 it also answers POST /v1/ask over HTTP. A call that
   asks for another --device or --model-dir than the loaded one is refused.
 
 Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_MODEL,
 DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR, DCIDE_CONFIG,
 DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
 DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,
-DCIDE_SOCKET, DCIDE_RUNTIME_DIR, HF_ENDPOINT, HF_TOKEN.
+DCIDE_SOCKET, DCIDE_RUNTIME_DIR, DCIDE_HTTP, DCIDE_HTTP_TOKEN, HF_ENDPOINT,
+HF_TOKEN.
 
 Examples:
   echo "I was charged twice" | dcide "Is this a billing issue?"
