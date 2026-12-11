@@ -157,7 +157,7 @@ jobs:
       # to. Step env beats setup-go's exported GOTOOLCHAIN=local.
       - name: Run govulncheck
         env:
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           "$(go env GOPATH)/bin/govulncheck" ./...
