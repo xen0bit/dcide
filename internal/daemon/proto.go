@@ -70,7 +70,7 @@ type Status struct {
 	Requests    int64     `json:"requests"`
 	InFlight    int64     `json:"in_flight"`
 	IdleTimeout string    `json:"idle_timeout,omitempty"`
-	// HTTP is the TCP address the API is also served on, if any.
+	// HTTP is the TCP address the System One API is served on, if any.
 	HTTP  string `json:"http,omitempty"`
 	Paths Paths  `json:"paths"`
 }
@@ -81,10 +81,7 @@ type Input struct {
 	Name string `json:"name"`
 	Path string `json:"path,omitempty"`
 	Data []byte `json:"data,omitempty"`
-	// Text is an input given as text, a convenience over Data for callers
-	// that would otherwise base64-encode it.
-	Text *string `json:"text,omitempty"`
-	Kind string  `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
 }
 
 // AskRequest is POST /v1/ask.
@@ -116,7 +113,6 @@ const (
 	CodeModel      = "model"       // the model failed, or could not load
 	CodeStopping   = "stopping"    // the daemon is unloading
 	CodeCanceled   = "canceled"
-	CodeForbidden  = "forbidden" // not allowed over HTTP, or without the token
 )
 
 // Error is a failed request, as the daemon reports it.

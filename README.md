@@ -252,45 +252,66 @@ stays loaded until `dcide unload`, its `--idle-timeout`, or a reboot.
 - `dcide unload` lets requests in flight finish; `--force` kills it if it
   won't stop.
 
-### Over HTTP
+### Over HTTP: the System One API
 
-`--http ADDR` serves the same API on a TCP port too, for programs in other
-languages, in containers, or on other machines:
+`--http ADDR` also serves the loaded model as a System One API: TypeSafe's
+`POST /v1/systemone`, as llama.cpp's `llama-server` serves it for decision
+models. Clients written for either work unchanged, pointed at dcide:
 
 ```bash
 dcide load --http 127.0.0.1:8080
-curl -s localhost:8080/v1/ask -H 'Content-Type: application/json' -d '{
-  "questions": {"billing": {"type": "noul", "instructions": "Is this a billing issue?"}},
-  "inputs": [{"text": "I was charged twice for my order."}]
+curl -s localhost:8080/v1/systemone -H 'Content-Type: application/json' -d '{
+  "state": "I was charged twice for my subscription this month.",
+  "questions": {"billing": {"type": "noul", "instructions": "Is this message about billing?"}}
 }'
-# {"answers":{"billing":{"noul":0.974,"type":"noul"}},"input_tokens":35,"seconds":0.32,"device":"cpu"}
+# {"model":"d1-2B","answers":{"billing":{"noul":0.96,"type":"noul"}},"usage":{"input_tokens":35,"output_tokens":0}}
 ```
+
+```python
+from typesafe_sdk import Noul, TypeSafeClient   # pip install typesafe-sdk
+
+client = TypeSafeClient(base_url="http://127.0.0.1:8080", api_key="unused-on-localhost")
+r = client.system_one(state="I was charged twice.", questions={"billing": Noul(instructions="Is this about billing?")})
+```
+
+(or set `TYPESAFE_BASE_URL=http://127.0.0.1:8080` for any TypeSafe SDK.)
 
 | endpoint | |
 |---|---|
-| `POST /v1/ask` | `questions`: the [`--schema`](#questions) object; `inputs`: a list of `{"name", "text"}` or `{"name", "data"}` (the bytes, base64: a picture, video or sound), with an optional `"kind"`; and `start`, `end`, `no_audio`, `set_size`, `uncalibrated`, `score_readout`, `abstain_below` as the flags. Answers as `dcide` prints them |
-| `GET /v1/health` | `{"state": "ready"}` with 200 once the model is loaded, 503 before |
-| `GET /v1/status` | what `dcide status` shows of the daemon |
-| `POST /v1/unload` | frees it; only with a token |
+| `POST /v1/systemone` | `state` (text, JSON, or `null` with pictures alone), `questions` by name (`noul`, `choice`, `score`, `box`, and d1's `boxes`, `number`, `text`, `date`), and the request's pictures, sounds and videos. Answers by name, with `model` and `usage` |
+| `GET /v1/models` | the model, in both llama-server's (`data`) and TypeSafe's (`models`) shapes |
+| `GET /health`, `/v1/health` | `{"status": "ok"}` once loaded, 503 before; needs no key |
 
-Errors are `{"error": {"code", "message"}}`, with a 4xx or 5xx status.
+Pictures, sounds and videos come as either:
 
-A port is not a socket only you can open, so over HTTP:
+- TypeSafe `assets` (`{"ref": {"type": "image", "format": "png", "data_base64": "..."}}`,
+  or a multipart form's parts), each read where the state or a question names it;
+- llama-server's `images`, `audio` or `files` lists of `data:` URLs, or
+  `image_url` and `input_audio` parts of chat messages in the state.
 
-- an input is sent along; one naming a file (`"path"`), as `dcide` does over
-  the socket, is refused, since the server's files are not the caller's;
-- with a token (`DCIDE_HTTP_TOKEN`, or `--http-token-file FILE`: never a
-  flag, which `ps` would show), every request needs
-  `Authorization: Bearer TOKEN`. An address other machines can reach
-  (`0.0.0.0:8080`, `:8080`) is refused without one. dcide speaks plain HTTP:
-  beyond your machine, put it behind a TLS proxy;
-- without a token only requests addressed to `localhost`, `127.0.0.1` or
-  `[::1]` are answered, and web pages are refused unless
-  `--http-allow-origin https://your.app` allows theirs (`*`: any);
-- a request is at most `--http-max-body` MiB (256).
+Sound is written down by the speech model first, as on the command line.
+Request bodies may be gzip or zstd compressed (the TypeSafe SDKs compress
+with zstd). Errors carry both llama-server's `{"error": {"code", "message",
+"type"}}` and TypeSafe's `"detail"`. A score is the probability-weighted
+mean of its levels, as both APIs define it.
+
+The port is guarded:
+
+- API keys (`DCIDE_API_KEY`, comma-separated, or `--api-key-file FILE`, one
+  a line, as llama-server reads them; never a flag, which `ps` would show):
+  every request but `/health` then needs `Authorization: Bearer KEY`. An
+  address other machines can reach (`0.0.0.0:8080`, `:8080`) is refused
+  without one. dcide speaks plain HTTP: beyond your machine, put it behind
+  a TLS proxy;
+- without a key, only requests addressed to `localhost`, `127.0.0.1` or
+  `[::1]` are answered (against DNS rebinding);
+- web pages are refused unless `--http-allow-origin https://your.app`
+  allows theirs (`*`: any); llama-server allows any by default, dcide none;
+- a request is at most `--http-max-body` MiB (256), compressed or not.
 
 `DCIDE_HTTP` sets the address for every `dcide load`, the systemd unit's
-included.
+included. Only the System One API is served over HTTP; `dcide` itself
+talks to the loaded model over its socket.
 
 To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
@@ -359,8 +380,8 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
 | `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
-| `--http` (load, serve) | `DCIDE_HTTP` | none: the API only on the socket. See [Over HTTP](#over-http) |
-| `--http-token-file` | `DCIDE_HTTP_TOKEN` | none: loopback addresses only |
+| `--http` (load, serve) | `DCIDE_HTTP` | none. See [Over HTTP](#over-http-the-system-one-api) |
+| `--api-key-file` | `DCIDE_API_KEY` | none: loopback addresses only |
 | | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
 | | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
 | | `DCIDE_CONFIG` | `config.json` in dcide's user config folder: the defaults `dcide models use` saves |

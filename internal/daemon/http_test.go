@@ -2,17 +2,26 @@ package daemon
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/fakemodel"
 )
 
-// startHTTP runs a daemon serving HTTP on a free loopback port too.
+// startHTTP runs a daemon serving the System One API on a free loopback
+// port too.
 func startHTTP(t *testing.T, c HTTPConfig) (*running, string) {
 	t.Helper()
 	c.Addr = "127.0.0.1:0"
@@ -27,20 +36,21 @@ func startHTTP(t *testing.T, c HTTPConfig) (*running, string) {
 type reply struct {
 	code int
 	body map[string]any
+	raw  string
 	hdr  http.Header
 }
 
-func call(t *testing.T, method, url, body string, hdr map[string]string) reply {
+func call(t *testing.T, method, url string, body []byte, hdr map[string]string) reply {
 	t.Helper()
 	var rd io.Reader
-	if body != "" {
-		rd = strings.NewReader(body)
+	if body != nil {
+		rd = bytes.NewReader(body)
 	}
 	req, err := http.NewRequest(method, url, rd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body != "" {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range hdr {
@@ -56,86 +66,212 @@ func call(t *testing.T, method, url, body string, hdr map[string]string) reply {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	out := reply{code: resp.StatusCode, hdr: resp.Header}
+	out := reply{code: resp.StatusCode, hdr: resp.Header, raw: string(raw)}
 	_ = json.Unmarshal(raw, &out.body)
 	return out
 }
 
-const askText = `{"questions": {"q": {"type": "noul", "instructions": "Is it urgent?"}}, "inputs": [{"name": "t", "text": "The server is down."}]}`
+func systemone(t *testing.T, base, body string, hdr map[string]string) reply {
+	t.Helper()
+	return call(t, "POST", base+"/v1/systemone", []byte(body), hdr)
+}
 
-func TestHTTPAsk(t *testing.T) {
+// pngBase64 is a small picture.
+func pngBase64(t *testing.T) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 300, 300))); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
+
+const billing = `{"model": "jev-latest", "state": "yes: I was charged twice.", "questions": {"billing": {"type": "noul", "instructions": "Is this message about billing?"}}}`
+
+func TestSystemOneAsk(t *testing.T) {
 	r, base := startHTTP(t, HTTPConfig{})
-	got := call(t, "POST", base+"/v1/ask", askText, nil)
-	if got.code != http.StatusOK || got.body["answers"] == nil {
-		t.Fatalf("ask: %d %v", got.code, got.body)
+	got := systemone(t, base, billing, nil)
+	if got.code != http.StatusOK {
+		t.Fatalf("%d %s", got.code, got.raw)
 	}
-	if n := r.fake.Stats().Asks; n != 1 {
-		t.Errorf("the model was asked %d times", n)
+	// TypeSafe's response: model, answers by name, usage.
+	want := `{"model":"d1-2B","answers":{"billing":{"noul":0.9,"type":"noul"}},"usage":{"input_tokens":10,"output_tokens":0}}`
+	if strings.TrimSpace(got.raw) != want {
+		t.Errorf("response\n%s\nwant\n%s", got.raw, want)
 	}
-	st := call(t, "GET", base+"/v1/status", "", nil)
-	if st.code != http.StatusOK || st.body["state"] != StateReady {
-		t.Errorf("status: %d %v", st.code, st.body)
+	if st := r.fake.Stats().LastState; st != "yes: I was charged twice." {
+		t.Errorf("the state read %#v", st)
 	}
-	if p, _ := st.body["paths"].(map[string]any); p["socket"] != "" && p["socket"] != nil {
-		t.Errorf("the status gives this machine's folders away: %v", p)
+
+	// A JSON state keeps its keys' order; every question type is answered.
+	body := `{"state": {"zeta": "yes", "alpha": [1, 2]}, "questions": {
+		"team": {"type": "choice", "instructions": "Which team?", "criteria": {"billing": null, "shipping": "Parcels"}},
+		"mood": {"type": "score", "instructions": "How upset?", "criteria": ["calm", "upset"]},
+		"late": {"type": "noul", "instructions": "Is it late?", "criteria": {"true": "It arrived late", "false": "It arrived on time"}}}}`
+	got = systemone(t, base, body, nil)
+	if got.code != http.StatusOK || !strings.Contains(got.raw, `"answers":{"team":`) || !strings.Contains(got.raw, `"mood":{`) {
+		t.Fatalf("%d %s", got.code, got.raw)
 	}
-	if h := call(t, "GET", base+"/v1/health", "", nil); h.code != http.StatusOK || h.body["state"] != StateReady {
-		t.Errorf("health: %d %v", h.code, h.body)
+	if st, ok := r.fake.Stats().LastState.(prompt.Object); !ok || st[0].Key != "zeta" {
+		t.Errorf("the state read %#v", r.fake.Stats().LastState)
 	}
 }
 
-func TestHTTPRefuses(t *testing.T) {
-	_, base := startHTTP(t, HTTPConfig{AllowOrigins: []string{"https://app.example"}, MaxBody: 4 << 10})
-	path := `{"questions": {"q": {"type": "noul", "instructions": "?"}}, "inputs": [{"path": "/etc/passwd"}]}`
-	for _, c := range []struct {
-		name, method, url, body string
-		hdr                     map[string]string
-		code                    int
+func TestSystemOneMedia(t *testing.T) {
+	r, base := startHTTP(t, HTTPConfig{})
+	img := pngBase64(t)
+	q := `"questions": {"cat": {"type": "noul", "instructions": "Is there a cat in photo?"}}`
+	for name, c := range map[string]struct {
+		body   string
+		pics   int
+		state  string // what the state should read as, "" for none
+		status int
 	}{
-		{"a path on the server", "POST", "/v1/ask", path, nil, http.StatusBadRequest},
-		{"unload without a token", "POST", "/v1/unload", "{}", nil, http.StatusForbidden},
-		{"another web page", "POST", "/v1/ask", askText, map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
-		{"a name pointing here (rebinding)", "GET", "/v1/status", "", map[string]string{"Host": "evil.example:80"}, http.StatusForbidden},
-		{"a form post", "POST", "/v1/ask", askText, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType},
-		{"too large", "POST", "/v1/ask", strings.Replace(askText, "The server is down.", strings.Repeat("x", 8<<10), 1), nil, http.StatusRequestEntityTooLarge},
+		"TypeSafe asset in the state":    {`{"state": {"photo": "ref-1", "note": "see ref-1"}, ` + q + `, "assets": {"ref-1": {"type": "image", "format": "png", "data_base64": "` + img + `"}}}`, 1, `[{photo image 1} {note see image 1}]`, 200},
+		"TypeSafe asset in the question": {`{"state": null, "questions": {"cat": {"type": "noul", "instructions": "Is there a cat in ref-9?"}}, "assets": {"ref-9": {"format": "png", "data_base64": "` + img + `"}}}`, 1, "", 200},
+		"asset not referenced":           {`{"state": "x", ` + q + `, "assets": {"ref-1": {"format": "png", "data_base64": "` + img + `"}}}`, 0, "", 400},
+		"asset in a bad format":          {`{"state": "ref-1", ` + q + `, "assets": {"ref-1": {"format": "gif", "data_base64": "` + img + `"}}}`, 0, "", 400},
+		"llama-server images":            {`{"state": "a photo", ` + q + `, "images": ["data:image/png;base64,` + img + `"]}`, 1, "a photo", 200},
+		"llama-server chat messages":     {`{"state": {"messages": [{"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,` + img + `"}}]}]}, ` + q + `}`, 1, `[{messages [[{role user} {content [[{type text} {text look}]]}]]}]`, 200},
+		"a URL that is not data":         {`{"state": "x", ` + q + `, "images": ["https://example.com/cat.png"]}`, 0, "", 400},
+		"nothing to ask about":           {`{"state": null, ` + q + `}`, 0, "", 400},
+		"no questions":                   {`{"state": "x"}`, 0, "", 400},
+		"an unknown question type":       {`{"state": "x", "questions": {"q": {"type": "sing"}}}`, 0, "", 400},
 	} {
-		if got := call(t, c.method, base+c.url, c.body, c.hdr); got.code != c.code {
-			t.Errorf("%s: %d %v, want %d", c.name, got.code, got.body, c.code)
+		before := r.fake.Stats().Asks
+		got := systemone(t, base, c.body, nil)
+		if got.code != c.status {
+			t.Errorf("%s: %d %s", name, got.code, got.raw)
+			continue
+		}
+		if c.status != 200 {
+			if e, _ := got.body["error"].(map[string]any); e["type"] != "invalid_request_error" || got.body["detail"] == "" {
+				t.Errorf("%s: the error reads %s", name, got.raw)
+			}
+			if r.fake.Stats().Asks != before {
+				t.Errorf("%s: the model was asked", name)
+			}
+			continue
+		}
+		st := r.fake.Stats()
+		if st.LastMedia != c.pics {
+			t.Errorf("%s: %d pictures reached the model, want %d", name, st.LastMedia, c.pics)
+		}
+		if c.state != "" && fmt.Sprint(st.LastState) != c.state {
+			t.Errorf("%s: the state read %v, want %s", name, st.LastState, c.state)
 		}
 	}
-	// An allowed page: answered, with CORS headers, and its preflight too.
-	got := call(t, "POST", base+"/v1/ask", askText, map[string]string{"Origin": "https://app.example"})
+}
+
+func TestSystemOneEncodings(t *testing.T) {
+	r, base := startHTTP(t, HTTPConfig{})
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(billing))
+	_ = zw.Close()
+	enc, _ := zstd.NewWriter(nil)
+	zs := enc.EncodeAll([]byte(billing), nil)
+	for name, c := range map[string]struct {
+		body []byte
+		enc  string
+		code int
+	}{
+		"gzip":   {gz.Bytes(), "gzip", 200},
+		"zstd":   {zs, "zstd", 200},
+		"brotli": {[]byte(billing), "br", http.StatusUnsupportedMediaType},
+	} {
+		got := call(t, "POST", base+"/v1/systemone", c.body, map[string]string{"Content-Encoding": c.enc})
+		if got.code != c.code {
+			t.Errorf("%s: %d %s", name, got.code, got.raw)
+		}
+	}
+
+	// TypeSafe's multipart form: the JSON in "request", each image in a part.
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	_ = mw.WriteField("request", `{"state": {"photo": "pic"}, "questions": {"cat": {"type": "noul", "instructions": "A cat?"}}, "assets": {"pic": {"type": "image", "part": "file0"}}}`)
+	fw, _ := mw.CreateFormFile("file0", "cat.png")
+	raw, _ := base64.StdEncoding.DecodeString(pngBase64(t))
+	_, _ = fw.Write(raw)
+	_ = mw.Close()
+	got := call(t, "POST", base+"/v1/systemone", form.Bytes(), map[string]string{"Content-Type": mw.FormDataContentType()})
+	if got.code != http.StatusOK || r.fake.Stats().LastMedia != 1 {
+		t.Errorf("multipart: %d %s (%d pictures)", got.code, got.raw, r.fake.Stats().LastMedia)
+	}
+}
+
+func TestSystemOneModelsAndHealth(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{})
+	got := call(t, "GET", base+"/v1/models", nil, nil)
+	data, _ := got.body["data"].([]any)
+	models, _ := got.body["models"].([]any)
+	if got.code != 200 || len(data) != 1 || len(models) != 1 {
+		t.Fatalf("models: %d %s", got.code, got.raw)
+	}
+	m := data[0].(map[string]any)
+	if m["id"] != ModelID || m["object"] != "model" || !strings.Contains(fmt.Sprint(m["architecture"]), "decisions") {
+		t.Errorf("llama-server's entry: %v", m)
+	}
+	if n := models[0].(map[string]any); n["name"] != ModelID {
+		t.Errorf("TypeSafe's entry: %v", n)
+	}
+	for _, p := range []string{"/health", "/v1/health"} {
+		if h := call(t, "GET", base+p, nil, nil); h.code != 200 || h.body["status"] != "ok" {
+			t.Errorf("%s: %d %s", p, h.code, h.raw)
+		}
+	}
+	if nf := call(t, "POST", base+"/v1/ask", []byte(billing), nil); nf.code != http.StatusNotFound {
+		t.Errorf("dcide's own /v1/ask over HTTP: %d", nf.code)
+	}
+}
+
+func TestSystemOneRefuses(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{AllowOrigins: []string{"https://app.example"}, MaxBody: 4 << 10})
+	big := strings.Replace(billing, "I was charged twice.", strings.Repeat("x", 8<<10), 1)
+	for name, c := range map[string]struct {
+		body string
+		hdr  map[string]string
+		code int
+	}{
+		"another web page":                 {billing, map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		"a name pointing here (rebinding)": {billing, map[string]string{"Host": "evil.example:80"}, http.StatusForbidden},
+		"a form post":                      {billing, map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType},
+		"too large":                        {big, nil, http.StatusRequestEntityTooLarge},
+	} {
+		if got := systemone(t, base, c.body, c.hdr); got.code != c.code {
+			t.Errorf("%s: %d %s, want %d", name, got.code, got.raw, c.code)
+		}
+	}
+	got := systemone(t, base, billing, map[string]string{"Origin": "https://app.example"})
 	if got.code != http.StatusOK || got.hdr.Get("Access-Control-Allow-Origin") != "https://app.example" {
 		t.Errorf("allowed origin: %d %v", got.code, got.hdr)
 	}
-	pre := call(t, "OPTIONS", base+"/v1/ask", "", map[string]string{"Origin": "https://app.example", "Access-Control-Request-Method": "POST"})
-	if pre.code != http.StatusNoContent || !strings.Contains(pre.hdr.Get("Access-Control-Allow-Headers"), "Authorization") {
+	pre := call(t, "OPTIONS", base+"/v1/systemone", nil, map[string]string{"Origin": "https://app.example", "Access-Control-Request-Method": "POST"})
+	if pre.code != http.StatusNoContent || !strings.Contains(pre.hdr.Get("Access-Control-Allow-Headers"), "TypeSafe-Danger-Zone-Images") {
 		t.Errorf("preflight: %d %v", pre.code, pre.hdr)
 	}
 }
 
-func TestHTTPToken(t *testing.T) {
-	r, base := startHTTP(t, HTTPConfig{Token: "s3cret"})
-	for _, auth := range []string{"", "Bearer wrong", "s3cret"} {
-		got := call(t, "POST", base+"/v1/ask", askText, map[string]string{"Authorization": auth})
-		if got.code != http.StatusUnauthorized || got.hdr.Get("WWW-Authenticate") == "" {
-			t.Errorf("auth %q: %d", auth, got.code)
+func TestSystemOneAPIKeys(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{APIKeys: []string{"k1", "k2"}})
+	for _, auth := range []string{"", "Bearer wrong", "k1"} {
+		got := systemone(t, base, billing, map[string]string{"Authorization": auth})
+		if e, _ := got.body["error"].(map[string]any); got.code != http.StatusUnauthorized || e["type"] != "authentication_error" {
+			t.Errorf("auth %q: %d %s", auth, got.code, got.raw)
 		}
 	}
-	ok := map[string]string{"Authorization": "Bearer s3cret"}
-	// With a token, any Host will do: the token is what keeps others out.
-	ok["Host"] = "dcide.internal:8080"
-	if got := call(t, "POST", base+"/v1/ask", askText, ok); got.code != http.StatusOK {
-		t.Errorf("with the token: %d %v", got.code, got.body)
+	// With a key, any Host will do: the key is what keeps others out.
+	for _, k := range []string{"k1", "k2"} {
+		if got := systemone(t, base, billing, map[string]string{"Authorization": "Bearer " + k, "Host": "dcide.internal:8080"}); got.code != http.StatusOK {
+			t.Errorf("key %s: %d %s", k, got.code, got.raw)
+		}
 	}
-	if got := call(t, "POST", base+"/v1/unload", "{}", ok); got.code != http.StatusAccepted {
-		t.Errorf("unload with the token: %d %v", got.code, got.body)
+	// Health is public, as llama-server's is.
+	if h := call(t, "GET", base+"/health", nil, nil); h.code != http.StatusOK {
+		t.Errorf("health without a key: %d", h.code)
 	}
-	select {
-	case err := <-r.done:
-		r.done <- err // for the cleanup
-	case <-time.After(5 * time.Second):
-		t.Error("unload over HTTP did not stop the daemon")
+	if m := call(t, "GET", base+"/v1/models", nil, nil); m.code != http.StatusUnauthorized {
+		t.Errorf("models without a key: %d", m.code)
 	}
 }
 
@@ -149,37 +285,13 @@ func TestHTTPCheck(t *testing.T) {
 		{HTTPConfig{Addr: "[::1]:8080"}, true},
 		{HTTPConfig{Addr: ":8080"}, false},
 		{HTTPConfig{Addr: "0.0.0.0:8080"}, false},
-		{HTTPConfig{Addr: "0.0.0.0:8080", Token: "t"}, true},
+		{HTTPConfig{Addr: "0.0.0.0:8080", APIKeys: []string{"k"}}, true},
 		{HTTPConfig{Addr: "8080"}, false},
 		{HTTPConfig{Addr: "127.0.0.1:8080", AllowOrigins: []string{"example.com"}}, false},
 		{HTTPConfig{Addr: "127.0.0.1:8080", AllowOrigins: []string{"*", "http://localhost:3000"}}, true},
 	} {
 		if err := c.cfg.Check(); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c.cfg, err)
-		}
-	}
-}
-
-func TestHTTPInputs(t *testing.T) {
-	text := "hello"
-	for _, c := range []struct {
-		in    Input
-		paths bool
-		ok    bool
-	}{
-		{Input{Text: &text}, false, true},
-		{Input{Data: []byte("x")}, false, true},
-		{Input{Path: "/tmp/x"}, true, true},
-		{Input{Path: "/tmp/x"}, false, false},
-		{Input{Text: &text, Data: []byte("x")}, true, false},
-	} {
-		req := AskRequest{Questions: json.RawMessage(`{"q": {"type": "noul", "instructions": "?"}}`), Inputs: []Input{c.in}}
-		job, bad := jobOf(req, c.paths)
-		if (bad == nil) != c.ok {
-			t.Errorf("%+v (paths %v): %v", c.in, c.paths, bad)
-		}
-		if bad == nil && c.in.Text != nil && !bytes.Equal(job.Sources[0].Data, []byte(text)) {
-			t.Errorf("text read as %q", job.Sources[0].Data)
 		}
 	}
 }

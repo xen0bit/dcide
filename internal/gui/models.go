@@ -164,7 +164,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 		{"Max tokens", m.loadTokens, "--max-tokens: the longest input read (empty: the model's default)"},
 		{"Unload when idle for", m.idle, "--idle-timeout, e.g. 30m or 2h (empty: never)"},
 		{"Requests at once", m.concurrent, "--max-concurrent: read and answered at once; the model itself runs one at a time"},
-		{"Serve HTTP on", m.httpAddr, "--http: also answer POST /v1/ask on this address, e.g. 127.0.0.1:8080 (empty: only this machine's dcide). Beyond 127.0.0.1 it needs DCIDE_HTTP_TOKEN set"},
+		{"Serve HTTP on", m.httpAddr, "--http: also serve the System One API (POST /v1/systemone, as llama-server) on this address, e.g. 127.0.0.1:8080 (empty: none). Beyond 127.0.0.1 it needs DCIDE_API_KEY set"},
 	}
 	for i, fd := range fields {
 		tk.Grid(label(f, fd.text, "Muted"), tk.Row(i/2), tk.Column((i%2)*2), tk.Sticky("w"), tk.Padx("0 1m"))
@@ -468,7 +468,7 @@ func (m *modelsView) drawLoaded(st *daemon.Status, problem string) {
 		kv("note", st.Info.Fallback)
 	}
 	if st.HTTP != "" {
-		kv("HTTP", "http://"+st.HTTP+"/v1/ask")
+		kv("HTTP", "http://"+st.HTTP+"/v1/systemone")
 	}
 	kv("socket", st.Paths.Socket)
 	kv("log", st.Paths.Log)
@@ -576,7 +576,10 @@ func (m *modelsView) serveArgs() ([]string, error) {
 		args = append(args, "--max-concurrent", fmt.Sprint(n))
 	}
 	if s := strings.TrimSpace(m.httpAddr.Textvariable()); s != "" {
-		hc := daemon.HTTPConfig{Addr: s, Token: os.Getenv("DCIDE_HTTP_TOKEN")}
+		hc := daemon.HTTPConfig{Addr: s}
+		if os.Getenv("DCIDE_API_KEY") != "" {
+			hc.APIKeys = []string{"set"}
+		}
 		if err := hc.Check(); err != nil {
 			return nil, err
 		}
