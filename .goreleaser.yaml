@@ -86,6 +86,20 @@ nfpms:
         dst: /usr/lib/systemd/user/dcide.service
         file_info:
           mode: 0644
+      # `dcide gui` in the desktop's menus and its "Open with" lists.
+      - src: contrib/linux/dcide.desktop
+        dst: /usr/share/applications/dcide.desktop
+        file_info:
+          mode: 0644
+    # `dcide gui` is an X11 client (XWayland is fine); the command line needs
+    # none of these.
+    overrides:
+      deb:
+        recommends: [libx11-6, libxft2, libxss1, libfontconfig1]
+      rpm:
+        recommends: [libX11, libXft, libXScrnSaver, fontconfig]
+      apk:
+        recommends: [libx11, libxft, libxscrnsaver, fontconfig]
 
 checksum:
   name_template: "checksums.txt"

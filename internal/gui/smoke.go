@@ -1,0 +1,212 @@
+package gui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tk "modernc.org/tk9.0"
+)
+
+// screenshots saves a picture of each view into dir, calls then (if set),
+// and quits.
+func (w *window) screenshots(dir string, then func()) { w.shoot(dir, 0, then) }
+
+// screenshotsFrom saves only view first's picture.
+func (w *window) screenshotsFrom(dir string, first int) { w.shoot(dir, first, nil, first+1) }
+
+func (w *window) shoot(dir string, first int, then func(), last ...int) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "dcide gui:", err)
+	}
+	views := []string{"ask", "batch", "transcribe", "models", "settings"}
+	var shoot func(i int)
+	shoot = func(i int) {
+		if i == len(views) || (len(last) > 0 && i == last[0]) {
+			if then != nil {
+				then()
+			}
+			w.quit()
+			return
+		}
+		w.nb.Select(i)
+		tk.TclAfter(700*time.Millisecond, func() {
+			tk.Update()
+			var id uint64
+			var width, height int
+			_, _ = fmt.Sscanf(tcl("list [winfo id %s] [winfo width %s] [winfo height %s]", tk.App, tk.App, tk.App), "0x%x %d %d", &id, &width, &height)
+			path := filepath.Join(dir, views[i]+".png")
+			if err := grabWindow(id, width, height, path); err != nil {
+				fmt.Fprintln(os.Stderr, "dcide gui: screenshot:", err)
+			} else {
+				fmt.Fprintln(os.Stderr, "dcide gui: saved", path)
+			}
+			shoot(i + 1)
+		})
+	}
+	shoot(first)
+}
+
+// runSmoke runs a scenario and checks that it finishes; with a
+// screenshot folder, it saves the views after.
+func (w *window) runSmoke(scenario, shots string) {
+	name, arg, _ := strings.Cut(scenario, ":")
+	var start func()
+	var done func() (bool, error)
+	var report func()
+	view := 0
+	switch name {
+	case "ask", "picture":
+		ex := examples_[0]
+		if name == "picture" {
+			ex = examples_[3]
+			w.ask.addFile(arg)
+		}
+		w.ask.loadExample(ex)
+		start = w.ask.run
+		done = func() (bool, error) { return w.ask.last != nil, w.ask.lastErr }
+		report = func() {
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: answered:", strings.TrimSpace(w.ask.answersText()))
+			if answers, err := w.ask.last.MarshalAnswers(); err == nil {
+				fmt.Printf("%s\n", answers)
+			}
+			if cmd, err := w.ask.command(); err == nil {
+				fmt.Fprintln(os.Stderr, "dcide gui: smoke: command:", cmd)
+			}
+			if name == "ask" {
+				tcl("%s yview moveto 1", w.ask.res.area.c)
+			}
+		}
+	case "daemon":
+		// Load, ask through the loaded model, unload.
+		w.ask.loadExample(examples_[0])
+		view = 3
+		phase := 0
+		start = w.models.load
+		done = func() (bool, error) {
+			switch phase {
+			case 0:
+				if w.models.cancelLoad == nil && strings.Contains(tcl("%s cget -text", w.models.loadNote), "loaded on") {
+					phase = 1
+					w.ask.run()
+				} else if w.models.cancelLoad == nil && tcl("%s cget -style", w.models.loadNote) == "Error.TLabel" {
+					return false, fmt.Errorf("load: %s", tcl("%s cget -text", w.models.loadNote))
+				}
+			case 1:
+				if w.ask.lastErr != nil {
+					return false, w.ask.lastErr
+				}
+				if w.ask.last != nil {
+					fmt.Fprintln(os.Stderr, "dcide gui: smoke: answered by:", tcl("%s cget -text", w.ask.res.meta))
+					phase = 2
+					w.models.refresh(false)
+				}
+			case 2:
+				phase = 3
+				w.models.unload()
+			case 3:
+				note := tcl("%s cget -text", w.models.loadNote)
+				if strings.HasPrefix(note, "Unloaded") || strings.HasPrefix(note, "Killed") {
+					fmt.Fprintln(os.Stderr, "dcide gui: smoke: unload:", note)
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		report = func() {
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: status bar:", tcl("%s cget -text", w.statusModel))
+		}
+	case "each":
+		// Several pictures, each asked about on its own; then pick another.
+		files := strings.Split(arg, ",")
+		for _, f := range files {
+			w.ask.addFile(f)
+		}
+		w.ask.in.mode.Configure(tk.Textvariable(modeEach))
+		w.ask.loadExample(example{schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
+		start = w.ask.run
+		done = func() (bool, error) { return w.ask.cancelRun == nil && len(w.ask.perFile) == len(files), nil }
+		report = func() {
+			for _, f := range files {
+				fa := w.ask.perFile[f]
+				if fa.err != nil {
+					fmt.Println(f, "error:", fa.err)
+					continue
+				}
+				fmt.Print(f, " ", answerLines(fa.res))
+			}
+			// Select the second file, as a click does.
+			w.ask.in.tv.Selection("set", w.ask.in.tv.Children("")[1])
+			w.ask.in.showSelected()
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: shown:", tcl("%s cget -text", w.ask.res.meta))
+			if cmd, err := w.ask.command(); err == nil {
+				fmt.Fprintln(os.Stderr, "dcide gui: smoke: command:", cmd)
+			}
+		}
+	case "theme":
+		// Switch to the other theme, as Settings does, for the screenshots.
+		start = func() { applyTheme(activeTheme != "azure dark") }
+		done = func() (bool, error) { return true, nil }
+		report = func() {
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: theme", tcl("ttk::style theme use"), "muted", tcl("ttk::style lookup Muted.TLabel -foreground"),
+				"label fg", tcl("%s cget -foreground", w.ask.in.note), "style", tcl("%s cget -style", w.ask.in.note))
+		}
+	case "batch":
+		w.ask.loadExample(example{schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
+		w.batch.list.set(strings.ReplaceAll(arg, ",", "\n"))
+		w.batch.filter.Configure(tk.Textvariable("Every answer"))
+		view = 1
+		start = w.batch.run
+		done = func() (bool, error) { return w.batch.cancelRun == nil && len(w.batch.rows) > 0, nil }
+		report = func() {
+			for _, r := range w.batch.rows {
+				line, _ := recordLine(r.oc, false)
+				fmt.Println(line)
+			}
+			w.batch.tv.Selection("set", "0")
+		}
+	case "transcribe":
+		w.tr.add(arg)
+		view = 2
+		start = w.tr.run
+		done = func() (bool, error) { return w.tr.cancelRun == nil && len(w.tr.results) > 0, nil }
+		report = func() {
+			for _, r := range w.tr.results {
+				fmt.Println(r.Text)
+			}
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
+		os.Exit(2)
+	}
+	w.nb.Select(view)
+	deadline := time.Now().Add(3 * time.Minute)
+	tk.TclAfter(300*time.Millisecond, start)
+	started := false
+	var check func()
+	check = func() {
+		ok, err := done()
+		switch {
+		case ok && started:
+			report()
+			if shots != "" {
+				w.nb.Select(view)
+				w.screenshotsFrom(shots, view)
+				return
+			}
+			w.quit()
+		case err != nil:
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: failed:", err)
+			os.Exit(1)
+		case time.Now().After(deadline):
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: did not finish in 3 minutes")
+			os.Exit(1)
+		default:
+			started = true
+			tk.TclAfter(200*time.Millisecond, check)
+		}
+	}
+	tk.TclAfter(500*time.Millisecond, check)
+}

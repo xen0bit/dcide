@@ -1,0 +1,643 @@
+package gui
+
+import (
+	"bufio"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+	tk "modernc.org/tk9.0"
+
+	"github.com/xen0bit/dcide/internal/input"
+)
+
+// inputFile is one -f FILE.
+type inputFile struct {
+	path string
+	kind input.Kind // sniffed: what dcide will read it as
+	info string
+	err  error
+}
+
+// inputsPanel is what is asked about: files, and text given inline.
+type inputsPanel struct {
+	w       *window
+	frame   *tk.TFrameWidget
+	files   []*inputFile
+	tv      *tk.TTreeviewWidget
+	state   *textBox
+	kind    *tk.TComboboxWidget
+	start   *tk.TEntryWidget
+	end     *tk.TEntryWidget
+	noAudio *tk.TCheckbuttonWidget
+	note    *tk.TLabelWidget
+	preview *picture
+	modeF   *tk.TFrameWidget
+	modeRow int
+	mode    *tk.TComboboxWidget
+	// onSelect is called with the selected file's path ("" for none).
+	onSelect func(path string)
+}
+
+// The ways several files are asked about.
+const (
+	modeTogether = "together, as one input"
+	modeEach     = "each on its own"
+)
+
+func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
+	p := &inputsPanel{w: w, frame: parent.TFrame(tk.Padding("1m"))}
+	f := p.frame.Window
+	row := 0
+	grid := func(wd tk.Widget, opts ...tk.Opt) {
+		tk.Grid(wd, append([]tk.Opt{tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m")}, opts...)...)
+		row++
+	}
+	grid(label(f, "Inputs", "Heading"))
+
+	bar := f.TFrame()
+	bar.TButton(tk.Txt("Add files…"), tk.Command(func() { p.addDialog() }))
+	bar.TButton(tk.Txt("Paste paths"), tk.Command(func() { p.pastePaths() }))
+	bar.TButton(tk.Txt("Remove"), tk.Command(func() { p.removeSelected() }))
+	bar.TButton(tk.Txt("Clear"), tk.Command(func() { p.clear() }))
+	for i, c := range tk.WinfoChildren(bar.Window) {
+		tk.Grid(c, tk.Row(0), tk.Column(i), tk.Padx("0.5m"))
+	}
+	grid(bar)
+
+	tf := f.TFrame()
+	var sb *tk.TScrollbarWidget
+	p.tv = tf.TTreeview(tk.Columns("kind info answer"), tk.Show("tree headings"), tk.Height(5), tk.Selectmode("extended"),
+		tk.Yscrollcommand(func(e *tk.Event) { e.ScrollSet(sb) }))
+	sb = tf.TScrollbar(tk.Command(func(e *tk.Event) { e.Yview(p.tv) }))
+	p.tv.Heading("#0", tk.Txt("file"), tk.Anchor("w"))
+	p.tv.Heading("kind", tk.Txt("read as"), tk.Anchor("w"))
+	p.tv.Heading("info", tk.Txt(""), tk.Anchor("w"))
+	p.tv.Heading("answer", tk.Txt("answer"), tk.Anchor("w"))
+	p.tv.Column("#0", tk.Width(140), tk.Stretch(true))
+	p.tv.Column("kind", tk.Width(70), tk.Stretch(false))
+	p.tv.Column("info", tk.Width(80), tk.Stretch(false))
+	p.tv.Column("answer", tk.Width(90), tk.Stretch(false))
+	tk.Grid(p.tv, tk.Row(0), tk.Column(0), tk.Sticky("news"))
+	tk.Grid(sb, tk.Row(0), tk.Column(1), tk.Sticky("ns"))
+	tk.GridColumnConfigure(tf, 0, tk.Weight(1))
+	tk.GridRowConfigure(tf, 0, tk.Weight(1))
+	tk.Bind(p.tv, "<<TreeviewSelect>>", tk.Command(func() { p.showSelected() }))
+	tk.Bind(p.tv, "<Delete>", tk.Command(func() { p.removeSelected() }))
+	grid(tf, tk.Sticky("news"))
+	tk.GridRowConfigure(f, row-1, tk.Weight(1))
+
+	// With several files: one question about all of them, or one each.
+	p.modeF = f.TFrame()
+	tk.Grid(label(p.modeF.Window, "Several files are asked about", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	p.mode = combo(p.modeF.Window, modeTogether, 20, modeTogether, modeEach)
+	tk.Grid(p.mode, tk.Row(0), tk.Column(1), tk.Padx("1m"))
+	tip(p.mode, "Together: one answer about all the files at once, as dcide -f A -f B. Each on its own: one answer a file, as dcide --each files; select a file to see its answer.")
+	tk.Bind(p.mode, "<<ComboboxSelected>>", tk.Command(func() { p.check() }))
+	tk.Grid(p.modeF, tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
+	p.modeRow = row
+	row++
+
+	p.preview = newPicture(f, 300, 150)
+	grid(p.preview.c)
+	tk.TclAfterIdle(func() {
+		if p.preview.img == nil {
+			p.preview.message("Pictures are shown here.")
+		}
+	})
+
+	sh := f.TFrame()
+	tk.Grid(label(sh.Window, "Text to ask about", "Heading"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	p.kind = combo(sh.Window, "auto", 6, "auto", "text", "json")
+	tk.Grid(label(sh.Window, "read as", "Muted"), tk.Row(0), tk.Column(2), tk.Padx("1m"))
+	tk.Grid(p.kind, tk.Row(0), tk.Column(3))
+	tk.GridColumnConfigure(sh, 1, tk.Weight(1))
+	grid(sh)
+	p.state = newTextBox(f, 6)
+	tk.Bind(p.state.t, "<KeyRelease>", tk.Command(func() { p.check() }))
+	grid(p.state.frame, tk.Sticky("news"))
+	tk.GridRowConfigure(f, row-1, tk.Weight(2))
+
+	media := f.TFrame()
+	p.start = media.TEntry(tk.Width(6))
+	p.end = media.TEntry(tk.Width(6))
+	p.noAudio = media.TCheckbutton(tk.Txt("Frames only (no sound track)"), tk.Variable(false))
+	tk.Grid(label(media.Window, "Video and sound, seconds from", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(p.start, tk.Row(0), tk.Column(1), tk.Padx("0.5m"))
+	tk.Grid(label(media.Window, "to", ""), tk.Row(0), tk.Column(2))
+	tk.Grid(p.end, tk.Row(0), tk.Column(3), tk.Padx("0.5m"))
+	tk.Grid(p.noAudio, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"))
+	tip(p.end, "Empty: to the end")
+	grid(media)
+
+	p.note = label(f, "Add files or type text; then ask with Ctrl+Enter.", "Muted", tk.Wraplength("75m"))
+	grid(p.note)
+	tk.GridColumnConfigure(f, 0, tk.Weight(1))
+	p.showMode()
+	return p
+}
+
+// showMode shows the choice of how several files are asked about, when
+// there are several.
+func (p *inputsPanel) showMode() {
+	if len(p.files) > 1 {
+		tk.Grid(p.modeF)
+	} else {
+		tk.GridRemove(p.modeF.Window)
+	}
+}
+
+// eachMode reports whether each file is asked about on its own.
+func (p *inputsPanel) eachMode() bool {
+	return len(p.files) > 1 && p.mode.Textvariable() == modeEach
+}
+
+// setAnswer shows file i's answer beside it in the list.
+func (p *inputsPanel) setAnswer(i int, answer string) {
+	if ids := p.tv.Children(""); i < len(ids) {
+		tcl("%s set %s answer %s", p.tv, ids[i], quote(answer))
+	}
+}
+
+func (p *inputsPanel) clearAnswers() {
+	for _, id := range p.tv.Children("") {
+		tcl("%s set %s answer {}", p.tv, id)
+	}
+}
+
+// stateSource is the text box as an input, nil when it is empty.
+func (p *inputsPanel) stateSource() *input.Source {
+	s := p.state.text()
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	src := input.Source{Name: "--state", Data: []byte(s)}
+	if k := p.kind.Textvariable(); k == "text" || k == "json" {
+		src.Kind = input.Kind(k)
+	}
+	return &src
+}
+
+func (p *inputsPanel) addDialog() {
+	openFiles("Add inputs", true, inputFilters, func(paths []string) {
+		for _, path := range paths {
+			p.add(path)
+		}
+	})
+}
+
+// pastePaths adds the clipboard's paths: one a line, or file:// URIs, as
+// file managers copy them.
+func (p *inputsPanel) pastePaths() {
+	clip := tk.ClipboardGet()
+	if tk.Error != nil {
+		tk.Error = nil
+		p.w.warnf("the clipboard is empty")
+		return
+	}
+	paths := parsePaths(clip)
+	if len(paths) == 0 {
+		p.w.warnf("the clipboard holds no file paths; paste text into the text box instead")
+		return
+	}
+	for _, path := range paths {
+		p.add(path)
+	}
+}
+
+// parsePaths is the paths in text: lines that are file:// URIs or name
+// existing files.
+// uriPath is a file:// URI's path on this system: file:///C:/a%20b.png
+// is C:\a b.png on Windows, whose URIs put a slash before the drive.
+func uriPath(uri string) (string, bool) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" || u.Path == "" {
+		return "", false
+	}
+	p := u.Path
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p), true
+}
+
+func parsePaths(text string) []string {
+	var out []string
+	sc := bufio.NewScanner(strings.NewReader(text))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") || line == "copy" || line == "cut" {
+			continue
+		}
+		if strings.HasPrefix(line, "file://") {
+			if p, ok := uriPath(line); ok {
+				line = p
+			}
+		}
+		if st, err := os.Stat(line); err == nil && !st.IsDir() {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (p *inputsPanel) add(path string) {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	for _, f := range p.files {
+		if f.path == path {
+			return
+		}
+	}
+	f := sniffFile(path)
+	p.files = append(p.files, f)
+	kind := string(f.kind)
+	if f.err != nil {
+		kind = "?"
+	}
+	id := p.tv.Insert("", "end", tk.Txt(filepath.Base(path)), tk.Values(tclList([]string{kind, f.info})))
+	p.tv.Selection("set", id)
+	p.showMode()
+	p.showSelected()
+	p.check()
+}
+
+// sniffFile says what dcide will read a file as, from its first bytes, as
+// the command line does.
+func sniffFile(path string) *inputFile {
+	f := &inputFile{path: path}
+	fh, err := os.Open(path)
+	if err != nil {
+		f.err, f.info = err, "unreadable"
+		return f
+	}
+	defer func() { _ = fh.Close() }()
+	st, _ := fh.Stat()
+	head := make([]byte, 64<<10)
+	n, _ := io.ReadFull(fh, head)
+	head = head[:n]
+	k, err := input.Sniff(head)
+	switch {
+	case err == nil:
+	case len(head) == 64<<10:
+		k = input.Text // a long text file: not all of it was read
+	default:
+		f.err, f.info = err, "unreadable"
+		return f
+	}
+	f.kind = k
+	f.info = humanBytes(st.Size())
+	if k == input.Image {
+		if _, err := fh.Seek(0, io.SeekStart); err == nil {
+			if c, _, err := image.DecodeConfig(fh); err == nil {
+				f.info = fmt.Sprintf("%d×%d", c.Width, c.Height)
+			}
+		}
+	}
+	if k == input.Video {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".m4a", ".mka", ".aac":
+			f.kind = input.Audio // a sound-only MP4 or Matroska: its tracks tell
+		}
+	}
+	return f
+}
+
+func (p *inputsPanel) selectedIndexes() []int {
+	sel := map[string]bool{}
+	for _, id := range p.tv.Selection("") {
+		sel[id] = true
+	}
+	var out []int
+	for i, id := range p.tv.Children("") {
+		if sel[id] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (p *inputsPanel) removeSelected() {
+	idx := p.selectedIndexes()
+	ids := p.tv.Children("")
+	for i := len(idx) - 1; i >= 0; i-- {
+		p.tv.Delete(ids[idx[i]])
+		p.files = append(p.files[:idx[i]], p.files[idx[i]+1:]...)
+	}
+	p.showMode()
+	p.showSelected()
+	p.check()
+}
+
+func (p *inputsPanel) clear() {
+	for _, id := range p.tv.Children("") {
+		p.tv.Delete(id)
+	}
+	p.files = nil
+	p.showMode()
+	p.state.set("")
+	p.preview.message("Pictures are shown here.")
+	p.check()
+}
+
+// showSelected previews the selected picture.
+func (p *inputsPanel) showSelected() {
+	idx := p.selectedIndexes()
+	if p.onSelect != nil {
+		path := ""
+		if len(idx) > 0 {
+			path = p.files[idx[0]].path
+		}
+		p.onSelect(path)
+	}
+	if len(idx) == 0 {
+		if pic := p.firstPicture(); pic != "" {
+			p.preview.show(pic, nil)
+			return
+		}
+		p.preview.message("Pictures are shown here.")
+		return
+	}
+	f := p.files[idx[0]]
+	switch {
+	case f.err != nil:
+		p.preview.message(f.err.Error())
+	case f.kind == input.Image:
+		p.preview.show(f.path, nil)
+	default:
+		p.preview.message(fmt.Sprintf("%s: %s, %s", filepath.Base(f.path), f.kind, f.info))
+	}
+}
+
+func (p *inputsPanel) firstPicture() string {
+	for _, f := range p.files {
+		if f.kind == input.Image && f.err == nil {
+			return f.path
+		}
+	}
+	return ""
+}
+
+func (p *inputsPanel) pictures() int {
+	n := 0
+	for _, f := range p.files {
+		if f.kind == input.Image {
+			n++
+		}
+	}
+	return n
+}
+
+// sources are the inputs as the command line orders them: the files, then
+// the inline text.
+func (p *inputsPanel) sources() []input.Source {
+	var out []input.Source
+	for _, f := range p.files {
+		out = append(out, input.Source{Name: f.path, Path: f.path})
+	}
+	if src := p.stateSource(); src != nil {
+		out = append(out, *src)
+	}
+	return out
+}
+
+// eachSources are the inputs of each file's own question: the file, then
+// the text box, which goes with every file.
+func (p *inputsPanel) eachSources() [][]input.Source {
+	out := make([][]input.Source, len(p.files))
+	for i, f := range p.files {
+		out[i] = []input.Source{{Name: f.path, Path: f.path}}
+		if src := p.stateSource(); src != nil {
+			out[i] = append(out[i], *src)
+		}
+	}
+	return out
+}
+
+// check says what is wrong with the inputs before asking.
+func (p *inputsPanel) check() string {
+	states := 0
+	for _, f := range p.files {
+		if f.kind == input.Text || f.kind == input.JSON {
+			states++
+		}
+	}
+	if strings.TrimSpace(p.state.text()) != "" {
+		states++
+	}
+	msg, style := "", "Muted"
+	inline := strings.TrimSpace(p.state.text()) != ""
+	textFiles := states
+	if inline {
+		textFiles--
+	}
+	switch {
+	case len(p.sources()) == 0:
+		msg = "Add files or type text; then ask with Ctrl+Enter."
+	case p.eachMode() && inline && textFiles > 0:
+		msg, style = "Asked on its own, a text or JSON file and the text box would be two texts in one question: clear the text box, or ask about the files together.", "Error"
+	case p.eachMode():
+		msg = fmt.Sprintf("Asking about each of the %d files on its own", len(p.files))
+		if inline {
+			msg += ", each with the text below"
+		}
+		msg += ". Select a file to see its answer."
+	case states > 1:
+		msg, style = "Only one text or JSON input can be asked about at a time (sounds and pictures can be added beside it).", "Error"
+	default:
+		var parts []string
+		if states == 1 {
+			parts = append(parts, "a text")
+		}
+		for _, k := range []input.Kind{input.Image, input.Video, input.Audio} {
+			if n := p.count(k); n > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", n, plural(string(k), n)))
+			}
+		}
+		msg = "Asking about " + strings.Join(parts, ", ") + "."
+		if len(p.files) > 1 {
+			msg = "Asking one question about " + strings.Join(parts, ", ") + " together."
+		}
+	}
+	p.note.Configure(tk.Txt(msg), tk.Style(style+".TLabel"))
+	if style == "Error" {
+		return msg
+	}
+	return ""
+}
+
+func (p *inputsPanel) count(k input.Kind) int {
+	n := 0
+	for _, f := range p.files {
+		if f.kind == k {
+			n++
+		}
+	}
+	return n
+}
+
+func plural(word string, n int) string {
+	if n == 1 {
+		return map[string]string{"image": "picture", "video": "video", "audio": "sound"}[word]
+	}
+	return map[string]string{"image": "pictures", "video": "videos", "audio": "sounds"}[word]
+}
+
+// mediaWindow is --start, --end and --no-audio.
+func (p *inputsPanel) mediaWindow() (start, end float64, noAudio bool, err error) {
+	if s := strings.TrimSpace(p.start.Textvariable()); s != "" {
+		if start, err = atof(s); err != nil {
+			return 0, 0, false, fmt.Errorf("the start is a number of seconds, not %q", s)
+		}
+	}
+	if s := strings.TrimSpace(p.end.Textvariable()); s != "" {
+		if end, err = atof(s); err != nil {
+			return 0, 0, false, fmt.Errorf("the end is a number of seconds, not %q", s)
+		}
+	}
+	return start, end, checked(p.noAudio.Variable()), nil
+}
+
+// picture is a canvas showing a picture scaled to fit, with boxes drawn
+// over it.
+type picture struct {
+	c      *tk.CanvasWidget
+	path   string
+	img    image.Image
+	boxes  []drawnBox
+	photo  *tk.Img
+	width  int
+	height int
+	// maxHeight, when set, makes the canvas as tall as the picture needs
+	// at its width, up to this many pixels: the picture fills its space.
+	maxHeight func() int
+}
+
+// drawnBox is a box's edges as fractions of the picture.
+type drawnBox struct {
+	top, bottom, left, right float64
+	label, color             string
+	thick                    bool
+}
+
+func newPicture(parent *tk.Window, width, height int) *picture {
+	p := &picture{c: parent.Canvas(tk.Width(width), tk.Height(height), tk.Highlightthickness(0), tk.Background(pal.field)),
+		width: width, height: height}
+	canvases = append(canvases, p.c)
+	tk.Bind(p.c, "<Configure>", tk.Command(func(e *tk.Event) {
+		p.width, p.height = atoi(e.Width), atoi(e.Height)
+		if !p.fit() {
+			p.redraw()
+		}
+	}))
+	return p
+}
+
+// fit sets the canvas's height to show the whole picture at the canvas's
+// width, within maxHeight; it reports whether it changed the height, after
+// which Tk configures (and so redraws) the canvas again.
+func (p *picture) fit() bool {
+	if p.maxHeight == nil || p.img == nil || p.width < 10 {
+		return false
+	}
+	b := p.img.Bounds()
+	want := int(float64(p.width) * float64(b.Dy()) / float64(b.Dx()))
+	if limit := p.maxHeight(); limit > 120 && want > limit {
+		want = limit
+	}
+	want = max(want, 120)
+	if d := want - p.height; d > 2 || d < -2 {
+		p.c.Configure(tk.Height(want))
+		return true
+	}
+	return false
+}
+
+var pictureCache = map[string]image.Image{}
+
+func loadPicture(path string) (image.Image, error) {
+	if img, ok := pictureCache[path]; ok {
+		return img, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil, err
+	}
+	pictureCache[path] = img
+	return img, nil
+}
+
+func (p *picture) show(path string, boxes []drawnBox) {
+	img, err := loadPicture(path)
+	if err != nil {
+		p.message(err.Error())
+		return
+	}
+	p.path, p.img, p.boxes = path, img, boxes
+	if !p.fit() {
+		p.redraw()
+	}
+}
+
+func (p *picture) clear() { p.path, p.img, p.boxes = "", nil, nil; p.c.Delete("all") }
+
+func (p *picture) message(s string) {
+	p.clear()
+	p.c.CreateText(p.width/2, p.height/2, tk.Txt(s), tk.Fill(pal.muted), tk.Width(max(p.width-20, 50)), tk.Justify("center"))
+}
+
+// redraw draws the picture as large as fits, and its boxes.
+func (p *picture) redraw() {
+	if p.img == nil || p.width < 10 || p.height < 10 {
+		return
+	}
+	p.c.Delete("all")
+	b := p.img.Bounds()
+	scale := min(float64(p.width)/float64(b.Dx()), float64(p.height)/float64(b.Dy()))
+	w, h := max(int(float64(b.Dx())*scale), 1), max(int(float64(b.Dy())*scale), 1)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), p.img, b, draw.Src, nil)
+	for i := 3; i < len(dst.Pix); i += 4 {
+		dst.Pix[i] = 255 // the fast path wants opaque pixels
+	}
+	if p.photo == nil {
+		p.photo = tk.NewPhoto(tk.Width(w), tk.Height(h))
+	} else {
+		p.photo.Configure(tk.Width(w), tk.Height(h))
+	}
+	_ = p.photo.Put(dst)
+	x0, y0 := (p.width-w)/2, (p.height-h)/2
+	p.c.CreateImage(x0, y0, tk.Anchor("nw"), tk.Image(p.photo))
+	for _, bx := range p.boxes {
+		width := 2
+		if bx.thick {
+			width = 4
+		}
+		x1, y1 := x0+int(bx.left*float64(w)), y0+int(bx.top*float64(h))
+		x2, y2 := x0+int(bx.right*float64(w)), y0+int(bx.bottom*float64(h))
+		p.c.CreateRectangle(x1, y1, x2, y2, tk.Outline(bx.color), tk.Width(width))
+		if bx.label != "" {
+			ty, anchor := y1-2, "sw"
+			if ty < 12 {
+				ty, anchor = y1+2, "nw"
+			}
+			p.c.CreateText(x1+2, ty, tk.Anchor(anchor), tk.Txt(bx.label), tk.Fill(bx.color), tk.Font("TkSmallCaptionFont"))
+		}
+	}
+}

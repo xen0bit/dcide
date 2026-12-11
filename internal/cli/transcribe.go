@@ -48,7 +48,7 @@ func runTranscribe(ctx context.Context, args []string, env Env) error {
 	end := fs.Float64("end", 0, "read up to this many seconds in (0: the end)")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
-		return usageError{err}
+		return usageError{Err: err}
 	}
 	if *help {
 		_, _ = fmt.Fprint(env.Stdout, transcribeUsage+fs.FlagUsages())
@@ -110,7 +110,7 @@ func runTranscribe(ctx context.Context, args []string, env Env) error {
 	o := m.apply(fs, d1.OptionsFromEnv())
 	so := m.speech(fs, o, env)
 	if err := so.Check(); err != nil {
-		return usageError{err}
+		return usageError{Err: err}
 	}
 	speech := &engine.Speech{Open: func(ctx context.Context) (engine.Transcriber, error) {
 		return env.OpenASR(ctx, so)

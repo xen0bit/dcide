@@ -9,6 +9,17 @@ all: build
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o dcide ./cmd/dcide
 
+# build-nogui leaves `dcide gui` (and Tcl/Tk, about 22 MB) out.
+.PHONY: build-nogui
+build-nogui:
+	CGO_ENABLED=0 go build -trimpath -tags nogui -ldflags="$(LDFLAGS)" -o dcide ./cmd/dcide
+
+# smoke-gui asks a question in the window and checks the answer arrives;
+# it needs a display and the model (under xvfb-run on a server).
+.PHONY: smoke-gui
+smoke-gui: build
+	./dcide gui --smoke
+
 .PHONY: install
 install:
 	CGO_ENABLED=0 go install -trimpath -ldflags="$(LDFLAGS)" ./cmd/dcide

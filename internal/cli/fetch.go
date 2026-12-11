@@ -2,16 +2,14 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"slices"
 
 	"github.com/spf13/pflag"
 
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
-	"github.com/xen0bit/dcide/internal/daemon"
+	"github.com/xen0bit/dcide/internal/session"
 )
 
 // Adapted from pwrq's `--d1 fetch|fetch-gpu|info`.
@@ -46,7 +44,7 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 	speech := fs.Bool("audio", false, "also fetch the speech model sound is written down with, Cohere Transcribe 2 (about 2.3 GB)")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
-		return usageError{err}
+		return usageError{Err: err}
 	}
 	if *help {
 		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu] [--audio] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
@@ -56,48 +54,21 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		return usagef("fetch takes no arguments, not %q", fs.Arg(0))
 	}
 	o := m.apply(fs, d1.OptionsFromEnv())
-	if o.Offline {
-		return errors.New("fetch downloads; it cannot run offline")
-	}
 	ao := m.assetOptions(o, env)
 	defer (&progress{w: env.Stderr, tty: env.StderrTTY}).done()
-	if _, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, Fetch: true}); err != nil {
-		return err
-	}
-	if _, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, Dir: o.ModelDir, Fetch: true}); err != nil {
-		return err
-	}
-	if env.StderrTTY {
-		_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
-	}
-	_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B and ONNX Runtime are ready (cache %s)\n", ao.Cache())
-	if *speech {
-		if _, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: m.asrDir, Fetch: true}); err != nil {
-			return err
-		}
+	return session.Fetch(ctx, o, m.asrDir, ao, session.FetchSpec{GPU: *gpu, Audio: *speech}, func(stage string) {
 		if env.StderrTTY {
 			_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
 		}
-		_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model is ready (cache %s)\n", ao.Cache())
-	}
-	if !*gpu {
-		return nil
-	}
-	g := assets.FindGPU(&ao)
-	if g.Driver == "" || !assets.CUDAPlatform() {
-		return errors.New(g.Why())
-	}
-	if err := assets.FetchGPU(ctx, &ao); err != nil {
-		return err
-	}
-	if g = assets.FindGPU(&ao); !g.Usable() {
-		return fmt.Errorf("fetched, but the GPU is still unusable: %s", g.Why())
-	}
-	if env.StderrTTY {
-		_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
-	}
-	_, _ = fmt.Fprintf(env.Stderr, "dcide: the CUDA stack and the q4f16 decoder are ready (cache %s)\n", ao.Cache())
-	return nil
+		switch stage {
+		case session.FetchedModel:
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B and ONNX Runtime are ready (cache %s)\n", ao.Cache())
+		case session.FetchedSpeech:
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model is ready (cache %s)\n", ao.Cache())
+		case session.FetchedGPU:
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the CUDA stack and the q4f16 decoder are ready (cache %s)\n", ao.Cache())
+		}
+	})
 }
 
 // runStatus is `dcide status`: the pins, what is cached, the GPU, and the
@@ -107,71 +78,18 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 	socket := fs.String("socket", "", "the loaded model's socket (default $DCIDE_SOCKET, else the runtime folder)")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
-		return usageError{err}
+		return usageError{Err: err}
 	}
 	if *help {
 		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide status [--cache-dir DIR] [--device D]\n\nReports the loaded model, if any; what is cached; and where d1-2B would run,\nwithout downloading.\n\n%s", fs.FlagUsages())
 		return nil
 	}
 	o := m.apply(fs, d1.OptionsFromEnv())
-	o.Offline = true
-	ao := assets.Options{CacheDir: o.CacheDir, Offline: true}
-	l, err := assets.Locked()
+	r, err := session.Status(ctx, o, *socket, env.Version, env.Open, true)
 	if err != nil {
 		return err
 	}
-	g := assets.FindGPU(&ao)
-	cached := func(gpu bool) bool {
-		_, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, GPU: gpu})
-		return err == nil
-	}
-	_, asrErr := assets.ResolveASR(ctx, assets.ASROptions{Options: ao})
-	missing := slices.Clone(g.Missing)
-	slices.Sort(missing)
-	out := map[string]any{
-		"version":     env.Version,
-		"model":       map[string]any{"repo": l.Model.Repo, "revision": l.Model.Revision},
-		"asr":         map[string]any{"repo": l.ASR.Repo, "revision": l.ASR.Revision},
-		"onnxruntime": l.ONNXRuntime.Version,
-		"platform":    assets.Platform(),
-		"cache":       ao.Cache(),
-		"cached":      map[string]any{"cpu": cached(false), "gpu": cached(true), "asr": asrErr == nil},
-		"gpu":         map[string]any{"driver": g.Driver, "usable": g.Usable(), "why": g.Why(), "missing": missing},
-	}
-	if lc := ao.LegacyCache(); lc != "" {
-		out["pwrq_cache"] = lc
-	}
-	// The loaded model, when `dcide load` has one up.
-	out["daemon"] = nil
-	daemonReady := false
-	if paths, err := daemon.Resolve(*socket); err != nil {
-		out["daemon_error"] = err.Error()
-	} else {
-		c := daemon.NewClient(paths)
-		st, err := c.Status(ctx)
-		c.Close()
-		switch {
-		case err == nil:
-			out["daemon"] = st
-			daemonReady = st.State == daemon.StateReady
-		case !errors.Is(err, daemon.ErrNotRunning):
-			out["daemon_error"] = err.Error()
-		}
-	}
-	// What a call of this process's own would load. Skipped beside a loaded
-	// model: on a GPU the trial could run out of memory the daemon holds.
-	switch {
-	case daemonReady:
-		out["local"] = map[string]any{"skipped": "a model is loaded; calls use it"}
-	default:
-		if mdl, err := env.Open(ctx, o); err == nil {
-			out["local"] = map[string]any{"info": mdl.Info()}
-			mdl.Close()
-		} else {
-			out["local"] = map[string]any{"error": err.Error()}
-		}
-	}
-	return writeJSON(env.Stdout, out, true)
+	return writeJSON(env.Stdout, r.JSON(), true)
 }
 
 const usage = `dcide asks LiquidAI's d1-2B decision model typed questions about text,
