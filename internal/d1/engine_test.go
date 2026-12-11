@@ -26,7 +26,11 @@ func open(t *testing.T) *Model {
 	if dir == "" || lib == "" {
 		t.Skip("set DCIDE_TEST_D1_DIR and DCIDE_TEST_ORT_LIB to run the model")
 	}
-	m, err := Open(context.Background(), Options{Device: CPU, ModelDir: dir, ORTLib: lib, Offline: true})
+	device := os.Getenv("DCIDE_TEST_DEVICE")
+	if device == "" {
+		device = CPU
+	}
+	m, err := Open(context.Background(), Options{Device: device, ModelDir: dir, ORTLib: lib, Offline: true, Verbose: os.Getenv("DCIDE_TEST_VERBOSE") != ""})
 	if err != nil {
 		t.Fatal(err)
 	}

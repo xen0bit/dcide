@@ -77,7 +77,7 @@ func newSettingsView(w *window, parent *tk.Window) *settingsView {
 	}
 
 	m := section("d1-2B")
-	addCombo(m, 0, "device", "Runs on", "device", "DEVICE", orEnv(p.Device), "environment", "auto", "cpu", "gpu")
+	addCombo(m, 0, "device", "Runs on", "device", "DEVICE", orEnv(p.Device), "environment", "auto", "cpu", "gpu", "cuda", "webgpu")
 	addFields(m, nil)
 	mf := m.TFrame()
 	tk.Grid(mf, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
@@ -92,7 +92,7 @@ func newSettingsView(w *window, parent *tk.Window) *settingsView {
 	})
 
 	sp := section("Speech")
-	addCombo(sp, 0, "asr-device", "Runs on", "asr-device", "ASR_DEVICE", orEnv(p.ASRDevice), "environment", "auto", "cpu", "gpu")
+	addCombo(sp, 0, "asr-device", "Runs on", "asr-device", "ASR_DEVICE", orEnv(p.ASRDevice), "environment", "auto", "cpu", "gpu", "cuda", "webgpu")
 	langs := append([]string{"environment", "detect"}, asr.Languages...)
 	addCombo(sp, 1, "language", "Language", "language", "ASR_LANGUAGE", orEnv(p.Language), langs...)
 	sf := sp.TFrame()
@@ -111,7 +111,7 @@ func newSettingsView(w *window, parent *tk.Window) *settingsView {
 	tk.GridColumnConfigure(df, 1, tk.Weight(1))
 	addFields(df.Window, []field{{"socket", "Socket", "socket", "SOCKET", p.Socket, ""}})
 	addCheck(dm, 2, "offline", "Offline: never download", "offline", p.Offline)
-	addCheck(dm, 3, "fetch-gpu", "Download the CUDA libraries when the GPU needs them", "fetch-gpu", p.FetchGPU)
+	addCheck(dm, 3, "fetch-gpu", "Download what the GPU needs (CUDA or WebGPU) when it is missing", "fetch-gpu", p.FetchGPU)
 	addCheck(dm, 4, "verbose", "Verbose: write where models load, and why, in the log", "verbose", p.Verbose)
 
 	look := section("Look")

@@ -19,6 +19,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
@@ -142,6 +143,8 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 			return ExitOK, runTranscribe(ctx, args[1:], env)
 		case "status":
 			return ExitOK, runStatus(ctx, args[1:], env)
+		case "models":
+			return ExitOK, runModels(ctx, args[1:], env)
 		case "load":
 			return ExitOK, runLoad(ctx, args[1:], env)
 		case "unload":
@@ -206,24 +209,26 @@ type options struct {
 // DCIDE_* environment decides.
 type modelFlags struct {
 	device, modelDir, cacheDir, ortLib string
-	asrDir, asrDevice, language        string
+	asrDir, asrModel, asrDevice        string
+	language                           string
 	threads, gpuID, maxTokens          int
 	offline, fetchGPU, verbose         bool
 }
 
 func (m *modelFlags) register(fs *pflag.FlagSet) {
-	fs.StringVar(&m.device, "device", "", "auto, cpu, gpu (CUDA) or coreml (default $DCIDE_DEVICE, else auto)")
+	fs.StringVar(&m.device, "device", "", "auto, cpu, gpu (the best GPU), cuda (NVIDIA), webgpu (any GPU) or coreml (default $DCIDE_DEVICE, else auto)")
 	fs.IntVar(&m.threads, "threads", 0, "CPU threads for inference (default: ONNX Runtime's choice)")
-	fs.IntVar(&m.gpuID, "gpu-id", 0, "which CUDA device to use")
+	fs.IntVar(&m.gpuID, "gpu-id", 0, "which CUDA device to use (CUDA only)")
 	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the d1-2B ONNX files, used as is")
 	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
 	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
 	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the speech model's ONNX files, used as is")
-	fs.StringVar(&m.asrDevice, "asr-device", "", "what the speech model runs on: auto (the GPU when d1 is on it), cpu or gpu (default $DCIDE_ASR_DEVICE, else auto)")
+	fs.StringVar(&m.asrModel, "asr-model", "", "the speech model, by name: "+strings.Join(assets.ASRVariants(), " or ")+" (default $DCIDE_ASR_MODEL, else `dcide models use`'s, else the first)")
+	fs.StringVar(&m.asrDevice, "asr-device", "", "what the speech model runs on: auto (the GPU when d1 is on it), cpu, gpu, cuda or webgpu (default $DCIDE_ASR_DEVICE, else auto)")
 	fs.StringVar(&m.language, "language", "", "the language spoken, "+strings.Join(asr.Languages, ", ")+" (default $DCIDE_ASR_LANGUAGE, else detected)")
 	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")
 	fs.BoolVar(&m.offline, "offline", false, "never download; fail if the model is not cached")
-	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download the CUDA stack (several GB)")
+	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download what the GPU needs: the CUDA stack (several GB) or the WebGPU build")
 	fs.BoolVarP(&m.verbose, "verbose", "v", false, "say what is loaded and where it runs, on stderr")
 }
 
@@ -268,6 +273,9 @@ func (m *modelFlags) speech(fs *pflag.FlagSet, o d1.Options, env Env) asr.Option
 	set := func(name string) bool { f := fs.Lookup(name); return f != nil && f.Changed }
 	if set("asr-dir") {
 		a.Dir = m.asrDir
+	}
+	if set("asr-model") {
+		a.Model = m.asrModel
 	}
 	if set("asr-device") {
 		a.Device = m.asrDevice

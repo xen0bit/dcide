@@ -110,6 +110,17 @@ func TestPrefsSettings(t *testing.T) {
 	if s.D1.Device != "gpu" || !s.Set("device") || s.D1.Threads != 3 || s.ASR.Threads != 3 || s.Daemon != "never" {
 		t.Errorf("prefs not laid over the environment: %+v", s)
 	}
+	// The speech model follows the default `dcide models use` and "Set as
+	// default" save.
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("DCIDE_CONFIG", cfg)
+	t.Setenv("DCIDE_ASR_MODEL", "")
+	if err := os.WriteFile(cfg, []byte(`{"asr_model": "cohere-transcribe-2-nano"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := (Prefs{}).settings(); s.ASR.Model != "cohere-transcribe-2-nano" {
+		t.Errorf("the saved speech model is not used: %q", s.ASR.Model)
+	}
 }
 
 func TestPrefsRoundTrip(t *testing.T) {

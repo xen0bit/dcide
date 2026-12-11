@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"github.com/xen0bit/dcide/internal/asr"
 
 	"github.com/spf13/pflag"
 
@@ -57,6 +58,10 @@ func chooseAsker(ctx context.Context, env Env, o *options, fs *pflag.FlagSet) (s
 // compatible refuses a daemon that cannot answer as this call asked.
 func compatible(st *daemon.Status, want d1.Options, fs *pflag.FlagSet) error {
 	return session.Compatible(st, want, explicit(fs))
+}
+
+func compatibleASR(st *daemon.Status, want asr.Options, explicit map[string]bool) error {
+	return session.CompatibleASR(st, want, explicit)
 }
 
 func normDevice(d string) string { return session.NormDevice(d) }

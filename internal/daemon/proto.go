@@ -32,6 +32,9 @@ type ModelOptions struct {
 	Threads   int    `json:"threads,omitempty"`
 	GPUID     int    `json:"gpu_id,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
+	// ASRModel is the speech model sound is written down with, by name;
+	// "" for a folder, a daemon that takes no sound, or an older daemon.
+	ASRModel string `json:"asr_model,omitempty"`
 }
 
 // OptionsOf is o as the daemon reports it.

@@ -261,6 +261,7 @@ const (
 	CPU    Provider = "cpu"
 	CUDA   Provider = "cuda"
 	CoreML Provider = "coreml"
+	WebGPU Provider = "webgpu"
 )
 
 // SessionOptions configure a session.
@@ -373,6 +374,14 @@ func (l *Library) appendProvider(opts uintptr, o SessionOptions) error {
 		runtime.KeepAlive(name)
 		if err != nil {
 			return fmt.Errorf("CoreML: %w", err)
+		}
+		return nil
+	case WebGPU:
+		name := cString("WebGPU")
+		err := l.do(fnSessionOptionsAppendExecutionProvider, opts, ptrOf(name), 0, 0, 0)
+		runtime.KeepAlive(name)
+		if err != nil {
+			return fmt.Errorf("WebGPU: %w", err)
 		}
 		return nil
 	}

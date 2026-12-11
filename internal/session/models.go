@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
@@ -13,20 +14,42 @@ import (
 
 // FetchSpec says what to download besides d1-2B and ONNX Runtime.
 type FetchSpec struct {
-	GPU   bool // the CUDA 13 / cuDNN 9 libraries and the GPU decoder
-	Audio bool // the speech model
+	// GPU fetches what this machine's GPU runs on: on an NVIDIA GPU the
+	// CUDA 13 / cuDNN 9 libraries and the q4f16 decoder, else the WebGPU
+	// build of ONNX Runtime (which runs the q4 decoder the CPU does).
+	GPU bool
+	// Backend picks the GPU build instead: GPUCUDA or GPUWebGPU.
+	Backend string
+	Audio   bool // the speech model
 }
+
+// GPU builds FetchSpec.Backend names.
+const (
+	GPUCUDA   = assets.FlavourCUDA
+	GPUWebGPU = assets.FlavourWebGPU
+)
 
 // Fetch stages, reported as each is ready.
 const (
 	FetchedModel  = "model"  // d1-2B and ONNX Runtime
 	FetchedSpeech = "speech" // the speech model
 	FetchedGPU    = "gpu"    // the CUDA stack and the q4f16 decoder
+	FetchedWebGPU = "webgpu" // the WebGPU build of ONNX Runtime
 )
 
+// GPUBackend is the GPU build this machine runs on: CUDA where there is an
+// NVIDIA driver and a CUDA build, else WebGPU.
+func GPUBackend(ao assets.Options) string {
+	if assets.CUDAPlatform() && assets.FindGPU(&ao).Driver != "" {
+		return GPUCUDA
+	}
+	return GPUWebGPU
+}
+
 // Fetch downloads what spec asks for into ao's cache, reporting each file
-// through ao.Progress and each stage, once ready, through ready.
-func Fetch(ctx context.Context, o d1.Options, asrDir string, ao assets.Options, spec FetchSpec, ready func(stage string)) error {
+// through ao.Progress and each stage, once ready, through ready. a says
+// which speech model spec.Audio fetches.
+func Fetch(ctx context.Context, o d1.Options, a asr.Options, ao assets.Options, spec FetchSpec, ready func(stage string)) error {
 	if o.Offline {
 		return errors.New("fetch downloads; it cannot run offline")
 	}
@@ -43,13 +66,31 @@ func Fetch(ctx context.Context, o d1.Options, asrDir string, ao assets.Options, 
 	}
 	done(FetchedModel)
 	if spec.Audio {
-		if _, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: asrDir, Fetch: true}); err != nil {
+		if _, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: a.Dir, Variant: a.Model, Fetch: true}); err != nil {
 			return err
 		}
 		done(FetchedSpeech)
 	}
-	if !spec.GPU {
+	if !spec.GPU && spec.Backend == "" {
 		return nil
+	}
+	backend := spec.Backend
+	if backend == "" {
+		backend = GPUBackend(ao)
+	}
+	switch backend {
+	case GPUCUDA:
+	case GPUWebGPU:
+		if !assets.WebGPUPlatform() {
+			return errors.New(assets.FindWebGPU(&ao).Why())
+		}
+		if err := assets.FetchWebGPU(ctx, &ao); err != nil {
+			return err
+		}
+		done(FetchedWebGPU)
+		return nil
+	default:
+		return fmt.Errorf("GPU build %q: want %s or %s", backend, GPUCUDA, GPUWebGPU)
 	}
 	g := assets.FindGPU(&ao)
 	if g.Driver == "" || !assets.CUDAPlatform() {
@@ -69,15 +110,18 @@ func Fetch(ctx context.Context, o d1.Options, asrDir string, ao assets.Options, 
 // the GPU, the loaded model, and what this process would load. It never
 // downloads.
 type StatusReport struct {
-	Version     string
-	Model       Pin
+	Version string
+	Model   Pin
+	// ASR is the speech model selected; ASRModels is every pinned one.
 	ASR         Pin
+	ASRModels   []ASRModelReport
 	ONNXRuntime string
 	Platform    string
 	Cache       string
 	PwrqCache   string // "" when there is none
 	Cached      Cached
 	GPU         GPUReport
+	WebGPU      WebGPUReport
 	// Daemon is the loaded model, nil when none is running; DaemonError is
 	// why it could not be asked.
 	Daemon      *daemon.Status
@@ -87,8 +131,31 @@ type StatusReport struct {
 	Local LocalReport
 }
 
-// Pin is a pinned Hugging Face repository.
-type Pin struct{ Repo, Revision string }
+// Pin is a pinned Hugging Face repository; Name is its variant's.
+type Pin struct{ Name, Repo, Revision string }
+
+// ASRModelReport is a pinned speech model: whether it is downloaded, the
+// lock's default, or the one selected.
+type ASRModelReport struct {
+	Name, Label       string
+	Size              int64
+	Cached            bool
+	Default, Selected bool
+}
+
+// ASRModels reports every pinned speech model, selected naming the one in
+// use ("" is the default).
+func ASRModels(ao assets.Options, selected string) []ASRModelReport {
+	ao.Offline = true
+	sel, _, _ := assets.ASRVariantOf(selected)
+	var out []ASRModelReport
+	for i, name := range assets.ASRVariants() {
+		_, v, _ := assets.ASRVariantOf(name)
+		_, err := assets.ResolveASR(context.Background(), assets.ASROptions{Options: ao, Variant: name})
+		out = append(out, ASRModelReport{Name: name, Label: v.Label, Size: v.Size(), Cached: err == nil, Default: i == 0, Selected: name == sel})
+	}
+	return out
+}
 
 // Cached says which downloads are present.
 type Cached struct{ CPU, GPU, ASR bool }
@@ -101,6 +168,14 @@ type GPUReport struct {
 	Missing []string
 }
 
+// WebGPUReport is what was found for the WebGPU build: whether this
+// machine seems to have a GPU it runs on, and whether it is downloaded.
+type WebGPUReport struct {
+	Candidate bool
+	Cached    bool
+	Why       string
+}
+
 // LocalReport is a trial load's outcome.
 type LocalReport struct {
 	Skipped string
@@ -108,10 +183,11 @@ type LocalReport struct {
 	Error   string
 }
 
-// Status gathers the report. probeLocal loads the model to see where it
-// would run (skipped while a daemon holds it: on a GPU the trial could run
-// out of memory the daemon holds); without it, Local is left empty.
-func Status(ctx context.Context, o d1.Options, socket, version string, open Opener, probeLocal bool) (*StatusReport, error) {
+// Status gathers the report. a is the speech model selected. probeLocal
+// loads the model to see where it would run (skipped while a daemon holds
+// it: on a GPU the trial could run out of memory the daemon holds);
+// without it, Local is left empty.
+func Status(ctx context.Context, o d1.Options, a asr.Options, socket, version string, open Opener, probeLocal bool) (*StatusReport, error) {
 	o.Offline = true
 	ao := assets.Options{CacheDir: o.CacheDir, Offline: true}
 	l, err := assets.Locked()
@@ -123,13 +199,18 @@ func Status(ctx context.Context, o d1.Options, socket, version string, open Open
 		_, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, GPU: gpu})
 		return err == nil
 	}
-	_, asrErr := assets.ResolveASR(ctx, assets.ASROptions{Options: ao})
+	asrName, asrPin, err := assets.ASRVariantOf(a.Model)
+	if err != nil {
+		return nil, err
+	}
+	_, asrErr := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: a.Dir, Variant: asrName})
 	missing := slices.Clone(g.Missing)
 	slices.Sort(missing)
 	r := &StatusReport{
 		Version:     version,
-		Model:       Pin{l.Model.Repo, l.Model.Revision},
-		ASR:         Pin{l.ASR.Repo, l.ASR.Revision},
+		Model:       Pin{"d1-2B", l.Model.Repo, l.Model.Revision},
+		ASR:         Pin{asrName, asrPin.Repo, asrPin.Revision},
+		ASRModels:   ASRModels(ao, asrName),
 		ONNXRuntime: l.ONNXRuntime.Version,
 		Platform:    assets.Platform(),
 		Cache:       ao.Cache(),
@@ -137,6 +218,8 @@ func Status(ctx context.Context, o d1.Options, socket, version string, open Open
 		Cached:      Cached{CPU: cached(false), GPU: cached(true), ASR: asrErr == nil},
 		GPU:         GPUReport{Driver: g.Driver, Usable: g.Usable(), Why: g.Why(), Missing: missing},
 	}
+	w := assets.FindWebGPU(&ao)
+	r.WebGPU = WebGPUReport{Candidate: w.Candidate, Cached: w.Cached, Why: w.Why()}
 	daemonReady := false
 	if paths, err := daemon.Resolve(socket); err != nil {
 		r.DaemonError = err.Error()
@@ -173,12 +256,14 @@ func (r *StatusReport) JSON() map[string]any {
 	out := map[string]any{
 		"version":     r.Version,
 		"model":       map[string]any{"repo": r.Model.Repo, "revision": r.Model.Revision},
-		"asr":         map[string]any{"repo": r.ASR.Repo, "revision": r.ASR.Revision},
+		"asr":         map[string]any{"model": r.ASR.Name, "repo": r.ASR.Repo, "revision": r.ASR.Revision},
+		"asr_models":  asrModelsJSON(r.ASRModels),
 		"onnxruntime": r.ONNXRuntime,
 		"platform":    r.Platform,
 		"cache":       r.Cache,
 		"cached":      map[string]any{"cpu": r.Cached.CPU, "gpu": r.Cached.GPU, "asr": r.Cached.ASR},
 		"gpu":         map[string]any{"driver": r.GPU.Driver, "usable": r.GPU.Usable, "why": r.GPU.Why, "missing": r.GPU.Missing},
+		"webgpu":      map[string]any{"candidate": r.WebGPU.Candidate, "cached": r.WebGPU.Cached, "why": r.WebGPU.Why},
 	}
 	if r.PwrqCache != "" {
 		out["pwrq_cache"] = r.PwrqCache
@@ -197,6 +282,14 @@ func (r *StatusReport) JSON() map[string]any {
 		out["local"] = map[string]any{"info": *r.Local.Info}
 	case r.Local.Error != "":
 		out["local"] = map[string]any{"error": r.Local.Error}
+	}
+	return out
+}
+
+func asrModelsJSON(ms []ASRModelReport) []map[string]any {
+	out := []map[string]any{}
+	for _, m := range ms {
+		out = append(out, map[string]any{"name": m.Name, "label": m.Label, "size": m.Size, "cached": m.Cached, "default": m.Default, "selected": m.Selected})
 	}
 	return out
 }

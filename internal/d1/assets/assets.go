@@ -44,12 +44,15 @@ type File struct {
 
 // Wheel is a pinned PyPI wheel and the shared libraries taken from it.
 type Wheel struct {
-	Name   string   `json:"name"`
-	File   string   `json:"file"`
-	URL    string   `json:"url"`
-	SHA256 string   `json:"sha256"`
-	Size   int64    `json:"size"`
-	Libs   []string `json:"libs,omitempty"`
+	Name string `json:"name"`
+	// Version is the release the wheel is of, when it is not the lock's
+	// ONNX Runtime version (the WebGPU build trails the CPU one).
+	Version string   `json:"version,omitempty"`
+	File    string   `json:"file"`
+	URL     string   `json:"url"`
+	SHA256  string   `json:"sha256"`
+	Size    int64    `json:"size"`
+	Libs    []string `json:"libs,omitempty"`
 }
 
 // Lock is d1.lock.json.
@@ -65,15 +68,35 @@ type Lock struct {
 		Version string           `json:"version"`
 		CPU     map[string]Wheel `json:"cpu"`
 		CUDA    map[string]Wheel `json:"cuda"`
+		// WebGPU is the build whose WebGPU execution provider runs on any
+		// GPU: Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS.
+		WebGPU map[string]Wheel `json:"webgpu,omitempty"`
 	} `json:"onnxruntime"`
 	CUDA map[string][]Wheel `json:"cuda"`
-	// ASR is the speech-to-text model sound is transcribed with.
+	// ASR is the speech-to-text models sound may be transcribed with, by
+	// name, and the one used unless another is chosen.
 	ASR struct {
-		Repo     string          `json:"repo"`
-		Revision string          `json:"revision"`
-		Use      []string        `json:"use"`
-		Files    map[string]File `json:"files"`
+		Default  string                `json:"default"`
+		Variants map[string]ASRVariant `json:"variants"`
 	} `json:"asr"`
+}
+
+// ASRVariant is one pinned speech-to-text model.
+type ASRVariant struct {
+	Label    string          `json:"label"` // a line for people: what it is, its size
+	Repo     string          `json:"repo"`
+	Revision string          `json:"revision"`
+	Use      []string        `json:"use"`
+	Files    map[string]File `json:"files"`
+}
+
+// Size is the bytes the variant downloads.
+func (v ASRVariant) Size() int64 {
+	var n int64
+	for _, name := range v.Use {
+		n += v.Files[name].Size
+	}
+	return n
 }
 
 var (

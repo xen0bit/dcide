@@ -94,7 +94,7 @@ func newTranscribeView(w *window, parent *tk.Window) *transcribeView {
 	opts := l.TLabelframe(tk.Txt(" How "), tk.Padding("1m"))
 	o := opts.Window
 	t.language = combo(o, "Detect", 16, languageChoices()...)
-	t.device = combo(o, "auto", 6, "auto", "cpu", "gpu")
+	t.device = combo(o, "auto", 7, "auto", "cpu", "gpu", "cuda", "webgpu")
 	t.start = o.TEntry(tk.Width(7), tk.Textvariable(""))
 	t.end = o.TEntry(tk.Width(7), tk.Textvariable(""))
 	rows := []struct {

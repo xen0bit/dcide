@@ -34,6 +34,8 @@ func isolate(t *testing.T) string {
 	t.Setenv("DCIDE_SOCKET", "")
 	t.Setenv("DCIDE_DAEMON", "")
 	t.Setenv("DCIDE_OFFLINE", "1")
+	t.Setenv("DCIDE_CONFIG", filepath.Join(d, "config.json"))
+	t.Setenv("DCIDE_ASR_MODEL", "")
 	return d
 }
 
@@ -168,8 +170,22 @@ func TestCompatible(t *testing.T) {
 	if err := compatible(&daemon.Status{Protocol: daemon.ProtocolVersion, State: daemon.StateError, Error: "boom"}, d1.Options{}, fs); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("a failed daemon: %v", err)
 	}
-	if normDevice("") != "auto" || normDevice("CUDA") != "gpu" {
+	if normDevice("") != "auto" || normDevice("CUDA") != "cuda" {
 		t.Error("normDevice")
+	}
+	// A daemon loaded with auto serves the GPU device it landed on, and no
+	// other.
+	_ = fs.Set("device", "cuda")
+	onCUDA := &daemon.Status{Protocol: daemon.ProtocolVersion, State: daemon.StateReady, Options: daemon.ModelOptions{Device: "auto"}, Info: &d1.Info{Device: "gpu"}}
+	if err := compatible(onCUDA, d1.Options{Device: "cuda"}, fs); err != nil {
+		t.Errorf("cuda on a daemon running on CUDA: %v", err)
+	}
+	if err := compatible(onCUDA, d1.Options{Device: "webgpu"}, fs); err == nil {
+		t.Error("webgpu on a daemon running on CUDA: no error")
+	}
+	onWebGPU := &daemon.Status{Protocol: daemon.ProtocolVersion, State: daemon.StateReady, Options: daemon.ModelOptions{Device: "auto"}, Info: &d1.Info{Device: "webgpu"}}
+	if err := compatible(onWebGPU, d1.Options{Device: "gpu"}, fs); err != nil {
+		t.Errorf("gpu on a daemon running on WebGPU: %v", err)
 	}
 }
 

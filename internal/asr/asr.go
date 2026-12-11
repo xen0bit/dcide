@@ -11,6 +11,7 @@ package asr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -23,8 +24,9 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/audio"
+	"github.com/xen0bit/dcide/internal/config"
+	"github.com/xen0bit/dcide/internal/d1/accel"
 	"github.com/xen0bit/dcide/internal/d1/assets"
-	"github.com/xen0bit/dcide/internal/d1/cuda"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 )
 
@@ -49,20 +51,23 @@ type Transcript struct {
 
 // The devices the speech model runs on.
 const (
-	Auto = "auto" // the GPU when d1 runs on it, else the CPU
-	CPU  = "cpu"
-	GPU  = "gpu" // CUDA
+	Auto   = "auto" // the GPU when d1 runs on it, else the CPU
+	CPU    = "cpu"
+	GPU    = "gpu" // the best GPU: CUDA on NVIDIA, else WebGPU
+	CUDA   = "cuda"
+	WebGPU = "webgpu" // any GPU, through WebGPU
 )
 
 // Options say where the speech model and ONNX Runtime come from, what it
 // runs on, and the language it hears.
 type Options struct {
 	Dir      string // a folder holding the model's files: used as is
+	Model    string // a pinned speech model by name (assets.ASRVariants); "": the default
 	CacheDir string
 	ORTLib   string
 	Offline  bool
 	Threads  int
-	Device   string // Auto (""), CPU or GPU
+	Device   string // Auto (""), CPU, GPU, CUDA or WebGPU
 	GPUID    int
 	Language string // one of Languages; "": the model detects it
 	Verbose  bool
@@ -70,13 +75,18 @@ type Options struct {
 	Progress func(assets.Event)
 }
 
-// OptionsFromEnv reads DCIDE_ASR_DIR, DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE,
+// OptionsFromEnv reads DCIDE_ASR_DIR, DCIDE_ASR_MODEL (else the default
+// dcide's config file names), DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE,
 // DCIDE_CACHE_DIR, DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS and
 // DCIDE_GPU_ID.
 func OptionsFromEnv() Options {
 	o := Options{
 		Dir: assets.Env("ASR_DIR"), CacheDir: assets.Env("CACHE_DIR"), ORTLib: assets.LibFromEnv(),
 		Device: assets.Env("ASR_DEVICE"), Language: assets.Env("ASR_LANGUAGE"),
+		Model: assets.Env("ASR_MODEL"),
+	}
+	if o.Model == "" {
+		o.Model = config.Get().ASRModel
 	}
 	switch strings.ToLower(assets.Env("OFFLINE")) {
 	case "1", "true", "yes":
@@ -100,9 +110,14 @@ func (o Options) logf(format string, args ...any) {
 // Check reports a device or language the model does not know.
 func (o Options) Check() error {
 	switch strings.ToLower(o.Device) {
-	case "", Auto, CPU, GPU:
+	case "", Auto, CPU, GPU, CUDA, WebGPU:
 	default:
-		return fmt.Errorf("speech device %q: want auto, cpu or gpu", o.Device)
+		return fmt.Errorf("speech device %q: want auto, cpu, gpu, cuda or webgpu", o.Device)
+	}
+	if o.Dir == "" {
+		if _, _, err := assets.ASRVariantOf(o.Model); err != nil {
+			return err
+		}
 	}
 	if o.Language != "" && !slices.Contains(Languages, o.Language) {
 		return fmt.Errorf("language %q: the speech model knows %s", o.Language, strings.Join(Languages, ", "))
@@ -112,6 +127,7 @@ func (o Options) Check() error {
 
 // Info describes a loaded model.
 type Info struct {
+	Model       string  `json:"model,omitempty"` // the variant's name; "" for a folder
 	Source      string  `json:"source"`
 	Revision    string  `json:"revision"`
 	Device      string  `json:"device"`
@@ -132,6 +148,7 @@ func (i Info) FallbackNote() string {
 // use; runs are serialised.
 type Model struct {
 	info     Info
+	dims     dims
 	enc      *ort.Session
 	dec      *ort.Session
 	tok      *tokens
@@ -144,11 +161,11 @@ type Model struct {
 // Info describes the model.
 func (m *Model) Info() Info { return m.info }
 
-// Open loads the speech model, downloading it (about 2.3 GB) when it is not
+// Open loads the speech model, downloading it (2.3 GB, or 0.5 GB for Nano) when it is not
 // in the cache and o is not Offline. It runs on the ONNX Runtime this
 // process loaded already if it loaded one: on the GPU when that runtime is
-// the CUDA build (Device auto) or when asked to (Device gpu), else on the
-// CPU.
+// a GPU build (Device auto) or when asked to (Device gpu, cuda, webgpu),
+// else on the CPU.
 func Open(ctx context.Context, o Options) (*Model, error) {
 	if !ort.Supported {
 		return nil, fmt.Errorf("transcribing needs ONNX Runtime, which has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -162,7 +179,7 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 	}
 	start := time.Now()
 	ao := assets.Options{CacheDir: o.CacheDir, Offline: o.Offline, Log: o.Log, Progress: o.Progress}
-	files, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: o.Dir, Fetch: true})
+	files, err := assets.ResolveASR(ctx, assets.ASROptions{Options: ao, Dir: o.Dir, Variant: o.Model, Fetch: true})
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +191,12 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", assets.ASRTokenizer, err)
 	}
-	m := &Model{tok: tok, language: o.Language, info: Info{Source: files.Source, Revision: files.Revision}}
+	m := &Model{tok: tok, language: o.Language, dims: defaultDims, info: Info{Model: files.Variant, Source: files.Source, Revision: files.Revision}}
+	if raw, err := os.ReadFile(files.Path("config.json")); err == nil {
+		if m.dims, err = dimsFrom(raw); err != nil {
+			return nil, fmt.Errorf("the speech model's config.json: %w", err)
+		}
+	}
 	if m.prompt, m.eos, err = decoderPrompt(tok, o.Language); err != nil {
 		return nil, err
 	}
@@ -183,11 +205,14 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	if provider == ort.CUDA {
-		err = m.load(lib, files, ort.SessionOptions{Provider: ort.CUDA, Device: o.GPUID, Threads: o.Threads, Verbose: o.Verbose}, o)
+	if provider != ort.CPU {
+		err = m.load(lib, files, ort.SessionOptions{Provider: provider, Device: o.GPUID, Threads: o.Threads, Verbose: o.Verbose}, o)
 		if err == nil {
 			m.info.Device = GPU
-		} else if device == GPU {
+			if provider == ort.WebGPU {
+				m.info.Device = WebGPU
+			}
+		} else if device != Auto {
 			return nil, fmt.Errorf("the speech model on the GPU: %w (use --asr-device cpu to run it on the CPU)", err)
 		} else {
 			fallback = err.Error()
@@ -208,34 +233,46 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 }
 
 // pickRuntime is the ONNX Runtime the speech model runs on and the
-// provider to try first: for auto, the runtime d1 loaded and CUDA when it is
-// the GPU build; for gpu, the GPU build (loaded unless d1 loaded another).
-// fallback says why auto settled for the CPU.
+// provider to try first. A process runs one runtime: the one d1 loaded, if
+// it did, so for auto the speech model follows d1 onto whichever GPU it is
+// on (CUDA or WebGPU); for gpu, cuda and webgpu, that build is loaded unless
+// d1 loaded another. fallback says why auto settled for the CPU.
 func pickRuntime(ctx context.Context, o Options, ao assets.Options, device string) (*ort.Library, ort.Provider, string, error) {
 	lib := ort.Loaded()
 	if o.ORTLib != "" {
 		lib = nil // a runtime named for this run: resolved below
 	}
-	switch device {
-	case GPU:
-		if lib != nil && !lib.HasProvider(cuda.Provider) {
-			return nil, "", "", fmt.Errorf("the speech model on the GPU needs the GPU build of ONNX Runtime, and %s is loaded already (run d1 on the GPU too, --device gpu)", lib.Path)
-		}
-		if lib == nil {
-			var err error
-			if _, lib, err = cuda.Load(ctx, ao, o.ORTLib, true); err != nil {
-				return nil, "", "", fmt.Errorf("the speech model on the GPU: %w", err)
+	want := map[string]ort.Provider{GPU: "", CUDA: ort.CUDA, WebGPU: ort.WebGPU}
+	if p, gpu := want[device]; gpu {
+		if lib != nil {
+			acc := accel.Of(lib)
+			if acc == ort.CPU || p != "" && acc != p {
+				return nil, "", "", fmt.Errorf("the speech model on %s needs the matching GPU build of ONNX Runtime, and %s is loaded already (run d1 there too, --device %s)", device, lib.Path, device)
 			}
+			return lib, acc, "", nil
 		}
-		return lib, ort.CUDA, "", nil
-	case Auto:
-		if lib != nil && lib.HasProvider(cuda.Provider) {
-			return lib, ort.CUDA, "", nil
+		var errs []string
+		for _, b := range []ort.Provider{ort.CUDA, ort.WebGPU} {
+			if p != "" && b != p || p == "" && b == ort.CUDA && assets.FindGPU(&ao).Driver == "" {
+				continue
+			}
+			var err error
+			if b == ort.CUDA {
+				_, lib, err = accel.LoadCUDA(ctx, ao, o.ORTLib, true)
+			} else {
+				_, lib, err = accel.LoadWebGPU(ctx, ao, o.ORTLib, true, true)
+			}
+			if err == nil {
+				return lib, b, "", nil
+			}
+			errs = append(errs, string(b)+": "+err.Error())
 		}
+		return nil, "", "", fmt.Errorf("the speech model on the GPU: %s", strings.Join(errs, "; "))
 	}
-	fallback := ""
-	if device == Auto {
-		fallback = "d1 is not on the GPU (--asr-device gpu puts the speech model there)"
+	if device == Auto && lib != nil {
+		if acc := accel.Of(lib); acc != ort.CPU {
+			return lib, acc, "", nil
+		}
 	}
 	if lib == nil {
 		rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, Fetch: true})
@@ -245,6 +282,13 @@ func pickRuntime(ctx context.Context, o Options, ao assets.Options, device strin
 		if lib, err = ort.Load(rt.Path); err != nil {
 			return nil, "", "", err
 		}
+		if acc := accel.Of(lib); device == Auto && acc != ort.CPU {
+			return lib, acc, "", nil
+		}
+	}
+	fallback := ""
+	if device == Auto {
+		fallback = "d1 is not on the GPU (--asr-device gpu puts the speech model there)"
 	}
 	return lib, ort.CPU, fallback, nil
 }
@@ -302,12 +346,49 @@ const (
 	quietSeconds  = 0.1 // the stretch whose energy is weighed (1600 samples)
 	maxLength     = 512 // tokens in a window's sequence, prompt included (generation_config)
 
-	decoderLayers  = 8
-	decoderKVHeads = 4
-	encoderKVHeads = 8
-	headDim        = 128
-	hiddenWidth    = 1024
 )
+
+// dims are the decoder's shapes the cache is built to. Cohere Transcribe 2
+// and its Nano share all but the number of layers; config.json says which.
+type dims struct {
+	Layers     int // decoder layers
+	KVHeads    int // the self-attention's key-value heads
+	CrossHeads int // the cross-attention's heads (its keys and values)
+	HeadDim    int
+	Width      int // the decoder's width, which the encoder projects to
+}
+
+// defaultDims are Cohere Transcribe 2's, for a folder without config.json.
+var defaultDims = dims{Layers: 8, KVHeads: 4, CrossHeads: 8, HeadDim: 128, Width: 1024}
+
+// dimsFrom reads the decoder's shapes from a checkpoint's config.json.
+func dimsFrom(raw []byte) (dims, error) {
+	var c struct {
+		Decoder struct {
+			Layers  int `json:"num_hidden_layers"`
+			Heads   int `json:"num_attention_heads"`
+			KVHeads int `json:"num_key_value_heads"`
+			HeadDim int `json:"head_dim"`
+			Hidden  int `json:"hidden_size"`
+		} `json:"decoder_config"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return dims{}, err
+	}
+	d, dc := defaultDims, c.Decoder
+	for _, f := range []struct {
+		dst *int
+		v   int
+	}{{&d.Layers, dc.Layers}, {&d.CrossHeads, dc.Heads}, {&d.KVHeads, dc.KVHeads}, {&d.HeadDim, dc.HeadDim}, {&d.Width, dc.Hidden}} {
+		if f.v > 0 {
+			*f.dst = f.v
+		}
+	}
+	if dc.HeadDim == 0 && dc.Hidden > 0 && dc.Heads > 0 {
+		d.HeadDim = dc.Hidden / dc.Heads
+	}
+	return d, nil
+}
 
 // Transcribe writes down what is said in p. Audio longer than 35 s is cut
 // at its quietest moments into windows of at most 35 s, each read on its
@@ -402,7 +483,7 @@ func (m *Model) window(ctx context.Context, s []float32) ([]int, error) {
 		return nil, fmt.Errorf("the speech encoder: %w", err)
 	}
 	hidden := enc["last_hidden_state"]
-	if len(hidden.Shape) != 3 || hidden.Shape[2] != hiddenWidth {
+	if len(hidden.Shape) != 3 || hidden.Shape[2] != int64(m.dims.Width) {
 		return nil, fmt.Errorf("the speech encoder gave a %v tensor", hidden.Shape)
 	}
 	return m.generate(ctx, hidden)
@@ -416,12 +497,13 @@ func (m *Model) generate(ctx context.Context, hidden ort.Tensor) ([]int, error) 
 	encLen := hidden.Shape[1]
 	past := map[string]ort.Tensor{}
 	var firstOut, stepOut []string
-	for l := range decoderLayers {
+	d := m.dims
+	for l := range d.Layers {
 		for _, kv := range []string{"key", "value"} {
 			dec := fmt.Sprintf("past_key_values.%d.decoder.%s", l, kv)
 			enc := fmt.Sprintf("past_key_values.%d.encoder.%s", l, kv)
-			past[dec] = ort.F32Tensor(nil, 1, decoderKVHeads, 0, headDim)
-			past[enc] = ort.F32Tensor(nil, 1, encoderKVHeads, 0, headDim)
+			past[dec] = ort.F32Tensor(nil, 1, int64(d.KVHeads), 0, int64(d.HeadDim))
+			past[enc] = ort.F32Tensor(nil, 1, int64(d.CrossHeads), 0, int64(d.HeadDim))
 			firstOut = append(firstOut, present(dec), present(enc))
 			stepOut = append(stepOut, present(dec))
 		}
@@ -460,7 +542,7 @@ func (m *Model) generate(ctx context.Context, hidden ort.Tensor) ([]int, error) 
 			past["past_key_values"+strings.TrimPrefix(name, "present")] = out[name]
 		}
 		if length == len(m.prompt) { // the first step gave the cross-attention cache
-			for l := range decoderLayers {
+			for l := range d.Layers {
 				for _, kv := range []string{"key", "value"} {
 					if got := past[fmt.Sprintf("past_key_values.%d.encoder.%s", l, kv)].Shape; len(got) != 4 || got[2] != encLen {
 						return nil, fmt.Errorf("the speech decoder's cross-attention cache is %v, want %d positions", got, encLen)

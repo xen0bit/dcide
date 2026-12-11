@@ -14,23 +14,83 @@ import (
 	"strings"
 )
 
+// The builds of ONNX Runtime dcide runs on. Each also runs on the CPU.
+const (
+	FlavourCPU    = "cpu"
+	FlavourCUDA   = "cuda"   // onnxruntime-gpu: NVIDIA's CUDA
+	FlavourWebGPU = "webgpu" // onnxruntime-webgpu: any GPU, through Dawn
+)
+
 // Runtime is a resolved ONNX Runtime library.
 type Runtime struct {
-	Path   string // the library to load
-	CUDA   bool   // the GPU build (which runs on the CPU too)
-	Source string // "flag", "cache", "download"
+	Path    string // the library to load
+	Flavour string // FlavourCPU, FlavourCUDA or FlavourWebGPU
+	Source  string // "flag", "cache", "download"
 }
 
 // RuntimeOptions say which ONNX Runtime to use.
 type RuntimeOptions struct {
 	Options
-	Lib   string // a library the user named: used as is
-	CUDA  bool   // the GPU build
-	Fetch bool   // download it when missing
+	Lib     string // a library the user named: used as is
+	Flavour string // "" is FlavourCPU
+	Fetch   bool   // download it when missing
 }
 
-// companions are the libraries ONNX Runtime loads from its own folder.
-var companions = regexp.MustCompile(`^(lib)?onnxruntime_providers_(shared|cuda)\.(so|dll|dylib)$`)
+// companions are the libraries ONNX Runtime loads from its own folder: its
+// providers, and on Windows the shader compiler WebGPU's Dawn loads.
+var companions = regexp.MustCompile(`^((lib)?onnxruntime_providers_(shared|cuda)\.(so|dll|dylib)|dxcompiler\.dll|dxil\.dll)$`)
+
+// Companions are the libraries beside a runtime that must be loaded before
+// its first session, because it opens them by name later, after the loader
+// has forgotten its folder: Dawn's DirectX shader compiler, on Windows.
+func (r *Runtime) Companions() []string {
+	if r.Flavour != FlavourWebGPU || runtime.GOOS != "windows" {
+		return nil
+	}
+	var out []string
+	for _, name := range []string{"dxil.dll", "dxcompiler.dll"} {
+		p := filepath.Join(filepath.Dir(r.Path), name)
+		if _, err := os.Stat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// flavourOf guesses the build of a library the user named.
+func flavourOf(lib string) string {
+	switch l := strings.ToLower(filepath.Base(filepath.Dir(lib)) + "/" + filepath.Base(lib)); {
+	case strings.Contains(l, "webgpu"):
+		return FlavourWebGPU
+	case strings.Contains(l, "gpu"), strings.Contains(l, "cuda"):
+		return FlavourCUDA
+	}
+	return FlavourCPU
+}
+
+// RuntimeWheel is the pinned wheel of a build for this platform, and its
+// version.
+func RuntimeWheel(flavour string) (Wheel, string, bool) {
+	l, err := Locked()
+	if err != nil {
+		return Wheel{}, "", false
+	}
+	var pins map[string]Wheel
+	switch flavour {
+	case "", FlavourCPU:
+		pins = l.ONNXRuntime.CPU
+	case FlavourCUDA:
+		pins = l.ONNXRuntime.CUDA
+	case FlavourWebGPU:
+		pins = l.ONNXRuntime.WebGPU
+	}
+	w, ok := pins[Platform()]
+	v := w.Version
+	if v == "" {
+		v = l.ONNXRuntime.Version
+	}
+	return w, v, ok
+}
 
 func runtimeDir(o *Options, version, flavour string) string {
 	return filepath.Join(o.Cache(), "runtime", fmt.Sprintf("onnxruntime-%s-%s-%s-%s", version, runtime.GOOS, runtime.GOARCH, flavour))
@@ -64,31 +124,30 @@ func ResolveRuntime(ctx context.Context, opt RuntimeOptions) (*Runtime, error) {
 		if _, err := os.Stat(opt.Lib); err != nil {
 			return nil, fmt.Errorf("onnxruntime library: %w", err)
 		}
-		return &Runtime{Path: opt.Lib, Source: "flag", CUDA: strings.Contains(strings.ToLower(opt.Lib), "gpu")}, nil
+		return &Runtime{Path: opt.Lib, Source: "flag", Flavour: flavourOf(opt.Lib)}, nil
 	}
-	l, err := Locked()
-	if err != nil {
-		return nil, err
+	flavour := opt.Flavour
+	if flavour == "" {
+		flavour = FlavourCPU
 	}
 	plat := Platform()
-	pins, flavour := l.ONNXRuntime.CPU, "cpu"
-	if opt.CUDA {
-		pins, flavour = l.ONNXRuntime.CUDA, "cuda"
-	}
-	wheel, ok := pins[plat]
+	wheel, version, ok := RuntimeWheel(flavour)
 	if !ok {
-		if opt.CUDA {
+		switch flavour {
+		case FlavourCUDA:
 			return nil, fmt.Errorf("ONNX Runtime has no CUDA build for %s", plat)
+		case FlavourWebGPU:
+			return nil, fmt.Errorf("ONNX Runtime has no WebGPU build for %s", plat)
 		}
 		return nil, fmt.Errorf("ONNX Runtime has no build for %s", plat)
 	}
-	dir := runtimeDir(&opt.Options, l.ONNXRuntime.Version, flavour)
+	dir := runtimeDir(&opt.Options, version, flavour)
 	if p, ok := complete(dir); ok {
-		return &Runtime{Path: p, CUDA: opt.CUDA, Source: "cache"}, nil
+		return &Runtime{Path: p, Flavour: flavour, Source: "cache"}, nil
 	}
 	if lo := opt.legacy(); lo != nil {
-		if p, ok := complete(runtimeDir(lo, l.ONNXRuntime.Version, flavour)); ok {
-			return &Runtime{Path: p, CUDA: opt.CUDA, Source: "pwrq-cache"}, nil
+		if p, ok := complete(runtimeDir(lo, version, flavour)); ok {
+			return &Runtime{Path: p, Flavour: flavour, Source: "pwrq-cache"}, nil
 		}
 	}
 	if !opt.Fetch {
@@ -100,7 +159,7 @@ func ResolveRuntime(ctx context.Context, opt RuntimeOptions) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{Path: p, CUDA: opt.CUDA, Source: "download"}, nil
+	return &Runtime{Path: p, Flavour: flavour, Source: "download"}, nil
 }
 
 // fetchWheel downloads a wheel and unpacks the files keep picks, flat, into

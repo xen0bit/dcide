@@ -3,7 +3,8 @@
 dcide asks typed questions about text, pictures, video and sound, and prints
 calibrated answers. The answers come from
 [LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
-which runs on your own machine, on the CPU or an NVIDIA GPU. Sound is first
+which runs on your own machine: on the CPU, on an NVIDIA GPU through CUDA,
+or on any other GPU (AMD, Intel, integrated) through WebGPU. Sound is first
 written down by Cohere's
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 speech model, on the same machine.
@@ -56,8 +57,10 @@ go install github.com/xen0bit/dcide/cmd/dcide@latest
 
 The first question downloads the model (about 2 GB) and ONNX Runtime into
 the user cache directory, and the first question about sound downloads the
-speech model (about 2.3 GB). To do it ahead of time, run `dcide fetch`; add
-`--audio` for the speech model and `--gpu` for the CUDA libraries. If pwrq has already
+speech model (2.3 GB, or 0.5 GB for Nano: see [Sound](#sound)). To do it ahead
+of time, run `dcide fetch`; add `--audio` for the speech model and `--gpu` for what your GPU runs on: the
+CUDA libraries on an NVIDIA GPU, else the WebGPU build of ONNX Runtime
+(24 MB; `--gpu-backend cuda|webgpu` picks one). If pwrq has already
 downloaded the same pinned files, dcide reads them from pwrq's cache. It never
 writes there.
 
@@ -115,10 +118,26 @@ dcide transcribe --language ja --json a.flac b.opus                # JSON lines
 - It runs on the GPU when d1 does (`--asr-device auto`, the default), and
   on the GPU with `--asr-device gpu` alone, as `dcide transcribe` has no d1
   to follow; `--asr-device cpu` keeps it on the CPU. On the GPU it needs
-  the same CUDA stack d1 does (`dcide fetch --gpu`) and up to about 4 GB
+  the same GPU build d1 does (`dcide fetch --gpu`) and up to about 4 GB
   of video memory beside d1's. If auto cannot open it there, it runs on the CPU
   and says why with `-v`.
 - Words are not timed yet: `dcide transcribe --json` gives `"words": []`.
+- Two speech models are pinned. `dcide models` lists them and shows which are
+  downloaded; `dcide models use NAME` makes one the default for every dcide,
+  the window and a daemon loaded later included (it is saved in
+  `~/.config/dcide/config.json`, or `$DCIDE_CONFIG`); `--asr-model NAME` or
+  `DCIDE_ASR_MODEL` picks one for a call.
+
+  | name | download | |
+  |---|---|---|
+  | `cohere-transcribe-2` (default) | 2.3 GB | Cohere Transcribe 2, 2B: the most accurate |
+  | `cohere-transcribe-2-nano` | 0.5 GB | [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano), 450M: about 3× faster on a CPU and a quarter of the memory. Exported to ONNX by [`internal/tools/quantize/export_cohere_asr.py`](internal/tools/quantize/export_cohere_asr.py) |
+
+  ```bash
+  dcide models use cohere-transcribe-2-nano   # from now on
+  dcide fetch --asr-model cohere-transcribe-2-nano
+  dcide transcribe --asr-model cohere-transcribe-2 call.wav   # this once
+  ```
 - `--asr-dir`/`DCIDE_ASR_DIR` points at a folder holding the speech model's
   files, used as is. The speech model loads only when a question has sound,
   and a loaded daemon keeps it once loaded, with the language and device
@@ -258,7 +277,8 @@ question asked there and on the command line gets the same answer.
   the lines of a growing file, as `--each` does; a live table, and export as
   the JSON lines, TSV or matches `--each` prints.
 - **Transcribe**: what sound and video say, as `dcide transcribe`.
-- **Models**: `dcide status`, `fetch` with progress, `load` and `unload`.
+- **Models**: `dcide status`, `fetch` with progress, `load` and `unload`,
+  and the speech model to download and **Set as default** (`dcide models use`).
 - **Settings**: the model flags, kept in your config folder
   (`~/.config/dcide/gui.json`); empty fields take the `DCIDE_*` environment.
 
@@ -276,15 +296,16 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 
 | flag | environment | default |
 |---|---|---|
-| `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else CPU. Also `cpu`, `gpu`, `coreml` (macOS) |
+| `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else WebGPU when there is a GPU and the WebGPU build is downloaded (Linux and Windows), else CPU. Also `cpu`, `gpu` (the best GPU), `cuda`, `webgpu`, `coreml` (macOS) |
 | `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
-| `--gpu-id` | `DCIDE_GPU_ID` | 0 |
+| `--gpu-id` | `DCIDE_GPU_ID` | 0 (CUDA) |
 | `--model-dir` | `DCIDE_MODEL_DIR` | the cache |
+| `--asr-model` | `DCIDE_ASR_MODEL` | `dcide models use`'s choice, else `cohere-transcribe-2` |
 | `--asr-dir` | `DCIDE_ASR_DIR` | the cache (the speech model) |
-| `--asr-device` | `DCIDE_ASR_DEVICE` | `auto`: the GPU when d1 runs on it, else CPU. Also `cpu`, `gpu` |
+| `--asr-device` | `DCIDE_ASR_DEVICE` | `auto`: the GPU when d1 runs on it, else CPU. Also `cpu`, `gpu`, `cuda`, `webgpu` |
 | `--language` | `DCIDE_ASR_LANGUAGE` | detected by the speech model |
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
-| `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime 1.30 |
+| `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.30 (CPU, CUDA), 1.27 (WebGPU) |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
 | `--max-tokens` | `DCIDE_MAX_TOKENS` | 65536 |
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
@@ -292,10 +313,21 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
 | | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
 | | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
+| | `DCIDE_CONFIG` | `config.json` in dcide's user config folder: the defaults `dcide models use` saves |
 
 pwrq's `PWRQ_D1_*` names are honoured too, so a machine already set up for
 pwrq works unchanged. `dcide status` reports the loaded model, what is
 cached, the GPU, and where the model would run. It never downloads anything.
+
+WebGPU runs on Vulkan on Linux (the GPU's Vulkan driver and `libvulkan.so.1`
+must be installed: Mesa's RADV for AMD, ANV for Intel), Direct3D 12 on
+Windows and Metal on macOS (`--device webgpu`; `auto` there keeps to the
+CPU). It runs the same q4 decoder the CPU does, so it needs nothing more
+than the 24 MB runtime; answers differ from the CPU's by a hundredth or two
+of probability, as CUDA's do. Loading compiles shaders, which takes a few
+seconds the first time, so keep the model loaded (`dcide load`) when you ask
+often. On NVIDIA's Vulkan driver Dawn prints two harmless "maxDynamic...
+reduced" warnings to stderr.
 
 Platforms: Linux, macOS and Windows on amd64 or arm64, except Intel Macs,
 which have no ONNX Runtime build. dcide compiles everywhere Go does; on other

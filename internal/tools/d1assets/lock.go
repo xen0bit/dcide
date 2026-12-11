@@ -23,10 +23,9 @@ const (
 	modelRepo     = "LiquidAI/d1-2B-ONNX"
 	modelRevision = "2fd61486312020c30a1e3aa5aa677424672b2b37"
 	ortVersion    = "1.30.0"
-	// asrRepo is the speech-to-text model audio is transcribed with:
-	// Cohere Transcribe 2 (2B, Apache-2.0) as onnx-community exports it.
-	asrRepo     = "onnx-community/cohere-transcribe-2.0-ONNX"
-	asrRevision = "03597dd031704c6ca168d70cfe7026176dd952b5"
+	// webgpuVersion is onnxruntime-webgpu's, which trails onnxruntime's.
+	// dcide asks for C API 18, which every release since 1.18 serves.
+	webgpuVersion = "1.27.0"
 	// The CPython tag of the wheels the runtime is taken from. Only the shared
 	// library inside is used; the tag just picks one of the identical copies.
 	pyTag = "cp312"
@@ -40,14 +39,38 @@ var (
 		"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE",
 	}
 	gpuFiles = []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"}
-	// asrFiles are the q4 encoder and cached decoder, and the tokenizer and
-	// configuration they are read with.
-	asrFiles = []string{
-		"onnx/encoder_model_q4.onnx", "onnx/encoder_model_q4.onnx_data", "onnx/encoder_model_q4.onnx_data_1",
-		"onnx/decoder_model_merged_q4.onnx", "onnx/decoder_model_merged_q4.onnx_data",
-		"tokenizer.json", "config.json", "preprocessor_config.json",
-	}
 )
+
+// asrDefault is the speech model used unless another is chosen.
+const asrDefault = "cohere-transcribe-2"
+
+// asrVariants are the speech-to-text models sound may be transcribed with:
+// the q4 encoder and cached decoder of each, and the tokenizer and
+// configuration they are read with.
+var asrVariants = map[string]struct {
+	label, repo, revision string
+	files                 []string
+}{
+	// Cohere Transcribe 2 (2B, Apache-2.0) as onnx-community exports it.
+	"cohere-transcribe-2": {
+		"Cohere Transcribe 2: 2B, the most accurate", "onnx-community/cohere-transcribe-2.0-ONNX", "03597dd031704c6ca168d70cfe7026176dd952b5",
+		[]string{
+			"onnx/encoder_model_q4.onnx", "onnx/encoder_model_q4.onnx_data", "onnx/encoder_model_q4.onnx_data_1",
+			"onnx/decoder_model_merged_q4.onnx", "onnx/decoder_model_merged_q4.onnx_data",
+			"tokenizer.json", "config.json", "preprocessor_config.json",
+		},
+	},
+	// Cohere Transcribe 2.0 Nano (450M, Apache-2.0), exported to the same
+	// layout by internal/tools/quantize/export_cohere_asr.py.
+	"cohere-transcribe-2-nano": {
+		"Cohere Transcribe 2.0 Nano: 450M, a quarter of the download, about 3x faster on a CPU", "billytesterman/cohere-transcribe-2.0-nano-ONNX", "0eba965166f24d2c607570603ec8fcfca696bab3",
+		[]string{
+			"onnx/encoder_model_q4.onnx", "onnx/encoder_model_q4.onnx_data",
+			"onnx/decoder_model_merged_q4.onnx", "onnx/decoder_model_merged_q4.onnx_data",
+			"tokenizer.json", "config.json", "preprocessor_config.json",
+		},
+	},
+}
 
 // wheelPlatforms maps a Go platform to the PyPI wheel platform tag that
 // carries ONNX Runtime's shared library, and the library's path inside.
@@ -62,6 +85,15 @@ var wheelPlatforms = map[string]struct{ tag, lib string }{
 // gpuPlatforms are those onnxruntime-gpu ships for.
 var gpuPlatforms = map[string]struct{ tag, lib string }{
 	"linux/amd64":   {"manylinux_2_28_x86_64", "onnxruntime/capi/libonnxruntime.so." + ortVersion},
+	"windows/amd64": {"win_amd64", "onnxruntime/capi/onnxruntime.dll"},
+}
+
+// webgpuPlatforms are those onnxruntime-webgpu ships for. Its library has
+// Dawn linked in; on Windows Dawn loads the DirectX shader compiler, which
+// the wheel carries beside it (see assets' companions).
+var webgpuPlatforms = map[string]struct{ tag, lib string }{
+	"linux/amd64":   {"manylinux_2_28_x86_64", "onnxruntime/capi/libonnxruntime.so." + webgpuVersion},
+	"darwin/arm64":  {"macosx_14_0_arm64", "onnxruntime/capi/libonnxruntime." + webgpuVersion + ".dylib"},
 	"windows/amd64": {"win_amd64", "onnxruntime/capi/onnxruntime.dll"},
 }
 
@@ -150,9 +182,13 @@ func lock(ctx context.Context, out string) error {
 	if l.Model.Files, err = pinRepo(ctx, modelRepo, modelRevision, all); err != nil {
 		return err
 	}
-	l.ASR.Repo, l.ASR.Revision, l.ASR.Use = asrRepo, asrRevision, asrFiles
-	if l.ASR.Files, err = pinRepo(ctx, asrRepo, asrRevision, asrFiles); err != nil {
-		return err
+	l.ASR.Default, l.ASR.Variants = asrDefault, map[string]assets.ASRVariant{}
+	for name, v := range asrVariants {
+		files, err := pinRepo(ctx, v.repo, v.revision, v.files)
+		if err != nil {
+			return err
+		}
+		l.ASR.Variants[name] = assets.ASRVariant{Label: v.label, Repo: v.repo, Revision: v.revision, Use: v.files, Files: files}
 	}
 
 	l.ONNXRuntime.Version = ortVersion
@@ -180,6 +216,20 @@ func lock(ctx context.Context, out string) error {
 		}
 		wh.Libs = []string{w.lib}
 		l.ONNXRuntime.CUDA[plat] = wh
+	}
+
+	l.ONNXRuntime.WebGPU = map[string]assets.Wheel{}
+	webgpu, err := pypi(ctx, "onnxruntime-webgpu", webgpuVersion)
+	if err != nil {
+		return err
+	}
+	for plat, w := range webgpuPlatforms {
+		wh, ok := pickWheel(webgpu, "onnxruntime-webgpu", []string{w.tag}, true)
+		if !ok {
+			return fmt.Errorf("no onnxruntime-webgpu %s wheel for %s", webgpuVersion, plat)
+		}
+		wh.Version, wh.Libs = webgpuVersion, []string{w.lib}
+		l.ONNXRuntime.WebGPU[plat] = wh
 	}
 
 	l.CUDA = map[string][]assets.Wheel{}

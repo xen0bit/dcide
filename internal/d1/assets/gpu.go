@@ -184,7 +184,7 @@ func FetchGPU(ctx context.Context, o *Options) error {
 		return err
 	}
 	plat := Platform()
-	if _, err := ResolveRuntime(ctx, RuntimeOptions{Options: *o, CUDA: true, Fetch: true}); err != nil {
+	if _, err := ResolveRuntime(ctx, RuntimeOptions{Options: *o, Flavour: FlavourCUDA, Fetch: true}); err != nil {
 		return err
 	}
 	wheels, ok := l.CUDA[plat]
