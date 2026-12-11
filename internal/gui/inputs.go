@@ -217,6 +217,20 @@ func (p *inputsPanel) pastePaths() {
 
 // parsePaths is the paths in text: lines that are file:// URIs or name
 // existing files.
+// uriPath is a file:// URI's path on this system: file:///C:/a%20b.png
+// is C:\a b.png on Windows, whose URIs put a slash before the drive.
+func uriPath(uri string) (string, bool) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" || u.Path == "" {
+		return "", false
+	}
+	p := u.Path
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p), true
+}
+
 func parsePaths(text string) []string {
 	var out []string
 	sc := bufio.NewScanner(strings.NewReader(text))
@@ -226,8 +240,8 @@ func parsePaths(text string) []string {
 			continue
 		}
 		if strings.HasPrefix(line, "file://") {
-			if u, err := url.Parse(line); err == nil {
-				line = u.Path
+			if p, ok := uriPath(line); ok {
+				line = p
 			}
 		}
 		if st, err := os.Stat(line); err == nil && !st.IsDir() {

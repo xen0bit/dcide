@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,13 +36,39 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+// fileURI is the URI a file manager copies for path: file:///C:/… on
+// Windows.
+func fileURI(path string) string {
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+func TestURIPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"file:///home/r/a%20b.png": "/home/r/a b.png",
+		"file:///C:/Users/r/a.png": "C:/Users/r/a.png",
+		"file://localhost/tmp/x":   "/tmp/x",
+	} {
+		got, ok := uriPath(in)
+		if !ok || got != filepath.FromSlash(want) {
+			t.Errorf("uriPath(%q) = %q, %v; want %q", in, got, ok, filepath.FromSlash(want))
+		}
+	}
+	if _, ok := uriPath("https://example.com/a.png"); ok {
+		t.Error("uriPath took an https URI")
+	}
+}
+
 func TestParsePaths(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a b.png")
 	if err := os.WriteFile(a, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	clip := "copy\nfile://" + strings.ReplaceAll(a, " ", "%20") + "\n" + a + "\n/does/not/exist\n" + dir + "\n"
+	clip := "copy\n" + fileURI(a) + "\n" + a + "\n/does/not/exist\n" + dir + "\n"
 	got := parsePaths(clip)
 	if len(got) != 2 || got[0] != a || got[1] != a {
 		t.Errorf("parsePaths = %q, want the file twice", got)
