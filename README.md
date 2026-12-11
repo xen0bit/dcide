@@ -319,6 +319,14 @@ question asked there and on the command line gets the same answer.
 - **Transcribe**: what sound and video say, as `dcide transcribe`.
 - **Models**: `dcide status`, `fetch` with progress, `load` and `unload`,
   and the speech model to download and **Set as default** (`dcide models use`).
+- **File > Save ask…** and **Save batch…** keep the questions, what they
+  are asked about (files, text, the video and sound window) and how (the
+  Advanced options; a batch's items, source and settings) in a `.dcide`
+  file; **Open ask or batch…** (or `dcide gui FILE.dcide`) brings it back.
+  Paths beside the file or below it are kept relative to it, so a folder
+  with its saved ask can be moved or shared. Answers are not kept: Save
+  answer and a batch's Export do that. Its `"questions"` are the `--schema`
+  object, so `dcide -s FILE.dcide` asks them from the command line.
 - **Settings**: the model flags, kept in your config folder
   (`~/.config/dcide/gui.json`); empty fields take the `DCIDE_*` environment.
 

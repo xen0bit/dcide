@@ -86,6 +86,10 @@ func Run(args []string, app session.App) error {
 		w.warnf("could not read %s: %v; using defaults", prefsPath(), perr)
 	}
 	for _, f := range fs.Args() {
+		if strings.EqualFold(filepath.Ext(f), session.SavedExt) {
+			w.openSaved(f)
+			continue
+		}
 		w.ask.addFile(f)
 	}
 	w.watchModel()
@@ -217,6 +221,10 @@ func (w *window) menus() {
 	file.AddCommand(tk.Lbl("Add files…"), tk.Accelerator("Ctrl+O"), tk.Command(func() { w.ask.addFiles() }))
 	file.AddCommand(tk.Lbl("Paste paths"), tk.Command(func() { w.ask.pastePaths() }))
 	file.AddSeparator()
+	file.AddCommand(tk.Lbl("Open ask or batch…"), tk.Accelerator("Ctrl+Shift+O"), tk.Command(func() { w.openWork() }))
+	file.AddCommand(tk.Lbl("Save ask…"), tk.Accelerator("Ctrl+Shift+S"), tk.Command(func() { w.saveWork(false) }))
+	file.AddCommand(tk.Lbl("Save batch…"), tk.Command(func() { w.saveWork(true) }))
+	file.AddSeparator()
 	file.AddCommand(tk.Lbl("Open questions…"), tk.Command(func() { w.ask.q.importSchema() }))
 	file.AddCommand(tk.Lbl("Save questions…"), tk.Command(func() { w.ask.q.exportSchema() }))
 	file.AddCommand(tk.Lbl("Save answer…"), tk.Accelerator("Ctrl+S"), tk.Command(func() { w.ask.saveResult() }))
@@ -259,6 +267,8 @@ const shortcutsText = `Ctrl+Enter      run (ask, batch or transcribe, by the vie
 Esc             cancel what is running
 Ctrl+O          add input files
 Ctrl+S          save the answer
+Ctrl+Shift+O    open a saved ask or batch
+Ctrl+Shift+S    save the ask (on the Batch tab: the batch)
 Ctrl+Shift+C    copy the question as a dcide command
 Ctrl+1 … 5      Ask, Batch, Transcribe, Models, Settings
 Ctrl+L          show or hide the log
@@ -276,6 +286,8 @@ func (w *window) shortcuts() {
 	bind("<Escape>", w.cancelCurrent)
 	bind("<Control-o>", func() { w.ask.addFiles() })
 	bind("<Control-s>", func() { w.ask.saveResult() })
+	bind("<Control-O>", func() { w.openWork() })
+	bind("<Control-S>", func() { w.saveWork(w.current() == w.batch.frame.String()) })
 	bind("<Control-C>", func() { w.ask.copyCommand() })
 	bind("<Control-l>", func() { w.log.toggle(nil) })
 	bind("<Control-q>", w.quit)
