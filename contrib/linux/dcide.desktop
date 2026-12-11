@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=dcide
+GenericName=Ask about files
+Comment=Typed questions about text, pictures, video and sound, answered on this machine
+Exec=dcide gui %F
+Terminal=false
+Categories=Utility;
+Keywords=question;classify;transcribe;image;video;audio;
+MimeType=text/plain;application/json;image/png;image/jpeg;image/gif;image/webp;image/bmp;video/mp4;video/quicktime;video/x-matroska;video/webm;audio/wav;audio/x-wav;audio/flac;audio/mpeg;audio/ogg;audio/opus;audio/aac;audio/mp4;audio/x-aiff;
+StartupNotify=true

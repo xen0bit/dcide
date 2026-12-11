@@ -237,6 +237,41 @@ To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
 `contrib/launchd/io.github.xen0bit.dcide.plist` in the release archive.
 
+## The window
+
+```bash
+dcide gui                     # or: dcide gui photo.jpg call.wav
+```
+
+`dcide gui` opens everything above in a window: the same code answers, so a
+question asked there and on the command line gets the same answer.
+
+- **Ask**: add files (or paste their paths, or type text), build questions
+  with a form or write them as the JSON `--schema` takes, and see the answers
+  drawn: probability bars, the score's distribution, the span each read
+  points at highlighted in the text, and boxes drawn on the picture.
+  Several files are asked about together, as one input (`dcide -f A -f B`),
+  or each on its own (`dcide --each files`), with each file's answer beside
+  it; select a file to see its answer in full.
+  **Copy as command** gives the `dcide` command that asks the same.
+- **Batch**: files, every matching file in a folder, lines, JSON lines, or
+  the lines of a growing file, as `--each` does; a live table, and export as
+  the JSON lines, TSV or matches `--each` prints.
+- **Transcribe**: what sound and video say, as `dcide transcribe`.
+- **Models**: `dcide status`, `fetch` with progress, `load` and `unload`.
+- **Settings**: the model flags, kept in your config folder
+  (`~/.config/dcide/gui.json`); empty fields take the `DCIDE_*` environment.
+
+Ctrl+Enter runs, Esc cancels, F1 lists the rest. The packages add dcide to
+the desktop's menus and "Open with" lists.
+
+On Linux the window is an X11 client (XWayland is fine), and needs libX11,
+libXft and libXss, which most desktops have; the command line needs none of
+them. It is drawn with Tk, through
+[modernc.org/tk9.0](https://gitlab.com/cznic/tk9.0), so dcide stays one
+static binary; Tcl/Tk is unpacked into your cache folder on first use.
+`make build-nogui` builds a dcide without it.
+
 ## Model and runtime
 
 | flag | environment | default |

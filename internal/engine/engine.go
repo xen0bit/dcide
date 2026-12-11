@@ -47,6 +47,9 @@ type Result struct {
 	Seconds     float64
 	Device      string
 	Fallback    string
+	// State is what the model read as text, when known (nil from a
+	// daemon): a read's span indexes prompt.StateText(State).
+	State any
 }
 
 // InputError is a job whose inputs could not be read: the caller's to fix,
@@ -86,7 +89,7 @@ func Ask(ctx context.Context, m Model, req d1.Request) (*Result, error) {
 		return nil, err
 	}
 	info := m.Info()
-	r := &Result{Answers: resp.Answers, InputTokens: resp.InputTokens, Seconds: resp.Seconds, Device: info.Device, Fallback: info.Fallback}
+	r := &Result{Answers: resp.Answers, InputTokens: resp.InputTokens, Seconds: resp.Seconds, Device: info.Device, Fallback: info.Fallback, State: req.State}
 	for _, q := range req.Questions {
 		r.Names = append(r.Names, q.Name)
 	}

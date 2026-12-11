@@ -11,6 +11,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/cli"
 	"github.com/xen0bit/dcide/internal/d1/assets"
+	"github.com/xen0bit/dcide/internal/session"
 )
 
 // openModel and openSpeech load the models; a dcide_fakemodel build swaps
@@ -19,6 +20,9 @@ var (
 	openModel  cli.Opener       = cli.OpenD1
 	openSpeech cli.SpeechOpener = cli.OpenASR
 )
+
+// runGUI runs `dcide gui`; gui.go sets it unless built with -tags nogui.
+var runGUI func(args []string, app session.App) error
 
 // version and commit are set by the release build (-ldflags -X).
 var (
@@ -40,5 +44,6 @@ func main() {
 	}
 	env := cli.SystemEnv(v)
 	env.Open, env.OpenASR = openModel, openSpeech
+	env.GUI = runGUI
 	os.Exit(cli.Main(os.Args[1:], env))
 }

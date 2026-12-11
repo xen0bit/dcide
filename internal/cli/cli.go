@@ -22,6 +22,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/session"
 )
 
 // Exit statuses, as grep has them: --exit-code's yes and no, and trouble.
@@ -35,7 +36,7 @@ const (
 type Model = engine.Model
 
 // Opener loads a model.
-type Opener func(ctx context.Context, o d1.Options) (Model, error)
+type Opener = session.Opener
 
 // OpenD1 loads d1-2B, downloading it on first use.
 func OpenD1(ctx context.Context, o d1.Options) (Model, error) {
@@ -47,7 +48,7 @@ func OpenD1(ctx context.Context, o d1.Options) (Model, error) {
 }
 
 // SpeechOpener loads a speech model.
-type SpeechOpener func(ctx context.Context, o asr.Options) (engine.Transcriber, error)
+type SpeechOpener = session.SpeechOpener
 
 // OpenASR loads the speech model, downloading it on first use.
 func OpenASR(ctx context.Context, o asr.Options) (engine.Transcriber, error) {
@@ -73,6 +74,8 @@ type Env struct {
 	Version string
 	// Exe is this program, which `dcide load` starts again as the daemon.
 	Exe string
+	// GUI runs `dcide gui`; nil in a dcide built without it (-tags nogui).
+	GUI func(args []string, app session.App) error
 }
 
 // SystemEnv is the process's own stdin, stdout and stderr.
@@ -106,9 +109,9 @@ func warnTo(env Env) func(string, ...any) {
 
 // usageError is a mistake on the command line: it is reported with a
 // pointer to --help.
-type usageError struct{ error }
+type usageError = session.UsageError
 
-func usagef(format string, args ...any) error { return usageError{fmt.Errorf(format, args...)} }
+func usagef(format string, args ...any) error { return session.Usagef(format, args...) }
 
 // Main runs dcide with args (without the program name) and returns its exit
 // status.
@@ -145,6 +148,11 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 			return ExitOK, runUnload(ctx, args[1:], env)
 		case "serve":
 			return ExitOK, runServe(ctx, args[1:], env)
+		case "gui", "--gui":
+			if env.GUI == nil {
+				return ExitError, errors.New("this dcide was built without its GUI (-tags nogui); the command line does everything the GUI does: dcide --help")
+			}
+			return ExitOK, env.GUI(args[1:], session.App{Version: env.Version, Exe: env.Exe, Openers: session.Openers{Open: env.Open, OpenASR: env.OpenASR}})
 		case "version":
 			_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
 			return ExitOK, nil
@@ -328,42 +336,42 @@ func newFlags(o *options) *pflag.FlagSet {
 		if err := needType("--multiple", s, prompt.Choice); err != nil {
 			return err
 		}
-		s.multiple = v != "false"
+		s.Multiple = v != "false"
 		return nil
 	}).NoOptDefVal = "true"
 	modifier("levels", "", "a,b,c", "a --score's levels, lowest first", func(s *spec, v string) error {
 		if err := needType("--levels", s, prompt.Score); err != nil {
 			return err
 		}
-		s.levels = append(s.levels, splitList(v)...)
+		s.Levels = append(s.Levels, splitList(v)...)
 		return nil
 	})
 	modifier("level", "", "text", "one --score level (repeat, lowest first)", func(s *spec, v string) error {
 		if err := needType("--level", s, prompt.Score); err != nil {
 			return err
 		}
-		s.levels = append(s.levels, v)
+		s.Levels = append(s.Levels, v)
 		return nil
 	})
 	modifier("if-yes", "", "text", "what yes means, for a --noul", func(s *spec, v string) error {
 		if err := needType("--if-yes", s, prompt.Noul); err != nil {
 			return err
 		}
-		s.ifYes = &v
+		s.IfYes = &v
 		return nil
 	})
 	modifier("if-no", "", "text", "what no means, for a --noul", func(s *spec, v string) error {
 		if err := needType("--if-no", s, prompt.Noul); err != nil {
 			return err
 		}
-		s.ifNo = &v
+		s.IfNo = &v
 		return nil
 	})
 	modifier("unit", "", "unit", "a --number's unit", func(s *spec, v string) error {
 		if err := needType("--unit", s, prompt.Number); err != nil {
 			return err
 		}
-		s.unit = &v
+		s.Unit = &v
 		return nil
 	})
 	modifier("range", "", "low,high", "estimate a --number between these bounds", setRange)
@@ -372,7 +380,7 @@ func newFlags(o *options) *pflag.FlagSet {
 			return err
 		}
 		f, err := parseNumber("--step", v)
-		s.step = f
+		s.Step = f
 		return err
 	})
 	modifier("max", "", "n", "the most --boxes to find (1-16)", func(s *spec, v string) error {
@@ -385,7 +393,7 @@ func newFlags(o *options) *pflag.FlagSet {
 		if err != nil {
 			return fmt.Errorf("--max is a whole number, not %q", v)
 		}
-		s.max = n
+		s.Max = n
 		return nil
 	})
 
@@ -456,7 +464,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 			_, _ = fmt.Fprint(env.Stdout, usage)
 			return ExitOK, err
 		}
-		return ExitError, usageError{err}
+		return ExitError, usageError{Err: err}
 	}
 	if o.help {
 		_, _ = fmt.Fprint(env.Stdout, usage)
@@ -472,33 +480,33 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	stdin := &stdinReader{r: env.Stdin}
 
 	// Questions.
-	var sc *schema
+	var sc *session.Schema
 	if o.schema != "" {
 		var err error
-		if sc, err = readSchema(o.schema, func() ([]byte, error) { return stdin.read("the --schema") }); err != nil {
+		if sc, err = session.ReadSchema(o.schema, func() ([]byte, error) { return stdin.read("the --schema") }); err != nil {
 			return ExitError, err
 		}
 	}
 	qs, schemaObj, err := o.qs.build(sc)
 	if err != nil {
-		return ExitError, usageError{err}
+		return ExitError, usageError{Err: err}
 	}
 	if len(qs) == 0 {
 		return ExitError, usagef("no question: give one as an argument, or with --choice, --score, ... or --schema")
 	}
 	if o.exitCode && (len(qs) != 1 || qs[0].Question.Type != prompt.Noul) {
-		return ExitError, usageError{errExitCode}
+		return ExitError, usageError{Err: session.ErrExitCode}
 	}
 	if o.raw && o.answer {
 		return ExitError, usagef("--raw and --answer are two different outputs; pick one")
 	}
-	schemaRaw, err := schemaJSON(schemaObj)
+	schemaRaw, err := session.SchemaJSON(schemaObj)
 	if err != nil {
 		return ExitError, err
 	}
 	kind, err := input.ParseKind(o.kind)
 	if err != nil {
-		return ExitError, usageError{err}
+		return ExitError, usageError{Err: err}
 	}
 	jobOf := func(sources []input.Source) work {
 		j := engine.Job{Questions: qs, Sources: sources, Input: input.Options{Start: o.start, End: o.end, NoAudio: o.noAudio, Warn: warnTo(env)},
@@ -506,7 +514,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 		if fs.Lookup("abstain-below").Changed {
 			j.Options.AbstainBelow = &o.abstainBelow
 		}
-		return work{job: j, schema: schemaRaw}
+		return work{Job: j, Schema: schemaRaw}
 	}
 	if o.each != "" {
 		return runBatch(ctx, env, &o, fs, stdin, kind, jobOf)
@@ -553,12 +561,12 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	if err != nil {
 		return ExitError, err
 	}
-	defer a.close()
-	res, err := a.ask(ctx, jobOf(sources))
+	defer a.Close()
+	res, err := a.Ask(ctx, jobOf(sources))
 	if err != nil {
 		var ie *engine.InputError
 		if errors.As(err, &ie) && errors.Is(err, engine.ErrNothingToAsk) {
-			return ExitError, usageError{err}
+			return ExitError, usageError{Err: err}
 		}
 		return ExitError, err
 	}
@@ -570,7 +578,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	switch {
 	case o.answer:
 		for _, n := range res.Names {
-			s, err := scalar(res.Answers[n])
+			s, err := session.Scalar(res.Answers[n])
 			if err != nil {
 				return ExitError, fmt.Errorf("answer %q: %w", n, err)
 			}
@@ -583,7 +591,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	case o.exitCode:
 		// grep -q: the status is the answer.
 	default:
-		out := envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}
+		out := session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}
 		if err := writeJSON(env.Stdout, out, env.StdoutTTY); err != nil {
 			return ExitError, err
 		}
