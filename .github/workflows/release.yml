@@ -37,6 +37,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.27"
+          # The newest 1.27 patch, not whatever setup-go's lagging manifest
+          # has: release binaries carry the standard library's fixes.
+          check-latest: true
           cache: true
 
       - name: Run tests
@@ -78,11 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      pages: write # configure-pages enables the site on first run
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -141,6 +140,24 @@ jobs:
         with:
           path: site
 
+  # Deploying is its own job, as GitHub's Pages workflows do it. In the same
+  # job, deploy-pages asked for the artifact well under a second after it was
+  # uploaded, before the run's artifact list showed it, and failed with "No
+  # artifacts named github-pages" (v1.0.0, v1.0.2). A job later, it is listed.
+  pages:
+    needs: apt-repo
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    # One deployment at a time; a newer release's waits rather than cancels.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
       - name: Deploy to GitHub Pages
         id: deploy
         uses: actions/deploy-pages@v5
