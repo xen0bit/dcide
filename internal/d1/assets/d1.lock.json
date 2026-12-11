@@ -139,6 +139,41 @@
           "onnxruntime/capi/onnxruntime.dll"
         ]
       }
+    },
+    "webgpu": {
+      "darwin/arm64": {
+        "name": "onnxruntime-webgpu",
+        "version": "1.27.0",
+        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-macosx_14_0_arm64.whl",
+        "url": "https://files.pythonhosted.org/packages/b4/1f/be670672fa0dc367fd28113b5e410a6e71cb6ee66c188ed1a8eb1439c941/onnxruntime_webgpu-1.27.0-cp312-cp312-macosx_14_0_arm64.whl",
+        "sha256": "8e6c43281318283a31977ebe752e7b0454db9b2dc42c768ac88641952357196a",
+        "size": 24081620,
+        "libs": [
+          "onnxruntime/capi/libonnxruntime.1.27.0.dylib"
+        ]
+      },
+      "linux/amd64": {
+        "name": "onnxruntime-webgpu",
+        "version": "1.27.0",
+        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "url": "https://files.pythonhosted.org/packages/24/11/6cd5f840be97819cbd172bacc1868726ab5fa54ceaaa79508c5a64e61233/onnxruntime_webgpu-1.27.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+        "sha256": "fe5e49e00ad71bc667316d57670bfbf525438783d4a3468e0d337314ec985cbe",
+        "size": 25163729,
+        "libs": [
+          "onnxruntime/capi/libonnxruntime.so.1.27.0"
+        ]
+      },
+      "windows/amd64": {
+        "name": "onnxruntime-webgpu",
+        "version": "1.27.0",
+        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl",
+        "url": "https://files.pythonhosted.org/packages/df/28/016260c51c877ba5b3eba823b43107e894659e73e0ecf250eb07e801e3c2/onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl",
+        "sha256": "7ef99275b13e8cb9584bd0db7a6f00ebf76095601eeccf7d34749b89ee991c19",
+        "size": 27226899,
+        "libs": [
+          "onnxruntime/capi/onnxruntime.dll"
+        ]
+      }
     }
   },
   "cuda": {
@@ -232,50 +267,100 @@
     ]
   },
   "asr": {
-    "repo": "onnx-community/cohere-transcribe-2.0-ONNX",
-    "revision": "03597dd031704c6ca168d70cfe7026176dd952b5",
-    "use": [
-      "onnx/encoder_model_q4.onnx",
-      "onnx/encoder_model_q4.onnx_data",
-      "onnx/encoder_model_q4.onnx_data_1",
-      "onnx/decoder_model_merged_q4.onnx",
-      "onnx/decoder_model_merged_q4.onnx_data",
-      "tokenizer.json",
-      "config.json",
-      "preprocessor_config.json"
-    ],
-    "files": {
-      "config.json": {
-        "sha256": "645d69ec3aa6b45c2075e560cd8e1d47aeabe9cbf226f9dce20592a12b01d697",
-        "size": 2314
+    "default": "cohere-transcribe-2",
+    "variants": {
+      "cohere-transcribe-2": {
+        "label": "Cohere Transcribe 2: 2B, the most accurate",
+        "repo": "onnx-community/cohere-transcribe-2.0-ONNX",
+        "revision": "03597dd031704c6ca168d70cfe7026176dd952b5",
+        "use": [
+          "onnx/encoder_model_q4.onnx",
+          "onnx/encoder_model_q4.onnx_data",
+          "onnx/encoder_model_q4.onnx_data_1",
+          "onnx/decoder_model_merged_q4.onnx",
+          "onnx/decoder_model_merged_q4.onnx_data",
+          "tokenizer.json",
+          "config.json",
+          "preprocessor_config.json"
+        ],
+        "files": {
+          "config.json": {
+            "sha256": "645d69ec3aa6b45c2075e560cd8e1d47aeabe9cbf226f9dce20592a12b01d697",
+            "size": 2314
+          },
+          "onnx/decoder_model_merged_q4.onnx": {
+            "sha256": "3feaf38843453f8d214ebfa74fe71fae1f2e34bdbc1a42a4568f53ff6599fb7d",
+            "size": 455346
+          },
+          "onnx/decoder_model_merged_q4.onnx_data": {
+            "sha256": "02df5f34e56c9df9731cb07df306f28893d20eeb0f6a605296be9084b0792e3c",
+            "size": 161583104
+          },
+          "onnx/encoder_model_q4.onnx": {
+            "sha256": "34dbbc4dff74a1cf1e419f65494bad993953e125fa385cf9f32cf12a008773bf",
+            "size": 2067265
+          },
+          "onnx/encoder_model_q4.onnx_data": {
+            "sha256": "6e94aa110c11a693595ddbd338454807fb67af1b7c7d4f3113008b278bd3422f",
+            "size": 1073694164
+          },
+          "onnx/encoder_model_q4.onnx_data_1": {
+            "sha256": "8b083a54bbb5f4acdb043a2465b09b1c3a9fa11807f6bf5d629ba82eeb06f5e7",
+            "size": 1047756800
+          },
+          "preprocessor_config.json": {
+            "sha256": "e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1",
+            "size": 393
+          },
+          "tokenizer.json": {
+            "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            "size": 1816684
+          }
+        }
       },
-      "onnx/decoder_model_merged_q4.onnx": {
-        "sha256": "3feaf38843453f8d214ebfa74fe71fae1f2e34bdbc1a42a4568f53ff6599fb7d",
-        "size": 455346
-      },
-      "onnx/decoder_model_merged_q4.onnx_data": {
-        "sha256": "02df5f34e56c9df9731cb07df306f28893d20eeb0f6a605296be9084b0792e3c",
-        "size": 161583104
-      },
-      "onnx/encoder_model_q4.onnx": {
-        "sha256": "34dbbc4dff74a1cf1e419f65494bad993953e125fa385cf9f32cf12a008773bf",
-        "size": 2067265
-      },
-      "onnx/encoder_model_q4.onnx_data": {
-        "sha256": "6e94aa110c11a693595ddbd338454807fb67af1b7c7d4f3113008b278bd3422f",
-        "size": 1073694164
-      },
-      "onnx/encoder_model_q4.onnx_data_1": {
-        "sha256": "8b083a54bbb5f4acdb043a2465b09b1c3a9fa11807f6bf5d629ba82eeb06f5e7",
-        "size": 1047756800
-      },
-      "preprocessor_config.json": {
-        "sha256": "e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1",
-        "size": 393
-      },
-      "tokenizer.json": {
-        "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
-        "size": 1816684
+      "cohere-transcribe-2-nano": {
+        "label": "Cohere Transcribe 2.0 Nano: 450M, a quarter of the download, about 3x faster on a CPU",
+        "repo": "billytesterman/cohere-transcribe-2.0-nano-ONNX",
+        "revision": "0eba965166f24d2c607570603ec8fcfca696bab3",
+        "use": [
+          "onnx/encoder_model_q4.onnx",
+          "onnx/encoder_model_q4.onnx_data",
+          "onnx/decoder_model_merged_q4.onnx",
+          "onnx/decoder_model_merged_q4.onnx_data",
+          "tokenizer.json",
+          "config.json",
+          "preprocessor_config.json"
+        ],
+        "files": {
+          "config.json": {
+            "sha256": "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+            "size": 1936
+          },
+          "onnx/decoder_model_merged_q4.onnx": {
+            "sha256": "7812752ef5e00fe1ac9a7c92ed62723a473ba3524f39cdb305215af76d2d1e0c",
+            "size": 173232
+          },
+          "onnx/decoder_model_merged_q4.onnx_data": {
+            "sha256": "e612070b318fae81152a505d2543e8c9cbe3c84067ae011dd8ebdb45bfc0f4ac",
+            "size": 120901632
+          },
+          "onnx/encoder_model_q4.onnx": {
+            "sha256": "cfb6e2fb77634f5f2aea15d3d4c3f0d5816d513288294dab29a770662d471e1b",
+            "size": 1106738
+          },
+          "onnx/encoder_model_q4.onnx_data": {
+            "sha256": "0335bf102afd8a04d40880d181d7875c500b2c4754306713ffa5cb552deb33b6",
+            "size": 374818816
+          },
+          "preprocessor_config.json": {
+            "sha256": "e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1",
+            "size": 393
+          },
+          "tokenizer.json": {
+            "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            "size": 1816684
+          }
+        }
       }
     }
   }

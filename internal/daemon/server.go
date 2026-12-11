@@ -28,6 +28,8 @@ type Config struct {
 	// OpenASR loads the speech model, on the first request with sound;
 	// nil refuses sound.
 	OpenASR func(ctx context.Context) (engine.Transcriber, error)
+	// ASRModel names the speech model OpenASR loads, for the status.
+	ASRModel string
 	// IdleTimeout unloads after this long without a request; 0 never does.
 	IdleTimeout time.Duration
 	// MaxConcurrent bounds the requests decoding or running at once, and so
@@ -261,9 +263,11 @@ func (s *server) currentState() string {
 func (s *server) status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	opts := OptionsOf(s.cfg.Options)
+	opts.ASRModel = s.cfg.ASRModel
 	st := Status{
 		Version: s.cfg.Version, Protocol: ProtocolVersion, PID: os.Getpid(),
-		State: s.state, Error: s.err, Fetch: s.fetch, Options: OptionsOf(s.cfg.Options), Info: s.info,
+		State: s.state, Error: s.err, Fetch: s.fetch, Options: opts, Info: s.info,
 		Started: s.started, LastUsed: time.Unix(0, s.lastUsed.Load()),
 		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths,
 	}

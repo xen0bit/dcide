@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
@@ -262,6 +264,10 @@ func NewAsker(ctx context.Context, s Settings, op Openers, h Hooks) (Asker, erro
 		c.Close()
 		return nil, err
 	}
+	if err := CompatibleASR(st, s.ASR, s.Explicit); err != nil {
+		c.Close()
+		return nil, err
+	}
 	if s.Verbose {
 		dev := st.Options.Device
 		if st.Info != nil {
@@ -295,7 +301,7 @@ func Compatible(st *daemon.Status, want d1.Options, explicit map[string]bool) er
 	if st.State == daemon.StateStopping {
 		return errors.New("the loaded model is unloading; try again in a moment, or use --no-daemon")
 	}
-	if explicit["device"] && NormDevice(want.Device) != NormDevice(st.Options.Device) {
+	if explicit["device"] && NormDevice(want.Device) != NormDevice(st.Options.Device) && !runsOn(st, want.Device) {
 		return fmt.Errorf("the loaded model runs with --device %s, not %s; %s", NormDevice(st.Options.Device), NormDevice(want.Device), hint)
 	}
 	if explicit["model-dir"] && SamePath(want.ModelDir) != SamePath(st.Options.ModelDir) {
@@ -307,15 +313,54 @@ func Compatible(st *daemon.Status, want d1.Options, explicit map[string]bool) er
 	return nil
 }
 
-// NormDevice is a device as compared: lower case, "" as auto, cuda as gpu.
+// CompatibleASR refuses a daemon holding another speech model than an
+// explicit --asr-model or --asr-dir names. A daemon that does not say which
+// it holds (an older one, or one given a folder) is taken at its word only
+// for a folder.
+func CompatibleASR(st *daemon.Status, want asr.Options, explicit map[string]bool) error {
+	if !explicit["asr-model"] || want.Dir != "" {
+		return nil
+	}
+	name, _, err := assets.ASRVariantOf(want.Model)
+	if err != nil {
+		return err
+	}
+	if held := st.Options.ASRModel; held != name {
+		if held == "" {
+			held = "a speech model it does not name"
+		}
+		return fmt.Errorf("the loaded model writes sound down with %s, not %s; `dcide unload` to load another, or --no-daemon to load one just for this call", held, name)
+	}
+	return nil
+}
+
+// NormDevice is a device as compared: lower case, "" as auto.
 func NormDevice(d string) string {
-	switch d = strings.ToLower(strings.TrimSpace(d)); d {
-	case "":
+	if d = strings.ToLower(strings.TrimSpace(d)); d == "" {
 		return d1.Auto
-	case "cuda":
-		return d1.GPU
 	}
 	return d
+}
+
+// runsOn reports whether a loaded model already runs where device asks,
+// whatever it was loaded asking for: a model loaded with auto that is on
+// CUDA serves --device gpu and --device cuda.
+func runsOn(st *daemon.Status, device string) bool {
+	if st.Info == nil {
+		return false
+	}
+	on := st.Info.Device // "gpu" is CUDA
+	switch NormDevice(device) {
+	case d1.GPU:
+		return on == d1.GPU || on == d1.WebGPU
+	case d1.CUDA:
+		return on == d1.GPU
+	case d1.WebGPU:
+		return on == d1.WebGPU
+	case d1.CPU:
+		return on == d1.CPU
+	}
+	return false
 }
 
 // SamePath is a path as compared: absolute and clean.

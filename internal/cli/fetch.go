@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/pflag"
 
@@ -36,27 +37,39 @@ func (m *modelFlags) assetOptions(o d1.Options, env Env) assets.Options {
 }
 
 // runFetch is `dcide fetch [--gpu] [--audio]`: the model and ONNX Runtime
-// downloaded ahead of the first question, with --gpu the CUDA stack too,
-// and with --audio the speech model.
+// downloaded ahead of the first question, with --gpu what this machine's
+// GPU runs on (the CUDA stack on NVIDIA, else the WebGPU build), and with
+// --audio the speech model.
 func runFetch(ctx context.Context, args []string, env Env) error {
 	fs, m := subFlags("fetch")
-	gpu := fs.Bool("gpu", false, "also fetch the CUDA 13 / cuDNN 9 libraries and the GPU decoder (several GB)")
-	speech := fs.Bool("audio", false, "also fetch the speech model sound is written down with, Cohere Transcribe 2 (about 2.3 GB)")
+	gpu := fs.Bool("gpu", false, "also fetch what the GPU runs on: the CUDA 13 / cuDNN 9 libraries and the q4f16 decoder on NVIDIA (several GB), else the WebGPU build of ONNX Runtime (24 MB)")
+	backend := fs.String("gpu-backend", "", "with --gpu, the GPU build to fetch instead of this machine's: cuda or webgpu")
+	speech := fs.Bool("audio", false, "also fetch the speech model sound is written down with: Cohere Transcribe 2 (2.3 GB), or the one --asr-model names")
 	help := fs.BoolP("help", "h", false, "show this help")
 	if err := fs.Parse(args); err != nil {
 		return usageError{Err: err}
 	}
 	if *help {
-		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu] [--audio] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
+		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu [--gpu-backend cuda|webgpu]] [--audio] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
 		return nil
 	}
 	if fs.NArg() > 0 {
 		return usagef("fetch takes no arguments, not %q", fs.Arg(0))
 	}
+	if *backend != "" && !*gpu {
+		return usagef("--gpu-backend goes with --gpu")
+	}
+	if fs.Changed("asr-model") {
+		*speech = true
+	}
 	o := m.apply(fs, d1.OptionsFromEnv())
+	a := m.speech(fs, o, env)
+	if err := a.Check(); err != nil {
+		return usageError{Err: err}
+	}
 	ao := m.assetOptions(o, env)
 	defer (&progress{w: env.Stderr, tty: env.StderrTTY}).done()
-	return session.Fetch(ctx, o, m.asrDir, ao, session.FetchSpec{GPU: *gpu, Audio: *speech}, func(stage string) {
+	return session.Fetch(ctx, o, a, ao, session.FetchSpec{GPU: *gpu, Backend: strings.ToLower(*backend), Audio: *speech}, func(stage string) {
 		if env.StderrTTY {
 			_, _ = fmt.Fprint(env.Stderr, "\r\033[K")
 		}
@@ -64,9 +77,12 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		case session.FetchedModel:
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B and ONNX Runtime are ready (cache %s)\n", ao.Cache())
 		case session.FetchedSpeech:
-			_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model is ready (cache %s)\n", ao.Cache())
+			name, _, _ := assets.ASRVariantOf(a.Model)
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model %s is ready (cache %s)\n", name, ao.Cache())
 		case session.FetchedGPU:
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: the CUDA stack and the q4f16 decoder are ready (cache %s)\n", ao.Cache())
+		case session.FetchedWebGPU:
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the WebGPU build of ONNX Runtime is ready (cache %s)\n", ao.Cache())
 		}
 	})
 }
@@ -85,7 +101,7 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 		return nil
 	}
 	o := m.apply(fs, d1.OptionsFromEnv())
-	r, err := session.Status(ctx, o, *socket, env.Version, env.Open, true)
+	r, err := session.Status(ctx, o, m.speech(fs, o, env), *socket, env.Version, env.Open, true)
 	if err != nil {
 		return err
 	}
@@ -102,6 +118,8 @@ Usage:
   dcide load               keep the model loaded for the calls that follow
   dcide unload             free it
   dcide fetch [--gpu] [--audio]  download the models ahead of the first question
+                           (--gpu: CUDA on NVIDIA, else WebGPU for any GPU)
+  dcide models [use NAME]  the speech models to choose from; set the default
   dcide transcribe [FILE...]     write down what a sound or a video says
   dcide status             the loaded model, the cache, where the model would run
   dcide version
@@ -116,10 +134,13 @@ Input (stdin is read when piped and no -f or --state is given):
       --start S, --end S   the seconds of each video and sound to read
       --no-audio           leave videos' sound tracks unread
       --language L         the language spoken (default: detected)
-      --asr-device D       auto (default: the GPU when d1 is on it), cpu or gpu
+      --asr-device D       auto (default: the GPU when d1 is on it), cpu, gpu,
+                           cuda or webgpu
+      --asr-model NAME     cohere-transcribe-2 (default) or
+                           cohere-transcribe-2-nano; see dcide models
   Sound, and a video's sound track, is written down by a speech model
-  (Cohere Transcribe 2: ar de el en es fr it ja ko nl pl pt vi zh; about
-  2.3 GB, downloaded on first use) and asked about as text.
+  (Cohere Transcribe 2: ar de el en es fr it ja ko nl pl pt vi zh; 2.3 GB,
+  or its 0.5 GB Nano; downloaded on first use) and asked about as text.
 
 Batches (one model for every item; results stream out as items finish):
       --each MODE          paths: each stdin line is a file; lines: each line is
@@ -158,11 +179,12 @@ Output (default: {"answers": {...}, "input_tokens", "seconds", "device"}):
       --threshold P        the probability --exit-code counts as yes (0.5)
 
 Model:
-      --device D           auto (default), cpu, gpu (CUDA) or coreml
+      --device D           auto (default), cpu, gpu (the best GPU), cuda
+                           (NVIDIA), webgpu (AMD, Intel, any GPU) or coreml
       --threads N, --gpu-id N, --max-tokens N, --set-size N
       --model-dir DIR, --asr-dir DIR, --cache-dir DIR, --ort-lib PATH
       --offline            never download
-      --fetch-gpu          let --device auto download the CUDA stack
+      --fetch-gpu          let --device auto download what the GPU needs
       --uncalibrated, --score-readout median|mean|argmax, --abstain-below P
   -v, --verbose            report loading and the device on stderr
       --daemon auto|never  use the loaded model when there is one (auto), or
@@ -175,8 +197,8 @@ The loaded model (dcide load [--device D] [--idle-timeout 30m], dcide unload):
   second. It stays until 'dcide unload' (or --idle-timeout). A call that
   asks for another --device or --model-dir than the loaded one is refused.
 
-Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_DEVICE,
-DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR,
+Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_MODEL,
+DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR, DCIDE_CONFIG,
 DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
 DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,
 DCIDE_SOCKET, DCIDE_RUNTIME_DIR, HF_ENDPOINT, HF_TOKEN.

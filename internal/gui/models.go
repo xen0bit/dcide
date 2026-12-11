@@ -9,6 +9,7 @@ import (
 
 	tk "modernc.org/tk9.0"
 
+	"github.com/xen0bit/dcide/internal/config"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/session"
@@ -24,6 +25,8 @@ type modelsView struct {
 	probeBtn *tk.TButtonWidget
 
 	fetchAudio *tk.TCheckbuttonWidget
+	asrModel   *tk.TComboboxWidget
+	asrNote    *tk.TLabelWidget
 	fetchGPU   *tk.TCheckbuttonWidget
 	fetchBtn   *tk.TButtonWidget
 	fetchBar   *tk.TProgressbarWidget
@@ -96,10 +99,24 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	dl := l.TLabelframe(tk.Txt(" Downloads "), tk.Padding("1m"))
 	d := dl.Window
 	tk.Grid(label(d, "d1-2B and ONNX Runtime are always fetched; once cached, everything runs offline.", "Muted", tk.Wraplength("100m")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
-	m.fetchAudio = d.TCheckbutton(tk.Txt("The speech model, for sound (about 2.3 GB)"), tk.Variable(false))
-	m.fetchGPU = d.TCheckbutton(tk.Txt("The CUDA libraries, to run on an NVIDIA GPU"), tk.Variable(false))
-	tk.Grid(m.fetchAudio, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
-	tk.Grid(m.fetchGPU, tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	sp := d.TFrame()
+	m.fetchAudio = sp.TCheckbutton(tk.Txt("The speech model, for sound:"), tk.Variable(false))
+	m.asrModel = combo(sp.Window, m.w.prefs.settings().ASR.Model, 24, assets.ASRVariants()...)
+	if m.asrModel.Textvariable() == "" {
+		m.asrModel.Configure(tk.Textvariable(assets.ASRVariants()[0]))
+	}
+	tk.Bind(m.asrModel, "<<ComboboxSelected>>", tk.Command(func() { m.asrChanged() }))
+	useBtn := sp.TButton(tk.Txt("Set as default"), tk.Command(func() { m.useASR() }))
+	tip(useBtn, "Write sound down with this model from now on, here, on the command line and in a daemon loaded after (dcide models use)")
+	tk.Grid(m.fetchAudio, tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(m.asrModel, tk.Row(0), tk.Column(1), tk.Padx("1m"))
+	tk.Grid(useBtn, tk.Row(0), tk.Column(2))
+	m.asrNote = label(d, "", "Muted", tk.Wraplength("100m"))
+	m.fetchGPU = d.TCheckbutton(tk.Txt("GPU support: CUDA on an NVIDIA GPU, else WebGPU for any GPU (AMD, Intel, integrated)"), tk.Variable(false))
+	tk.Grid(sp, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	tk.Grid(m.asrNote, tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"), tk.Padx("6m"))
+	tk.Grid(m.fetchGPU, tk.Row(3), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	m.asrChanged()
 	m.fetchBtn = d.TButton(tk.Txt("Download"), tk.Style("Accent.TButton"), tk.Command(func() { m.fetch() }))
 	cancel := d.TButton(tk.Txt("Cancel"), tk.Command(func() {
 		if m.cancelFetch != nil {
@@ -108,10 +125,10 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	}))
 	m.fetchBar = d.TProgressbar(tk.Mode("determinate"), tk.Maximum(1))
 	m.fetchNote = label(d, "", "Muted", tk.Wraplength("100m"))
-	tk.Grid(m.fetchBtn, tk.Row(3), tk.Column(0), tk.Pady("0.5m"))
-	tk.Grid(cancel, tk.Row(3), tk.Column(1), tk.Padx("1m"))
-	tk.Grid(m.fetchBar, tk.Row(3), tk.Column(2), tk.Sticky("we"))
-	tk.Grid(m.fetchNote, tk.Row(4), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
+	tk.Grid(m.fetchBtn, tk.Row(4), tk.Column(0), tk.Pady("0.5m"))
+	tk.Grid(cancel, tk.Row(4), tk.Column(1), tk.Padx("1m"))
+	tk.Grid(m.fetchBar, tk.Row(4), tk.Column(2), tk.Sticky("we"))
+	tk.Grid(m.fetchNote, tk.Row(5), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
 	tk.GridColumnConfigure(d, 2, tk.Weight(1))
 	tk.Grid(dl, tk.Row(2), tk.Column(0), tk.Sticky("we"), tk.Pady("1m"))
 	tk.GridRowConfigure(l, 1, tk.Weight(1))
@@ -127,7 +144,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	lf := r.TLabelframe(tk.Txt(" Load "), tk.Padding("1m"))
 	f := lf.Window
 	st := w.prefs.settings()
-	m.loadDevice = combo(f, firstNonEmpty(st.D1.Device, "auto"), 6, "auto", "cpu", "gpu")
+	m.loadDevice = combo(f, firstNonEmpty(st.D1.Device, "auto"), 7, "auto", "cpu", "gpu", "cuda", "webgpu")
 	m.loadThreads = f.TSpinbox(tk.From(0), tk.To(256), tk.Width(5), tk.Textvariable(itoaOrEmpty(st.D1.Threads)))
 	m.loadGPUID = f.TSpinbox(tk.From(0), tk.To(16), tk.Width(5), tk.Textvariable(fmt.Sprint(st.D1.GPUID)))
 	m.loadTokens = f.TEntry(tk.Width(7), tk.Textvariable(itoaOrEmpty(st.D1.MaxTokens)))
@@ -226,7 +243,7 @@ func (m *modelsView) refresh(probe bool) {
 	}
 	app := m.w.app
 	go func() {
-		r, err := session.Status(context.Background(), s.D1, s.Socket, app.Version, app.Openers.Open, probe)
+		r, err := session.Status(context.Background(), s.D1, s.ASR, s.Socket, app.Version, app.Openers.Open, probe)
 		post(func() {
 			m.probeBtn.Configure(tk.State("normal"))
 			if err != nil {
@@ -260,7 +277,7 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	kv("dcide", r.Version)
 	kv("platform", r.Platform)
 	kv("d1-2B", r.Model.Repo+" @ "+short7(r.Model.Revision))
-	kv("speech", r.ASR.Repo+" @ "+short7(r.ASR.Revision))
+	kv("speech", r.ASR.Name+": "+r.ASR.Repo+" @ "+short7(r.ASR.Revision))
 	kv("ONNX Runtime", r.ONNXRuntime)
 	kv("cache", r.Cache)
 	if r.PwrqCache != "" {
@@ -272,7 +289,7 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	t.t.Insert("end", "   ")
 	yesNo(t, r.Cached.GPU, "for the GPU", "not for the GPU")
 	t.t.Insert("end", "   ")
-	yesNo(t, r.Cached.ASR, "speech", "no speech model")
+	yesNo(t, r.Cached.ASR, r.ASR.Name, "not "+r.ASR.Name)
 	t.t.Insert("end", "\n")
 	t.t.Insert("end", fmt.Sprintf("%-14s", "GPU"), "key")
 	switch {
@@ -287,6 +304,16 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	if len(r.GPU.Missing) > 0 {
 		kv("missing", strings.Join(r.GPU.Missing, ", "))
 	}
+	t.t.Insert("end", fmt.Sprintf("%-14s", "WebGPU"), "key")
+	switch {
+	case r.WebGPU.Candidate && r.WebGPU.Cached:
+		yesNo(t, true, "a GPU, and the WebGPU build is downloaded", "")
+	case r.WebGPU.Candidate:
+		yesNo(t, false, "", "a GPU, but the WebGPU build is not downloaded")
+	default:
+		yesNo(t, false, "", r.WebGPU.Why)
+	}
+	t.t.Insert("end", "\n")
 	switch {
 	case r.Local.Skipped != "":
 		kv("here", r.Local.Skipped)
@@ -307,11 +334,57 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	if !r.Cached.CPU && !r.Cached.GPU {
 		m.fetchNote.Configure(tk.Txt("d1-2B is not downloaded yet: the first question downloads it (about 2 GB), or download it here first."), tk.Style("Warn.TLabel"))
 	}
-	if r.GPU.Driver == "" {
+	if r.GPU.Driver == "" && !r.WebGPU.Candidate {
 		m.fetchGPU.Configure(tk.State("disabled"))
 	} else {
 		m.fetchGPU.Configure(tk.State("normal"))
 	}
+}
+
+// asrChanged describes the speech model picked: its size, whether it is
+// downloaded, and whether it is the one in use.
+func (m *modelsView) asrChanged() {
+	name := m.asrModel.Textvariable()
+	s := m.w.prefs.settings()
+	ao := assets.Options{CacheDir: s.D1.CacheDir}
+	for _, r := range session.ASRModels(ao, s.ASR.Model) {
+		if r.Name != name {
+			continue
+		}
+		var notes []string
+		if r.Selected {
+			notes = append(notes, "in use")
+		}
+		if r.Cached {
+			notes = append(notes, "downloaded")
+		} else {
+			notes = append(notes, humanBytes(r.Size)+" to download")
+		}
+		m.asrNote.Configure(tk.Txt(r.Label + " (" + strings.Join(notes, ", ") + ")"))
+	}
+}
+
+// useASR saves the speech model picked as the default, for every dcide.
+func (m *modelsView) useASR() {
+	name := m.asrModel.Textvariable()
+	c, err := config.Load()
+	if err == nil {
+		c.ASRModel = name
+		if name == assets.ASRVariants()[0] {
+			c.ASRModel = ""
+		}
+		err = config.Save(c)
+	}
+	if err != nil {
+		m.w.errorf("%v", err)
+		return
+	}
+	m.w.infof("sound is written down with %s from now on (%s)", name, config.Path())
+	if m.w.prefs.ASRDir != "" {
+		m.w.infof("Settings names a speech model folder, which this window still uses")
+	}
+	m.asrChanged()
+	m.refresh(false)
 }
 
 func short7(s string) string {
@@ -426,6 +499,7 @@ func (m *modelsView) fetch() {
 		return
 	}
 	spec := session.FetchSpec{Audio: checked(m.fetchAudio.Variable()), GPU: checked(m.fetchGPU.Variable())}
+	s.ASR.Model = m.asrModel.Textvariable()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelFetch = cancel
 	m.fetchBtn.Configure(tk.State("disabled"))
@@ -443,8 +517,8 @@ func (m *modelsView) fetch() {
 	}}
 	w := m.w
 	go func() {
-		err := session.Fetch(ctx, s.D1, s.ASR.Dir, ao, spec, func(stage string) {
-			msg := map[string]string{session.FetchedModel: "d1-2B and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the GPU libraries are ready"}[stage]
+		err := session.Fetch(ctx, s.D1, s.ASR, ao, spec, func(stage string) {
+			msg := map[string]string{session.FetchedModel: "d1-2B and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the CUDA libraries are ready", session.FetchedWebGPU: "the WebGPU build is ready"}[stage]
 			post(func() { w.infof("fetch: %s", msg) })
 		})
 		th.flush()

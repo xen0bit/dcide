@@ -3,11 +3,12 @@
 // a JSON document, pictures, a video - in one forward pass, with calibrated
 // probabilities and no generated tokens.
 //
-// The model is ONNX (decoder q4 for the CPU, q4f16 for CUDA; vision encoder
-// q8), run by ONNX Runtime loaded at run time without cgo. Device auto tries
-// CUDA when an NVIDIA GPU and its libraries are present and falls back to the
-// CPU, saying why in Info.Fallback. The pinned files are downloaded on
-// first use and cached (see package assets); `dcide fetch` does it
+// The model is ONNX (decoder q4 for the CPU and WebGPU, q4f16 for CUDA;
+// vision encoder q8), run by ONNX Runtime loaded at run time without cgo. Device auto tries
+// CUDA when an NVIDIA GPU and its libraries are present, then WebGPU (any
+// GPU: AMD, Intel, integrated) when its build is downloaded, and falls back
+// to the CPU, saying why in Info.Fallback. The pinned files are downloaded
+// on first use and cached (see package assets); `dcide fetch` does it
 // ahead of time.
 //
 // The prompt and the readout are internal/d1/prompt, a port of the checkpoint's
@@ -26,32 +27,37 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/d1/accel"
 	"github.com/xen0bit/dcide/internal/d1/assets"
-	"github.com/xen0bit/dcide/internal/d1/cuda"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
 )
 
-// Devices a model may run on.
+// Devices a model may run on. GPU is the best GPU there is: CUDA on an
+// NVIDIA GPU whose stack works, else WebGPU; CUDA and WebGPU ask for one.
+// Info.Device says "gpu" for CUDA, as it always has, and "webgpu".
 const (
 	Auto   = "auto"
 	CPU    = "cpu"
 	GPU    = "gpu"
+	CUDA   = "cuda"
+	WebGPU = "webgpu"
 	CoreML = "coreml"
 )
 
 // Options say where the model comes from and what it runs on. The zero
 // value plus OptionsFromEnv is what dcide starts from.
 type Options struct {
-	Device   string // auto (default), cpu, gpu (CUDA), coreml
+	Device   string // auto (default), cpu, gpu, cuda, webgpu, coreml
 	ModelDir string // a folder with onnx/, tokenizer.json, calibration.json: used as is
 	CacheDir string
 	ORTLib   string // an onnxruntime library to load instead of the pinned one
 	Offline  bool   // never download
-	// FetchGPU lets device auto download the CUDA stack (several gigabytes).
-	// Off, auto uses the GPU only when it is already there; device gpu always
-	// fetches what it needs.
+	// FetchGPU lets device auto download what a GPU needs: the CUDA stack
+	// (several gigabytes) or the WebGPU build and the fp16 decoder. Off, auto
+	// uses a GPU only when it is already there; the GPU devices always fetch
+	// what they need.
 	FetchGPU bool
 	Threads  int // intra-op threads; 0: ONNX Runtime's default
 	GPUID    int
@@ -92,12 +98,16 @@ func (o Options) device() (string, error) {
 		return Auto, nil
 	case CPU:
 		return CPU, nil
-	case GPU, "cuda":
+	case GPU:
 		return GPU, nil
+	case CUDA:
+		return CUDA, nil
+	case WebGPU:
+		return WebGPU, nil
 	case CoreML:
 		return CoreML, nil
 	default:
-		return "", fmt.Errorf("device %q is not one of auto, cpu, gpu, coreml", o.Device)
+		return "", fmt.Errorf("device %q is not one of auto, cpu, gpu, cuda, webgpu, coreml", o.Device)
 	}
 }
 
@@ -169,20 +179,29 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 	setStatus(Status{State: StateLoading})
 
 	var fallback string
-	if device == GPU || device == Auto && assets.CUDAPlatform() {
-		m, err := openGPU(ctx, o, ao, device == GPU || o.FetchGPU)
-		if err == nil {
-			m.SetMaxTokens(o.MaxTokens)
-			m.info.LoadSeconds = time.Since(start).Seconds()
-			return m, nil
+	if backends := gpuBackends(device, ao); len(backends) > 0 {
+		explicit := device != Auto
+		var why []string
+		for _, b := range backends {
+			m, err := openAccel(ctx, o, ao, b, explicit || o.FetchGPU, explicit)
+			if err == nil {
+				m.SetMaxTokens(o.MaxTokens)
+				m.info.LoadSeconds = time.Since(start).Seconds()
+				if device == Auto || device == GPU {
+					m.info.Fallback = strings.Join(why, "; ")
+				}
+				return m, nil
+			}
+			why = append(why, b+": "+err.Error())
+			o.logf("d1: not on %s: %v", b, err)
 		}
-		if device == GPU {
-			return nil, fmt.Errorf("GPU: %w (use device cpu to run on the CPU)", err)
+		fallback = strings.Join(why, "; ")
+		if explicit {
+			return nil, fmt.Errorf("GPU: %s (use device cpu to run on the CPU)", fallback)
 		}
-		fallback = err.Error()
 		o.logf("d1: running on the CPU: %s", fallback)
 	} else if device == Auto {
-		fallback = fmt.Sprintf("ONNX Runtime has no CUDA build for %s", assets.Platform())
+		fallback = fmt.Sprintf("ONNX Runtime has no GPU build dcide tries by itself for %s", assets.Platform())
 	}
 
 	rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: o.ORTLib, Fetch: true})
@@ -212,19 +231,67 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 	return m, nil
 }
 
-func openGPU(ctx context.Context, o Options, ao assets.Options, fetch bool) (*Model, error) {
-	rt, lib, err := cuda.Load(ctx, ao, o.ORTLib, fetch)
+// gpuBackends are the GPU builds a device tries, in order: for auto, CUDA
+// where ONNX Runtime has a CUDA build, then WebGPU where it has a WebGPU
+// one (not on macOS, where CoreML is asked for by name).
+func gpuBackends(device string, ao assets.Options) []string {
+	switch device {
+	case CUDA:
+		return []string{CUDA}
+	case WebGPU:
+		return []string{WebGPU}
+	case GPU:
+		if assets.FindGPU(&ao).Driver != "" || !assets.WebGPUPlatform() {
+			return []string{CUDA, WebGPU}
+		}
+		return []string{WebGPU}
+	case Auto:
+		var out []string
+		if assets.CUDAPlatform() {
+			out = append(out, CUDA)
+		}
+		if assets.WebGPUPlatform() && runtime.GOOS != "darwin" {
+			out = append(out, WebGPU)
+		}
+		return out
+	}
+	return nil
+}
+
+// openAccel opens the model on a GPU build: backend CUDA or WebGPU. fetch
+// lets what is missing be downloaded; force tries WebGPU on a machine it
+// finds no GPU on (a software Vulkan, say).
+func openAccel(ctx context.Context, o Options, ao assets.Options, backend string, fetch, force bool) (*Model, error) {
+	var (
+		rt       *assets.Runtime
+		lib      *ort.Library
+		err      error
+		provider = ort.CUDA
+		used     = GPU
+	)
+	if backend == WebGPU {
+		provider, used = ort.WebGPU, WebGPU
+		rt, lib, err = accel.LoadWebGPU(ctx, ao, o.ORTLib, fetch, force)
+	} else {
+		rt, lib, err = accel.LoadCUDA(ctx, ao, o.ORTLib, fetch)
+	}
 	if err != nil {
 		return nil, err
 	}
-	model, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, Dir: o.ModelDir, GPU: o.ModelDir == "", Fetch: fetch})
+	so := ort.SessionOptions{Provider: provider, Device: o.GPUID, Threads: o.Threads, Verbose: o.Verbose}
+	// CUDA runs the q4f16 decoder. WebGPU runs the q4 one the CPU does: it is
+	// as fast there, needs no 16-bit floats in the GPU's shaders (lavapipe
+	// crashes on q4f16, 2026-12-11), and is downloaded already, so it is
+	// fetched as the CPU would fetch it.
+	gpuDecoder := backend == CUDA && o.ModelDir == ""
+	model, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, Dir: o.ModelDir, GPU: gpuDecoder, Fetch: fetch || !gpuDecoder})
 	if err != nil {
 		if errors.Is(err, assets.ErrNotFetched) {
 			return nil, errors.New("the q4f16 decoder for CUDA is not in the cache; `dcide fetch --gpu` downloads it")
 		}
 		return nil, err
 	}
-	return build(lib, model, rt, ort.SessionOptions{Provider: ort.CUDA, Device: o.GPUID, Threads: o.Threads, Verbose: o.Verbose}, GPU)
+	return build(lib, model, rt, so, used)
 }
 
 func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.SessionOptions, device string) (*Model, error) {
