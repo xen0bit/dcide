@@ -113,7 +113,7 @@ func newBatchView(w *window, parent *tk.Window) *batchView {
 	b.folderF = l.TFrame()
 	b.folder = b.folderF.TEntry(tk.Textvariable(""), tk.Width(24))
 	b.glob = b.folderF.TEntry(tk.Textvariable("*"), tk.Width(12))
-	b.recurse = b.folderF.TCheckbutton(tk.Txt("Folders inside too"), tk.Variable(true))
+	b.recurse = b.folderF.TCheckbutton(tk.Txt("Folders inside too"), tk.Variable(1))
 	tk.Grid(label(b.folderF.Window, "Folder", "Muted"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	tk.Grid(b.folder, tk.Row(0), tk.Column(1), tk.Sticky("we"))
 	tk.Grid(b.folderF.TButton(tk.Txt("Choose…"), tk.Command(func() {

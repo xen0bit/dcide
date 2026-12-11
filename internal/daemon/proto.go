@@ -70,7 +70,9 @@ type Status struct {
 	Requests    int64     `json:"requests"`
 	InFlight    int64     `json:"in_flight"`
 	IdleTimeout string    `json:"idle_timeout,omitempty"`
-	Paths       Paths     `json:"paths"`
+	// HTTP is the TCP address the System One API is served on, if any.
+	HTTP  string `json:"http,omitempty"`
+	Paths Paths  `json:"paths"`
 }
 
 // Input is one input of a request: a file the daemon reads, or bytes sent

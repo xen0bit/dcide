@@ -30,6 +30,8 @@ type Config struct {
 	OpenASR func(ctx context.Context) (engine.Transcriber, error)
 	// ASRModel names the speech model OpenASR loads, for the status.
 	ASRModel string
+	// HTTP, when set, also serves the System One API on a TCP port.
+	HTTP *HTTPConfig
 	// IdleTimeout unloads after this long without a request; 0 never does.
 	IdleTimeout time.Duration
 	// MaxConcurrent bounds the requests decoding or running at once, and so
@@ -50,8 +52,9 @@ var ErrRunning = errors.New("a dcide daemon is already running")
 var lingerOnError = 3 * time.Second
 
 type server struct {
-	cfg     Config
-	started time.Time
+	cfg      Config
+	started  time.Time
+	httpAddr string // the TCP address, once listening
 
 	mu    sync.Mutex
 	state string
@@ -107,6 +110,13 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	_ = os.Chmod(cfg.Paths.Socket, 0o600)
 	defer func() { _ = os.Remove(cfg.Paths.Socket) }()
+	var tcp net.Listener
+	if cfg.HTTP != nil {
+		if tcp, err = listenHTTP(cfg.HTTP); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	}
 
 	s := &server{
 		cfg: cfg, started: time.Now(), state: StateLoading,
@@ -133,10 +143,23 @@ func Serve(ctx context.Context, cfg Config) error {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
+	var web *http.Server
+	if tcp != nil {
+		s.httpAddr = tcp.Addr().String()
+		web = &http.Server{Handler: s.systemOne(cfg.HTTP), ReadHeaderTimeout: 10 * time.Second}
+		go func() { served <- web.Serve(tcp) }()
+	}
 	if cfg.Listening != nil {
 		cfg.Listening()
 	}
 	s.logf("pid %d listening on %s", os.Getpid(), cfg.Paths.Socket)
+	if web != nil {
+		auth := "API key required"
+		if len(cfg.HTTP.APIKeys) == 0 {
+			auth = "no API key: any program on this machine may ask"
+		}
+		s.logf("serving the System One API on http://%s/v1/systemone (%s)", s.httpAddr, auth)
+	}
 
 	loadCtx, cancelLoad := context.WithCancel(ctx)
 	defer cancelLoad()
@@ -190,6 +213,9 @@ wait:
 	cancelLoad()
 	// Shutdown stops accepting and waits for the requests in flight.
 	_ = srv.Shutdown(context.Background())
+	if web != nil {
+		_ = web.Shutdown(context.Background())
+	}
 	if loadErr != nil {
 		<-loadErr // the load goroutine has seen cancelLoad
 	}
@@ -269,7 +295,7 @@ func (s *server) status() Status {
 		Version: s.cfg.Version, Protocol: ProtocolVersion, PID: os.Getpid(),
 		State: s.state, Error: s.err, Fetch: s.fetch, Options: opts, Info: s.info,
 		Started: s.started, LastUsed: time.Unix(0, s.lastUsed.Load()),
-		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths,
+		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths, HTTP: s.httpAddr,
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()
@@ -323,29 +349,48 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad)
 		return
 	}
+	res, code, e := s.run(ctx, job)
+	if e != nil {
+		if code != 0 {
+			writeError(w, code, e)
+		}
+		return
+	}
+	answers, err := res.MarshalAnswers()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, errorf(CodeModel, "%v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback})
+}
 
+// run asks the loaded model a job, waiting for it to load and for a free
+// slot. A failure is its status and error; a status of 0 means the client
+// went away, and nothing is to be written.
+func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, *Error) {
+	if s.currentState() == StateStopping {
+		return nil, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading")
+	}
 	// A request made while the model loads waits for it.
 	select {
 	case <-s.ready:
 	case <-ctx.Done():
-		return
+		return nil, 0, errorf(CodeCanceled, "canceled")
 	}
 	s.mu.Lock()
 	m, state, loadErr := s.model, s.state, s.err
 	s.mu.Unlock()
 	switch {
 	case state == StateError:
-		writeError(w, http.StatusServiceUnavailable, errorf(CodeModel, "the model did not load: %s", loadErr))
-		return
+		return nil, http.StatusServiceUnavailable, errorf(CodeModel, "the model did not load: %s", loadErr)
 	case m == nil:
-		writeError(w, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading"))
-		return
+		return nil, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading")
 	}
 
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
-		return
+		return nil, 0, errorf(CodeCanceled, "canceled")
 	}
 	defer func() { <-s.sem }()
 	s.inFlight.Add(1)
@@ -361,20 +406,14 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		var ie *engine.InputError
 		switch {
 		case ctx.Err() != nil:
-			return // the client is gone
+			return nil, 0, errorf(CodeCanceled, "canceled") // the client is gone
 		case errors.As(err, &ie):
-			writeError(w, http.StatusUnprocessableEntity, errorf(CodeInput, "%v", err))
+			return nil, http.StatusUnprocessableEntity, errorf(CodeInput, "%v", err)
 		default:
-			writeError(w, http.StatusInternalServerError, errorf(CodeModel, "%v", err))
+			return nil, http.StatusInternalServerError, errorf(CodeModel, "%v", err)
 		}
-		return
 	}
-	answers, err := res.MarshalAnswers()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, errorf(CodeModel, "%v", err))
-		return
-	}
-	writeJSON(w, http.StatusOK, AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback})
+	return res, 0, nil
 }
 
 // jobOf checks a request and turns it into a job.

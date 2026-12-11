@@ -14,6 +14,7 @@ require (
 	github.com/jfreymuth/oggvorbis v1.0.6
 	github.com/jfreymuth/vorbis v1.0.2
 	github.com/kazzmir/opus-go v1.7.1
+	github.com/klauspost/compress v1.20.5
 	github.com/mewkiz/flac v1.0.14
 	github.com/mgvs/go-vp9 v0.2.0
 	github.com/oops1/go.264 v1.14.0

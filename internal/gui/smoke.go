@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"github.com/xen0bit/dcide/internal/session"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,6 +146,30 @@ func (w *window) runSmoke(scenario, shots string) {
 				fmt.Fprintln(os.Stderr, "dcide gui: smoke: command:", cmd)
 			}
 		}
+	case "saved":
+		// Open a saved ask or batch, then save the tabs as they now are
+		// beside it (ARG.out), as File > Save does, to compare.
+		start = func() { w.openSaved(arg) }
+		done = func() (bool, error) { return true, nil }
+		report = func() {
+			s, err := w.ask.saved()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "dcide gui: smoke: saved:", err)
+				os.Exit(1)
+			}
+			if w.current() == w.batch.frame.String() {
+				s.Kind, s.Batch = session.SavedBatch, w.batch.setup()
+				if !s.Batch.SharedInputs {
+					s.Inputs = session.SavedInputs{}
+				}
+			}
+			if err := session.WriteSaved(arg+".out", s); err != nil {
+				fmt.Fprintln(os.Stderr, "dcide gui: smoke: saved:", err)
+				os.Exit(1)
+			}
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: saved", arg+".out")
+		}
+		view = -1 // as the file says
 	case "theme":
 		// Switch to the other theme, as Settings does, for the screenshots.
 		start = func() { applyTheme(activeTheme != "azure dark") }
@@ -181,7 +206,9 @@ func (w *window) runSmoke(scenario, shots string) {
 		fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
 		os.Exit(2)
 	}
-	w.nb.Select(view)
+	if view >= 0 {
+		w.nb.Select(view)
+	}
 	deadline := time.Now().Add(3 * time.Minute)
 	tk.TclAfter(300*time.Millisecond, start)
 	started := false
@@ -192,6 +219,9 @@ func (w *window) runSmoke(scenario, shots string) {
 		case ok && started:
 			report()
 			if shots != "" {
+				if view < 0 {
+					view = atoi(tcl("%s index current", w.nb))
+				}
 				w.nb.Select(view)
 				w.screenshotsFrom(shots, view)
 				return
