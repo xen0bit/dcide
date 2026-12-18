@@ -29,6 +29,30 @@ the same) and Apache-2.0's LICENSE are published at
 [billytesterman/cohere-transcribe-2.0-nano-ONNX](https://huggingface.co/billytesterman/cohere-transcribe-2.0-nano-ONNX),
 which `internal/tools/d1assets/lock.go` pins by commit and sha256.
 
+## `export_d1_3b.py`: d1-3B in d1-2B's graphs
+
+Exports LiquidAI/d1-3B (LFM2.5-VL-3B, lfm1.0) to the decoder contract
+d1-2B's ONNX release defines (`input_ids`, `question_ids`,
+`image_features`, `slot_positions` in; the slots' logits out), with
+questions packed after the state as d1-3B's own tree runner reads them:
+each question over the state and itself, its positions and short
+convolutions continuing from the state's end. Quantized as LiquidAI
+quantizes d1-2B (the MLP's gate and up projections 4-bit, the rest 8-bit,
+the embedding 8-bit `GatherBlockQuantized`), with onnx-community's 8-bit
+vision encoder beside it:
+
+```bash
+uv run export_d1_3b.py --check          # export, quantize, and compare with the tree runner
+```
+
+The release pinned now was made before a quantizer fix and is 4-bit
+throughout with an fp32 embedding; the script now writes the mix above,
+to be checked and republished. The exported module matches d1-3B's tree
+runner within 6e-6 in log probability; the q4 graphs keep every answer of
+`internal/d1/testdata/reference_d1_3b.json` (within 0.024 on text, 0.08 on
+a tiled picture). Published at
+[billytesterman/d1-3B-dcide-ONNX](https://huggingface.co/billytesterman/d1-3B-dcide-ONNX).
+
 ## `requant_d1.py`: a smaller d1-2B (shelved)
 
 LiquidAI's q4 decoder (1.74 GB) is mostly 8-bit: only the MLP's gate and up

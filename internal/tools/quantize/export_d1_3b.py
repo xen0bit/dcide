@@ -229,18 +229,65 @@ def save(m, dst):
               location=os.path.basename(data), size_threshold=1024)
 
 
+def quantize_embedding(m):
+    """The embedding Gather as 8-bit GatherBlockQuantized, laid out as d1-2B's graph has it.
+
+    ONNX Runtime's quantizer writes Gather at 4 bits only (and logs an error for 8). The rows are
+    quantized as MatMulNBits quantizes a [hidden, vocab] matrix (asymmetric, block 32), its blob read
+    as [vocab, hidden].
+    """
+    import numpy as np
+    from onnx import helper, numpy_helper
+    from onnxruntime.quantization.matmul_nbits_quantizer import (DefaultWeightOnlyQuantConfig,
+                                                                  DefaultWeightOnlyQuantizer)
+    g = m.graph
+    inits = {t.name: t for t in g.initializer}
+    node = next(n for n in g.node if n.op_type == "Gather" and n.input[0] in inits
+                and len(inits[n.input[0]].dims) == 2 and inits[n.input[0]].data_type == 1)
+    init = inits[node.input[0]]
+    e = numpy_helper.to_array(init)
+    vocab, hidden = e.shape
+    q = DefaultWeightOnlyQuantizer(DefaultWeightOnlyQuantConfig(block_size=32, is_symmetric=False, bits=8))
+    packed, scales, zp = q.qbits_block_quant(np.ascontiguousarray(e.T))
+    name = init.name
+    g.initializer.remove(init)
+    g.initializer.extend([numpy_helper.from_array(packed.reshape(vocab, hidden), name + "_q8"),
+                          numpy_helper.from_array(scales.astype(np.float32), name + "_scales"),
+                          numpy_helper.from_array(zp, name + "_zero_points")])
+    new = helper.make_node("GatherBlockQuantized", [name + "_q8", node.input[1], name + "_scales", name + "_zero_points"],
+                           list(node.output), name=node.name or name + "/GatherBlockQuantized", domain="com.microsoft",
+                           bits=8, block_size=32, gather_axis=0, quantize_axis=1)
+    nodes = [new if n is node else n for n in g.node]
+    del g.node[:]
+    g.node.extend(nodes)
+    if not any(o.domain == "com.microsoft" for o in m.opset_import):
+        m.opset_import.append(helper.make_opsetid("com.microsoft", 1))
+
+
 def quantize(src):
     """d1-2B's mix: gate and up 4-bit, everything else (and the embedding) 8-bit."""
     import onnx
     from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
     m = onnx.load(src)
-    four = [n.name for n in m.graph.node if n.op_type == "MatMul" and any(f"/w{i}/" in n.name for i in (1, 3))]
-    q = MatMulNBitsQuantizer(m, bits=4, block_size=32, is_symmetric=False, accuracy_level=4, nodes_to_include=four)
+    names = [n.name for n in m.graph.node if n.op_type == "MatMul" and n.name]
+    four = [n for n in names if any(f"/w{i}/" in n for i in (1, 3))]
+    # The quantizer takes a MatMul when it is included *or* of a quantized op type: exclude the rest.
+    q = MatMulNBitsQuantizer(m, bits=4, block_size=32, is_symmetric=False, accuracy_level=4,
+                             nodes_to_exclude=[n for n in names if n not in four])
     q.process()
-    q = MatMulNBitsQuantizer(q.model.model, bits=8, block_size=32, is_symmetric=False, accuracy_level=4,
-                             op_types_to_quantize=("MatMul", "Gather"), quant_axes=(("MatMul", 0), ("Gather", 1)))
+    q = MatMulNBitsQuantizer(q.model.model, bits=8, block_size=32, is_symmetric=False, accuracy_level=4)
     q.process()
-    return q.model.model
+    m = q.model.model
+    quantize_embedding(m)
+    bits = {}
+    for n in m.graph.node:
+        if n.op_type == "MatMulNBits":
+            b = next(a.i for a in n.attribute if a.name == "bits")
+            bits[b] = bits.get(b, 0) + 1
+    print(f"MatMulNBits by bits: {bits}", file=sys.stderr)
+    if bits.get(4) != len(four):
+        raise ValueError(f"{bits.get(4)} 4-bit matrices, want {len(four)}")
+    return m
 
 
 def to_f16(m):

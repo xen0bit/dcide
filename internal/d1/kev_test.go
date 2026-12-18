@@ -46,7 +46,7 @@ func loadKevRef(t *testing.T, name string) kevRef {
 // TestKevRows packs the cases as kev.api.to_record and kev.model.encode did,
 // token for token.
 func TestKevRows(t *testing.T) {
-	fam, err := newMarkerFamily(assets.FamilyKev, familyTokenizer(t, "kev-0.6b"))
+	fam, err := newMarkerFamily(assets.FamilyKev, familyTokenizer(t, "kev-0.6b"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

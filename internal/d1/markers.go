@@ -40,15 +40,17 @@ type markerRow struct {
 	qtype    int64
 	spans    []markerSpan
 	perToken bool
+	extra    map[string]ort.Tensor // inputs besides the ids the family's feeds add
 }
 
 type markerSpan struct {
-	question int // index in the request's questions
-	n        int // markers
+	question int   // index in the request's questions
+	n        int   // markers
+	order    []int // the question's option each marker scores, when not in order
 }
 
 // newMarkerFamily picks a family's serializer.
-func newMarkerFamily(family string, tok *tokenizer.Tokenizer) (markerFamily, error) {
+func newMarkerFamily(family string, tok *tokenizer.Tokenizer, config []byte) (markerFamily, error) {
 	switch family {
 	case assets.FamilyJulia:
 		return newJulia(tok)
@@ -56,6 +58,10 @@ func newMarkerFamily(family string, tok *tokenizer.Tokenizer) (markerFamily, err
 		return newGLiNER(tok)
 	case assets.FamilyKev:
 		return newKev(tok)
+	case assets.FamilyClef:
+		return newClef(tok, config)
+	case assets.FamilyVLX:
+		return newVLX(tok, config)
 	}
 	return nil, nil
 }
@@ -139,7 +145,15 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 		}
 		off := 0
 		for _, s := range r.spans {
-			probs[s.question] = softmax32(z[off : off+s.n])
+			p := softmax32(z[off : off+s.n])
+			if s.order != nil {
+				ordered := make([]float64, len(p))
+				for i, at := range s.order {
+					ordered[at] = p[i]
+				}
+				p = ordered
+			}
+			probs[s.question] = p
 			off += s.n
 		}
 	}

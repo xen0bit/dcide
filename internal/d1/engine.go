@@ -378,7 +378,11 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		}
 		visionKind = "lfm2_vl_bilinear"
 	default:
-		if marker, err = newMarkerFamily(model.Pin.Family, tok); err != nil {
+		decision, _ := model.Bytes("decision.json")
+		if model.Pin.Family == assets.FamilyVLX {
+			decision, _ = model.Bytes("decision_config.json")
+		}
+		if marker, err = newMarkerFamily(model.Pin.Family, tok, decision); err != nil {
 			return nil, fmt.Errorf("%s: %w", model.Name, err)
 		}
 		if marker == nil {

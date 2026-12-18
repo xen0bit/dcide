@@ -93,7 +93,7 @@ func familyTokenizer(t *testing.T, name string) *tokenizer.Tokenizer {
 func TestMarkerRows(t *testing.T) {
 	ref := loadMarkerRef(t)
 	t.Run("julia", func(t *testing.T) {
-		fam, err := newMarkerFamily(assets.FamilyJulia, familyTokenizer(t, "julia"))
+		fam, err := newMarkerFamily(assets.FamilyJulia, familyTokenizer(t, "julia"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +115,7 @@ func TestMarkerRows(t *testing.T) {
 		}
 	})
 	t.Run("gliner", func(t *testing.T) {
-		fam, err := newMarkerFamily(assets.FamilyGLiNER, familyTokenizer(t, "gliner"))
+		fam, err := newMarkerFamily(assets.FamilyGLiNER, familyTokenizer(t, "gliner"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

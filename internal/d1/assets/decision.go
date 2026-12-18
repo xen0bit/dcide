@@ -42,6 +42,16 @@ const (
 	// every question's branch in one block-causal pass and scores each
 	// option's </opt> token against its question's <decide> token.
 	FamilyKev = "kev"
+	// FamilyClef is Cloudflare's clef: a Qwen3.5 decoder that reads the
+	// state and a schema of every question and its options, and a joint
+	// schema head over the question and option spans that returns a logit
+	// per option.
+	FamilyClef = "clef"
+	// FamilyVLX is omlab's VLX-Decide: a Qwen3.5 decoder with noncausal
+	// full attention that reads one question a pass, its options under
+	// answer codes, and scores them with a code readout and a pointer
+	// readout over each option's last token.
+	FamilyVLX = "vlx"
 )
 
 // Graphs name a variant's ONNX graphs. An empty name is a graph the variant
