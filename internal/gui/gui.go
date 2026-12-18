@@ -237,6 +237,7 @@ func (w *window) menus() {
 	run.AddCommand(tk.Lbl("Cancel"), tk.Accelerator("Esc"), tk.Command(func() { w.cancelCurrent() }))
 	run.AddSeparator()
 	run.AddCommand(tk.Lbl("Copy as command"), tk.Accelerator("Ctrl+Shift+C"), tk.Command(func() { w.ask.copyCommand() }))
+	run.AddCommand(tk.Lbl("Copy as curl"), tk.Command(func() { w.ask.copyCurl() }))
 	bar.AddCascade(tk.Lbl("Run"), tk.Underline(0), tk.Mnu(run))
 
 	examples := bar.Menu()
