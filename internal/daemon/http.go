@@ -155,7 +155,9 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, POST")
-				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, TypeSafe-Danger-Zone-Images, TypeSafe-Danger-Zone-Long-Context")
+				// The TypeSafe SDKs' own headers too, or a page using one is
+				// refused before it asks.
+				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, TypeSafe-Danger-Zone-Images, TypeSafe-Danger-Zone-Long-Context, X-TypeSafe-SDK, X-TypeSafe-Runtime, X-TypeSafe-Retry-Count")
 				h.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -231,6 +233,10 @@ type systemOneRequest struct {
 	Files     []string         `json:"files"`
 	Images    []string         `json:"images"`
 	Audio     []string         `json:"audio"`
+	// llama-server's optional reading of the answers.
+	ScoreReadout string   `json:"score_readout"`
+	AbstainBelow *float64 `json:"abstain_below"`
+	SetSize      int      `json:"set_size"`
 }
 
 // asset is a TypeSafe image asset.
@@ -427,8 +433,28 @@ func systemOneJob(req systemOneRequest, parts map[string][]byte) (engine.Job, er
 		return job, err
 	}
 	job.Sources = media
-	// A System One score is the probability-weighted mean of the levels.
+	// A System One score is the probability-weighted mean of the levels,
+	// and a box always has its edges: TypeSafe's SDKs refuse a null one.
+	// "found" still says whether it was there, as llama-server gives it.
 	job.Options.ScoreReadout = "mean"
+	job.Options.BoxAlways = true
+	switch req.ScoreReadout {
+	case "":
+	case prompt.ScoreMean, prompt.ScoreMedian, prompt.ScoreArgmax:
+		job.Options.ScoreReadout = req.ScoreReadout
+	default:
+		return job, fmt.Errorf(`"score_readout" is mean, median or argmax, not %q`, req.ScoreReadout)
+	}
+	if a := req.AbstainBelow; a != nil {
+		if !(*a > 0 && *a <= 1) {
+			return job, fmt.Errorf(`"abstain_below" is a share in (0, 1], not %v`, *a)
+		}
+		job.Options.AbstainBelow = a
+	}
+	if req.SetSize < 0 {
+		return job, fmt.Errorf(`"set_size" is 1 or more, not %d`, req.SetSize)
+	}
+	job.Options.SetSize = req.SetSize
 	switch v := state.(type) {
 	case nil:
 	case string:

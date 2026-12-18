@@ -130,9 +130,9 @@ func ParseQuestion(raw any) (Question, error) {
 		return Question{}, fmt.Errorf(`"type" is one of %s, not %s`, strings.Join(QuestionTypes, ", "), describe(kindRaw))
 	}
 	said, _ := get("instructions")
-	text, ok := said.(string)
+	text, ok := textOf(said)
 	if !ok || strings.TrimSpace(text) == "" {
-		return Question{}, fmt.Errorf(`"instructions" is the question as text`)
+		return Question{}, fmt.Errorf(`"instructions" is the question: text, or an object or list that says it`)
 	}
 	q := Question{Type: kind, Instructions: text}
 	criteria, hasCriteria := get("criteria")
@@ -152,12 +152,12 @@ func ParseQuestion(raw any) (Question, error) {
 		}
 		for _, m := range opts {
 			opt := Option{Name: m.Key}
-			switch d := m.Value.(type) {
-			case nil:
-			case string:
+			if m.Value != nil {
+				d, ok := textOf(m.Value)
+				if !ok {
+					return Question{}, fmt.Errorf(`a choice's "criteria" names the options: {"billing": "Charges and refunds", "shipping": "Delivery"}; option %q is described by %s, not text`, m.Key, kindOf(m.Value))
+				}
 				opt.Desc = &d
-			default:
-				return Question{}, fmt.Errorf(`a choice's "criteria" names the options: {"billing": "Charges and refunds", "shipping": "Delivery"}; option %q is described by %s, not text`, m.Key, kindOf(m.Value))
 			}
 			q.Options = append(q.Options, opt)
 		}
@@ -167,7 +167,7 @@ func ParseQuestion(raw any) (Question, error) {
 			return Question{}, fmt.Errorf(`a score's "criteria" lists 2 to 10 levels, lowest first: ["Can wait", "Today", "Now"]`)
 		}
 		for _, l := range levels {
-			s, ok := l.(string)
+			s, ok := textOf(l)
 			if !ok {
 				return Question{}, fmt.Errorf(`a score's "criteria" lists 2 to 10 levels, lowest first: ["Can wait", "Today", "Now"]`)
 			}
@@ -183,7 +183,7 @@ func ParseQuestion(raw any) (Question, error) {
 				if m.Key != "true" && m.Key != "false" {
 					return Question{}, fmt.Errorf(`a noul's "criteria" has only true and false, not %q`, m.Key)
 				}
-				s, ok := m.Value.(string)
+				s, ok := textOf(m.Value)
 				if !ok && m.Value != nil {
 					return Question{}, fmt.Errorf(`a noul's criteria %q is text, not %s`, m.Key, kindOf(m.Value))
 				}
@@ -317,6 +317,27 @@ func wholeNumber(v any) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// textOf is instructions or a criterion as the model reads it: text as
+// given, and an object or a list - which the TypeSafe and llama-server
+// APIs allow, to structure what is asked - as compact JSON, the way a
+// structured state is written.
+func textOf(v any) (string, bool) {
+	switch t := v.(type) {
+	case string:
+		return t, true
+	case []any:
+		if len(t) == 0 {
+			return "", false
+		}
+	default:
+		if o, ok := members(v); !ok || len(o) == 0 {
+			return "", false
+		}
+	}
+	s, err := PythonJSON(v, -1)
+	return s, err == nil
 }
 
 func kindOf(v any) string {

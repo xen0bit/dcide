@@ -11,6 +11,7 @@ package fakemodel
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -82,12 +83,14 @@ func (m *Model) Ask(ctx context.Context, req d1.Request) (*d1.Response, error) {
 	}
 	out := map[string]any{}
 	for _, q := range req.Questions {
-		out[q.Name] = answer(q.Question, yes)
+		out[q.Name] = answer(q.Question, yes, req.Answer)
 	}
 	return &d1.Response{Answers: out, InputTokens: 10 * len(req.Questions), Seconds: delay.Seconds()}, nil
 }
 
-func answer(q prompt.Question, yes float64) map[string]any {
+// answer is a fixed answer in the shape d1's are: every option and level
+// with its probability, and a box not found when the fake says no.
+func answer(q prompt.Question, yes float64, opts prompt.AnswerOptions) map[string]any {
 	switch q.Type {
 	case prompt.Noul:
 		return map[string]any{"type": prompt.Noul, "noul": yes}
@@ -95,17 +98,42 @@ func answer(q prompt.Question, yes float64) map[string]any {
 		if q.Multiple {
 			return map[string]any{"type": prompt.Choice, "choices": []any{q.Options[0].Name}, "probabilities": map[string]any{q.Options[0].Name: 0.9}}
 		}
-		return map[string]any{"type": prompt.Choice, "choice": q.Options[0].Name, "confidence": 0.9, "probabilities": map[string]any{q.Options[0].Name: 0.9}}
+		ps := map[string]any{}
+		for i, o := range q.Options {
+			ps[o.Name] = share(i, len(q.Options), 0.9)
+		}
+		return map[string]any{"type": prompt.Choice, "choice": q.Options[0].Name, "confidence": 0.9, "probabilities": ps}
 	case prompt.Score:
-		return map[string]any{"type": prompt.Score, "score": 1.0, "confidence": 0.8}
+		ps, legend := map[string]any{}, map[string]any{}
+		for i, l := range q.Levels {
+			k := i // level 1, the score given, is the likeliest
+			if i < 2 {
+				k = 1 - i
+			}
+			ps[strconv.Itoa(i)] = share(k, len(q.Levels), 0.8)
+			legend[strconv.Itoa(i)] = l
+		}
+		return map[string]any{"type": prompt.Score, "score": 1.0, "confidence": 0.8, "probabilities": ps, "legend": legend}
 	case prompt.Number:
 		return map[string]any{"type": prompt.Number, "number": 42.0, "found": 0.9}
 	case prompt.Box:
-		return map[string]any{"type": prompt.Box, "box": map[string]any{"top": 0.1, "bottom": 0.9, "left": 0.1, "right": 0.9}, "found": 0.9, "confidence": 0.8}
+		if yes < 0.5 && !opts.BoxAlways {
+			return map[string]any{"type": prompt.Box, "box": nil, "found": yes, "confidence": 0.0}
+		}
+		return map[string]any{"type": prompt.Box, "box": map[string]any{"top": 0.1, "bottom": 0.9, "left": 0.1, "right": 0.9}, "found": yes, "confidence": 0.8}
 	case prompt.Boxes:
 		return map[string]any{"type": prompt.Boxes, "boxes": []any{}, "count": 0.0}
 	}
 	return map[string]any{"type": q.Type, q.Type: "fake", "found": 0.9}
+}
+
+// share is the i'th of n probabilities: top for the first, the rest of 1
+// split evenly among the others.
+func share(i, n int, top float64) float64 {
+	if i == 0 {
+		return top
+	}
+	return (1 - top) / float64(n-1)
 }
 
 // Info says the fake runs on "fake".

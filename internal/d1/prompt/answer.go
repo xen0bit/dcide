@@ -165,6 +165,10 @@ const (
 type AnswerOptions struct {
 	ScoreReadout string   // ScoreMedian when empty
 	AbstainBelow *float64 // pick a choice's "I don't know" option below this share
+	// BoxAlways gives a box answer its edges even when what it locates is
+	// not found, as the TypeSafe API does (its box is never null); "found"
+	// still says whether it was.
+	BoxAlways bool
 }
 
 var idkTexts = map[string]bool{"i don't know": true, "i do not know": true, "i don't know the answer": true, "i do not know the answer": true}
@@ -275,7 +279,7 @@ type readResult struct {
 func (b *Builder) answer(q Question, probs [][]float64, read *readResult, context string, cal *Calibration, opts AnswerOptions) (map[string]any, error) {
 	switch {
 	case q.Type == Box:
-		return boxAnswer(probs, cal, b.cfg.BoxEdges), nil
+		return boxAnswer(probs, cal, b.cfg.BoxEdges, opts.BoxAlways), nil
 	case q.Type == Boxes:
 		return boxesAnswer(probs, cal, b.cfg.BoxEdges), nil
 	case q.Estimate != nil:
@@ -500,9 +504,9 @@ func rectObject(r rect) map[string]any {
 	return map[string]any{"top": r.top, "bottom": r.bottom, "left": r.left, "right": r.right}
 }
 
-func boxAnswer(probs [][]float64, cal *Calibration, read string) map[string]any {
+func boxAnswer(probs [][]float64, cal *Calibration, read string, always bool) map[string]any {
 	found := cal.through("found:box", probs[0][0])
-	if found < 0.5 {
+	if found < 0.5 && !always {
 		return map[string]any{"type": Box, "box": nil, "found": found, "confidence": 0.0}
 	}
 	box := medians(probs[1:5], read)

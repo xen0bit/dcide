@@ -117,6 +117,43 @@ func TestSystemOneAsk(t *testing.T) {
 	}
 }
 
+// TestSystemOneTypeSafeShapes checks what TypeSafe's SDKs send and read:
+// instructions and criteria may be objects or lists, and a box answer is
+// never null (the SDKs refuse one), though "found" says it was not there.
+func TestSystemOneTypeSafeShapes(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{})
+	body := `{"model": "jev-latest", "state": "no", "questions": {
+		"late": {"type": "noul", "instructions": {"task": "Is it late?"}, "criteria": {"true": ["It arrived", "after the date"]}},
+		"team": {"type": "choice", "instructions": ["Which team?"], "criteria": {"billing": {"handles": "charges"}, "shipping": null}},
+		"mood": {"type": "score", "instructions": "How upset?", "criteria": [{"level": "calm"}, "upset"]},
+		"where": {"type": "box", "instructions": "Where is the parcel?"}}}`
+	got := systemone(t, base, body, nil)
+	if got.code != http.StatusOK {
+		t.Fatalf("%d %s", got.code, got.raw)
+	}
+	where, _ := got.body["answers"].(map[string]any)["where"].(map[string]any)
+	if where["box"] == nil || where["found"] != 0.1 {
+		t.Errorf("a box not found: %v", where)
+	}
+	// llama-server's reading options: taken, and checked.
+	opts := `{"state": "x", "questions": {"q": {"type": "noul", "instructions": "Q?"}}, "score_readout": "argmax", "abstain_below": 0.4, "set_size": 4}`
+	if got := systemone(t, base, opts, nil); got.code != http.StatusOK {
+		t.Errorf("reading options: %d %s", got.code, got.raw)
+	}
+	for _, bad := range []string{`"score_readout": "mode"`, `"abstain_below": 0`, `"abstain_below": 1.5`, `"set_size": -1`} {
+		got := systemone(t, base, `{"state": "x", "questions": {"q": {"type": "noul", "instructions": "Q?"}}, `+bad+`}`, nil)
+		if got.code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, got.code, got.raw)
+		}
+	}
+	for _, q := range []string{`{}`, `[]`, `null`, `7`} {
+		got := systemone(t, base, `{"state": "x", "questions": {"q": {"type": "noul", "instructions": `+q+`}}}`, nil)
+		if got.code != http.StatusBadRequest {
+			t.Errorf("instructions %s: %d %s", q, got.code, got.raw)
+		}
+	}
+}
+
 func TestSystemOneMedia(t *testing.T) {
 	r, base := startHTTP(t, HTTPConfig{})
 	img := pngBase64(t)
