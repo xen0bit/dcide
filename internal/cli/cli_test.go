@@ -182,6 +182,13 @@ func TestShortcutsMatchSchema(t *testing.T) {
 			t.Errorf("%v: exits %d (%s) and %d (%s)", c.args, a.code, a.stderr, b.code, b.stderr)
 			continue
 		}
+		// Raw is the JSON each was parsed from, numbers as the flags and
+		// the decoder type them; the questions are what must agree.
+		for _, qs := range [][]prompt.Named{a.model.req.Questions, b.model.req.Questions} {
+			for i := range qs {
+				qs[i].Question.Raw = nil
+			}
+		}
 		if !reflect.DeepEqual(a.model.req.Questions, b.model.req.Questions) {
 			t.Errorf("%v:\n flags  %+v\n schema %+v", c.args, a.model.req.Questions, b.model.req.Questions)
 		}

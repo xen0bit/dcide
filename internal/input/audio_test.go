@@ -153,3 +153,65 @@ func TestLoadSoundRefusals(t *testing.T) {
 		t.Errorf("a bad sound: %v, %d transcriptions", err, h.calls)
 	}
 }
+
+func TestLoadHearSound(t *testing.T) {
+	h := &hear{}
+	o := Options{Hear: true, Transcribe: h.transcribe}
+	// A sound file and a video's sound track go to the model as they are,
+	// a sound right after its video's frames, and nothing is written down.
+	state, media, err := Load([]Source{
+		{Name: "notes", Data: []byte("a refund")},
+		{Name: "call.flac", Path: filepath.Join(audioTestdata, "tone.flac")},
+		{Name: "clip.mp4", Path: filepath.Join(audioTestdata, "h264+sound.mp4")},
+		{Name: "stdin", Data: read(t, filepath.Join(audioTestdata, "tone.ogg"))},
+	}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.calls != 0 || state != "a refund" {
+		t.Fatalf("state %#v, %d transcriptions", state, h.calls)
+	}
+	if len(media) != 4 || len(media[0].Sound) != audio.Rate || len(media[1].Frames) == 0 ||
+		len(media[2].Sound)/(audio.Rate/10) != 30 || len(media[3].Sound) != audio.Rate {
+		var got []string
+		for _, m := range media {
+			got = append(got, fmt.Sprintf("sound %d frames %d", len(m.Sound), len(m.Frames)))
+		}
+		t.Fatalf("media %q", got)
+	}
+	// --no-audio leaves the sound track out still.
+	_, media, err = Load([]Source{{Name: "clip.mp4", Path: filepath.Join(audioTestdata, "h264+sound.mp4")}}, Options{Hear: true, NoAudio: true})
+	if err != nil || len(media) != 1 || media[0].Sound != nil {
+		t.Errorf("--no-audio: %d media, %v", len(media), err)
+	}
+}
+
+func TestLoadBlind(t *testing.T) {
+	h := &hear{}
+	var warned []string
+	warn := func(format string, args ...any) { warned = append(warned, fmt.Sprintf(format, args...)) }
+	o := Options{Blind: true, Model: "gliner", Transcribe: h.transcribe, Warn: warn}
+	png := filepath.Join(d1Testdata, "shapes.png")
+	if _, _, err := Load([]Source{{Name: png, Path: png}}, o); err == nil || !strings.Contains(err.Error(), "gliner reads text only, not pictures") {
+		t.Errorf("a picture: %v", err)
+	}
+	// A video with sound is its transcript, from a file and from stdin.
+	clip := filepath.Join(audioTestdata, "h264+sound.mp4")
+	for _, src := range []Source{{Name: "clip.mp4", Path: clip}, {Name: "stdin", Data: read(t, clip)}} {
+		warned = nil
+		state, media, err := Load([]Source{src}, o)
+		if err != nil || state != "3.0 seconds" || len(media) != 0 {
+			t.Errorf("%s: state %#v, %d media, %v", src.Name, state, len(media), err)
+		}
+		if len(warned) != 1 || !strings.Contains(warned[0], "read as its sound track") {
+			t.Errorf("%s: warnings %q", src.Name, warned)
+		}
+	}
+	// A video without sound, or with its sound turned off, is refused.
+	mp4 := filepath.Join(videoTestdata, "h264.mp4")
+	for _, oo := range []Options{o, {Blind: true, Transcribe: h.transcribe, NoAudio: true}} {
+		if _, _, err := Load([]Source{{Name: mp4, Path: clip}, {Name: mp4, Path: mp4}}, oo); err == nil || !strings.Contains(err.Error(), "no sound track") {
+			t.Errorf("a silent video: %v", err)
+		}
+	}
+}

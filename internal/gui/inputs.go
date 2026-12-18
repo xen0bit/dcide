@@ -19,6 +19,8 @@ import (
 	_ "golang.org/x/image/webp"
 	tk "modernc.org/tk9.0"
 
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/input"
 )
 
@@ -427,6 +429,9 @@ func (p *inputsPanel) showVideo(path string) {
 		return
 	}
 	k := frameKey{path: path, size: st.Size(), mod: st.ModTime(), start: start, end: end}
+	if _, v, err := assets.DecisionVariantOf(p.w.prefs.settings().D1.Model); err == nil {
+		k.rules = d1.VideoRules(v.Family)
+	}
 	if k == p.shown {
 		return
 	}

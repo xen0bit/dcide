@@ -1,5 +1,6 @@
-// Package assets finds, fetches and verifies what dcide's decision model
-// runs on: d1-2B's ONNX graphs and tokenizer, and the ONNX Runtime library.
+// Package assets finds, fetches and verifies what dcide's decision models
+// run on: their ONNX graphs and tokenizers (d1-2B's by default), and the
+// ONNX Runtime library.
 // It is adapted from hotbutteredbeans' assets package.
 //
 // Nothing is compiled in - two gigabytes of weights would not link - so the
@@ -57,13 +58,12 @@ type Wheel struct {
 
 // Lock is d1.lock.json.
 type Lock struct {
-	Model struct {
-		Repo     string          `json:"repo"`
-		Revision string          `json:"revision"`
-		CPU      []string        `json:"cpu"`
-		GPU      []string        `json:"gpu"`
-		Files    map[string]File `json:"files"`
-	} `json:"model"`
+	// Decision is the decision models questions may be asked of, by name,
+	// and the one used unless another is chosen.
+	Decision struct {
+		Default  string                     `json:"default"`
+		Variants map[string]DecisionVariant `json:"variants"`
+	} `json:"decision"`
 	ONNXRuntime struct {
 		Version string           `json:"version"`
 		CPU     map[string]Wheel `json:"cpu"`
@@ -125,6 +125,9 @@ type Event struct {
 
 // Options say where assets come from.
 type Options struct {
+	// Model is the decision model, by name, that ResolveModel and the GPU
+	// fetches resolve when ModelOptions names none ("": the default).
+	Model    string
 	CacheDir string
 	Offline  bool
 	Progress func(Event)

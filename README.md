@@ -1,13 +1,14 @@
 # dcide
 
 dcide asks typed questions about text, pictures, video and sound, and prints
-calibrated answers. The answers come from
-[LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
-which runs on your own machine: on the CPU, on an NVIDIA GPU through CUDA,
-or on any other GPU (AMD, Intel, integrated) through WebGPU. Sound is first
-written down by Cohere's
+calibrated answers. The answers come from a decision model,
+[LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) unless you
+pick another (see [Models](#models)), which runs on your own machine: on the
+CPU, on an NVIDIA GPU through CUDA, or on any other GPU (AMD, Intel,
+integrated) through WebGPU. For d1-2B, sound is first written down by
+Cohere's
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
-speech model, on the same machine.
+speech model, on the same machine; d1-Omni-2B hears it directly.
 
 ```console
 $ echo "I was charged twice for my order" | dcide "Is this a billing issue?"
@@ -82,6 +83,51 @@ gives the text inline. Each call reads one text or JSON state, any number of
 sounds, and any number of pictures and videos. `--start`/`--end` choose the
 seconds of video and sound to read. `-t` forces what stdin is: `text`,
 `json`, `image`, `video` or `audio`.
+
+## Models
+
+dcide runs one decision model at a time. `dcide models` lists those it can
+run, what each reads, its size and whether it is downloaded:
+
+| model | reads | download | |
+|---|---|---|---|
+| `d1-2B` (default) | text, pictures, video | 1.8 GB | [LiquidAI/d1-2B-ONNX](https://huggingface.co/LiquidAI/d1-2B-ONNX), lfm1.0 |
+| `d1-omni-2B` | text, pictures, video, sound | 2.3 GB | [LiquidAI/d1-Omni-2B-ONNX](https://huggingface.co/LiquidAI/d1-Omni-2B-ONNX), lfm1.0 |
+| `d1-3B` | text, pictures | 3.1 GB | [billytesterman/d1-3B-dcide-ONNX](https://huggingface.co/billytesterman/d1-3B-dcide-ONNX), lfm1.0: LiquidAI/d1-3B exported to d1-2B's graphs |
+| `d1-omni-600M` | text, pictures, sound: choice, score, noul | 0.8 GB | [onnx-community/d1-omni-600M-ONNX](https://huggingface.co/onnx-community/d1-omni-600M-ONNX), lfm1.0 |
+| `kev-0.6b` | text: choice, score, noul | 0.4 GB | [onnx-community/kev-0.6b-ONNX](https://huggingface.co/onnx-community/kev-0.6b-ONNX), Apache-2.0 |
+| `kev-4b` | text: choice, score, noul | 2.5 GB | [onnx-community/kev-4b-ONNX](https://huggingface.co/onnx-community/kev-4b-ONNX), Apache-2.0 |
+| `clef-flash` | text: choice, score, noul | 10.7 GB | [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX), Apache-2.0: Cloudflare/clef-flash, 4 and 8 bits |
+| `vlx-decide-2b` | text, pictures, video: choice, score, noul | 2.5 GB | [billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX), OmAI Model License: commercial use only below US$10M annual revenue |
+| `julia-1` | text: choice, score, noul | 0.6 GB | [SupersonicLabs/Julia-1-ONNX](https://huggingface.co/SupersonicLabs/Julia-1-ONNX), Apache-2.0 |
+| `gliner2.5-decide` | text: choice, score, noul | 0.8 GB | [onnx-community/GLiNER2.5-Decide-ONNX](https://huggingface.co/onnx-community/GLiNER2.5-Decide-ONNX), Apache-2.0 |
+
+```bash
+dcide -m d1-omni-2B -f call.wav "Is the caller asking for a refund?"   # one call
+dcide models use d1-omni-2B          # from now on, here, in the window and in a daemon loaded after
+dcide models use --reset decision    # back to d1-2B
+DCIDE_MODEL=d1-omni-2B dcide ...     # the environment beats the saved choice; --model beats both
+```
+
+A model that hears sound (`d1-omni-2B`, `d1-omni-600M`) is given sound files and videos'
+sound tracks as they are, with no speech model and no transcript in
+between. A model that reads text only refuses pictures, and reads a video as
+its sound track, as `d1-3B` does a video; a question type a model does not
+answer is refused. `d1-omni-600M`, `kev-*`, `clef-flash`,
+`vlx-decide-2b`, `julia-1` and `gliner2.5-decide` answer only choice, score
+and noul questions;
+d1-omni-600M reads pictures or one sound (up to 30 seconds) a request, not
+both. kev's published graphs are 4-bit throughout: they keep its PyTorch
+model's picks on the checks in `internal/d1/testdata`, but move its
+probabilities by up to 0.17. clef-flash is a 9B model: a request takes
+seconds on a CPU, and its state is at most 4096 tokens with the questions.
+VLX-Decide reads one question a pass, so a request costs a pass a question; its
+pictures and videos are encoded once for them all. It reads a video as its
+own runtime does: two frames a second, 4 to 32 of them spread over the clip,
+each within 200,704 pixels, and at most 16,384 tokens of video a request.
+`dcide load --model NAME` keeps
+another model loaded; a call that asks for another `--model` than the
+loaded one is refused rather than answered by the wrong model.
 
 ## Sound
 
@@ -267,6 +313,13 @@ curl -s localhost:8080/v1/systemone -H 'Content-Type: application/json' -d '{
 # {"model":"d1-2B","answers":{"billing":{"noul":0.96,"type":"noul"}},"usage":{"input_tokens":35,"output_tokens":0}}
 ```
 
+`GET /v1/models` names the loaded model and what it reads, and lists under
+`available` every model this dcide could load. A request's `model` may name
+the loaded one or anything that is not one of dcide's models (an SDK's
+default is served by what is loaded); naming another of dcide's models is
+`409 Conflict`, and a picture sent to a model that reads text only is
+`400`.
+
 ```python
 from typesafe_sdk import Noul, TypeSafeClient   # pip install typesafe-sdk
 
@@ -372,6 +425,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 
 | flag | environment | default |
 |---|---|---|
+| `--model`, `-m` | `DCIDE_MODEL` | `dcide models use`'s choice, else `d1-2B`. See [Models](#models) |
 | `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else WebGPU when there is a GPU and the WebGPU build is downloaded (Linux and Windows), else CPU. Also `cpu`, `gpu` (the best GPU), `cuda`, `webgpu`, `coreml` (macOS) |
 | `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
 | `--gpu-id` | `DCIDE_GPU_ID` | 0 (CUDA) |

@@ -136,6 +136,40 @@ func PythonJSON(v any, indent int) (string, error) {
 	return b.String(), nil
 }
 
+// compact is writeJSON's indent for json.dumps(separators=(",", ":")).
+const compact = -2
+
+// PythonJSONSorted renders v as Python's json.dumps(v, ensure_ascii=False,
+// separators=(",", ":"), sort_keys=True) does: clef's render.
+func PythonJSONSorted(v any) (string, error) {
+	var b strings.Builder
+	if err := writeJSON(&b, sortKeys(v), compact, 0); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// sortKeys orders every object's keys by code point, as sort_keys does.
+func sortKeys(v any) any {
+	if l, ok := v.([]any); ok {
+		out := make([]any, len(l))
+		for i, e := range l {
+			out[i] = sortKeys(e)
+		}
+		return out
+	}
+	o, ok := members(v)
+	if !ok {
+		return v
+	}
+	out := make(Object, len(o))
+	for i, m := range o {
+		out[i] = Member{m.Key, sortKeys(m.Value)}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
 func writeJSON(b *strings.Builder, v any, indent, depth int) error {
 	newline := func(d int) {
 		if indent >= 0 {
@@ -146,6 +180,8 @@ func writeJSON(b *strings.Builder, v any, indent, depth int) error {
 	itemSep, keySep := ", ", ": "
 	if indent >= 0 {
 		itemSep = ","
+	} else if indent == compact {
+		itemSep, keySep = ",", ":"
 	}
 	switch x := v.(type) {
 	case nil:

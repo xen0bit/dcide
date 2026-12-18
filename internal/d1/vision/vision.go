@@ -110,6 +110,17 @@ func bicubic(x float64) float64 {
 	return 0
 }
 
+// triangle is the bilinear filter.
+func triangle(x float64) float64 {
+	if x < 0 {
+		x = -x
+	}
+	if x < 1 {
+		return 1 - x
+	}
+	return 0
+}
+
 type coeffs struct {
 	bounds    []int // per output: xmin, count
 	kk        []int32
@@ -123,10 +134,13 @@ type coeffs struct {
 // precision the axis's biggest weight fits, as Pillow-SIMD does). The two
 // round a few upscaled pixels apart; the processor uses torchvision's and
 // media.py's picture cap PIL's.
-func precompute(inSize, outSize int, int16Weights bool) coeffs {
+func precompute(inSize, outSize int, int16Weights, bilinear bool) coeffs {
 	scale := float64(inSize) / float64(outSize)
 	filterscale := math.Max(scale, 1)
-	support := 2 * filterscale
+	filter, support := bicubic, 2*filterscale
+	if bilinear {
+		filter, support = triangle, filterscale
+	}
 	ksize := int(math.Ceil(support))*2 + 1
 	c := coeffs{bounds: make([]int, outSize*2), kk: make([]int32, outSize*ksize), ksize: ksize}
 	k := make([]float64, ksize)
@@ -145,7 +159,7 @@ func precompute(inSize, outSize int, int16Weights bool) coeffs {
 		}
 		xmax -= xmin
 		for x := 0; x < xmax; x++ {
-			w := bicubic((float64(x+xmin) - center + 0.5) * ss)
+			w := filter((float64(x+xmin) - center + 0.5) * ss)
 			k[x] = w
 			ww += w
 		}
@@ -196,19 +210,23 @@ func clip8(v int64, precision int) uint8 {
 
 // Resize resamples a picture to w x h as PIL's Image.resize with BICUBIC
 // does.
-func (p *Picture) Resize(w, h int) *Picture { return p.resize(w, h, false) }
+func (p *Picture) Resize(w, h int) *Picture { return p.resize(w, h, false, false) }
 
 // ResizeTorch resamples as torchvision's resize of a uint8 tensor with
 // bicubic antialiasing does: the processor's resize.
-func (p *Picture) ResizeTorch(w, h int) *Picture { return p.resize(w, h, true) }
+func (p *Picture) ResizeTorch(w, h int) *Picture { return p.resize(w, h, true, false) }
 
-func (p *Picture) resize(w, h int, int16Weights bool) *Picture {
+// ResizeTorchBilinear resamples as torchvision's resize of a uint8 tensor
+// with bilinear antialiasing does: d1-omni-600M's vision.py.
+func (p *Picture) ResizeTorchBilinear(w, h int) *Picture { return p.resize(w, h, true, true) }
+
+func (p *Picture) resize(w, h int, int16Weights, bilinear bool) *Picture {
 	if w == p.W && h == p.H {
 		return p
 	}
 	cur := p
 	if w != cur.W {
-		c := precompute(cur.W, w, int16Weights)
+		c := precompute(cur.W, w, int16Weights, bilinear)
 		out := &Picture{W: w, H: cur.H, Pix: make([]uint8, w*cur.H*3)}
 		for y := 0; y < cur.H; y++ {
 			row := cur.Pix[y*cur.W*3:]
@@ -227,7 +245,7 @@ func (p *Picture) resize(w, h int, int16Weights bool) *Picture {
 		cur = out
 	}
 	if h != cur.H {
-		c := precompute(cur.H, h, int16Weights)
+		c := precompute(cur.H, h, int16Weights, bilinear)
 		out := &Picture{W: cur.W, H: h, Pix: make([]uint8, cur.W*h*3)}
 		for yy := 0; yy < h; yy++ {
 			ymin, n := c.bounds[yy*2], c.bounds[yy*2+1]
@@ -281,7 +299,7 @@ func SmartResize(height, width, minPixels, maxPixels int) (int, int, error) {
 }
 
 // videoSmartResize is the video processor's smart_resize, over all frames.
-func videoSmartResize(frames, height, width int) (int, int, error) {
+func videoSmartResize(frames, height, width, maxPixels int) (int, int, error) {
 	if frames < temporal {
 		return 0, 0, fmt.Errorf("a video needs %d frames or more, got %d", temporal, frames)
 	}
@@ -296,8 +314,8 @@ func videoSmartResize(frames, height, width int) (int, int, error) {
 	hBar := int(pyRound(float64(height)/factor)) * factor
 	wBar := int(pyRound(float64(width)/factor)) * factor
 	tBar := int(pyRound(float64(frames)/temporal)) * temporal
-	if tBar*hBar*wBar > VideoMaxPixels {
-		beta := math.Sqrt(float64(frames*height*width) / VideoMaxPixels)
+	if tBar*hBar*wBar > maxPixels {
+		beta := math.Sqrt(float64(frames*height*width) / float64(maxPixels))
 		hBar = max(factor, int(math.Floor(float64(height)/beta/factor))*factor)
 		wBar = max(factor, int(math.Floor(float64(width)/beta/factor))*factor)
 	} else if tBar*hBar*wBar < videoMinPixels {
@@ -319,10 +337,14 @@ func normalized(v uint8) float32 {
 }
 
 // Input is one vision encoder call: pixel_values of shape
-// [GH, GW, 2, 2, PatchDim], which yields GH*GW feature rows.
+// [GH, GW, 2, 2, PatchDim], which yields GH*GW feature rows. An LFM2-VL
+// (SigLIP2) call has PatchRows set instead: pixel_values [1, PatchRows *
+// PatchCols, 768], one row a 16-pixel patch, and still GH*GW feature rows.
 type Input struct {
 	GH, GW int
 	Pixels []float32
+
+	PatchRows, PatchCols int
 }
 
 // Tokens is how many feature rows (placeholder tokens) the call yields.
@@ -396,11 +418,51 @@ func Image(p *Picture, maxPixels int, imageToken string) (Media, error) {
 	}, nil
 }
 
-// SampleFrames picks the frames a clip of total frames at fps is read at:
-// two a second, at least four and at most 768, evenly spaced.
-func SampleFrames(total int, fps float64) []int {
+// ImageWithin prepares a picture as a Qwen processor whose size is
+// minPixels to maxPixels reads it: resized once into that range, with no
+// cap first as Image has (VLX-Decide).
+func ImageWithin(p *Picture, minPixels, maxPixels int, imageToken string) (Media, error) {
+	h, w, err := SmartResize(p.H, p.W, minPixels, maxPixels)
+	if err != nil {
+		return Media{}, err
+	}
+	p = p.ResizeTorch(w, h)
+	in := patchify([temporal]*Picture{p, p})
+	return Media{
+		Inputs: []Input{in},
+		Markup: "<|vision_start|>" + strings.Repeat(imageToken, in.Tokens()) + "<|vision_end|>",
+	}, nil
+}
+
+// VideoRules are how a model samples a clip and sizes its frames: two
+// frames a second, at least four and at most MaxFrames, evenly spaced over
+// the clip; then the clip's frames within MaxPixels together, or, when
+// MaxFramePixels is set, each frame within it. The zero value is d1's.
+type VideoRules struct {
+	MaxFrames      int
+	MaxPixels      int
+	MaxFramePixels int
+}
+
+// D1Video is how d1-2B reads a clip: up to 768 frames, 8,388,608 pixels
+// in all.
+var D1Video = VideoRules{MaxFrames: maxFrames, MaxPixels: VideoMaxPixels}
+
+// VLXVideo is how VLX-Decide reads a clip: up to 32 frames, 200,704 pixels
+// each (vlx_decide's core_runtime: VIDEO_MAX_FRAMES, VIDEO_MAX_PIXELS).
+var VLXVideo = VideoRules{MaxFrames: 32, MaxFramePixels: 200704}
+
+func (r VideoRules) orD1() VideoRules {
+	if r == (VideoRules{}) {
+		return D1Video
+	}
+	return r
+}
+
+// Sample picks the frames a clip of total frames at fps is read at.
+func (r VideoRules) Sample(total int, fps float64) []int {
 	n := int(float64(total) / fps * videoFPS)
-	n = min(max(n, minFrames), maxFrames, total)
+	n = min(max(n, minFrames), r.orD1().MaxFrames, total)
 	out := make([]int, n)
 	for i := range out {
 		if n == 1 {
@@ -412,8 +474,13 @@ func SampleFrames(total int, fps float64) []int {
 	return out
 }
 
-// Video prepares a clip's frames, all the same size, recorded at fps.
+// Video is D1Video.Video.
 func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
+	return D1Video.Video(frames, fps, videoToken)
+}
+
+// Video prepares a clip's frames, all the same size, recorded at fps.
+func (r VideoRules) Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 	if len(frames) == 0 {
 		return Media{}, fmt.Errorf("a video has no frames")
 	}
@@ -425,8 +492,8 @@ func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 			return Media{}, fmt.Errorf("a video's frames must share one size: %dx%d and %dx%d", frames[0].W, frames[0].H, f.W, f.H)
 		}
 	}
-	indices := SampleFrames(len(frames), fps)
-	h, w, err := VideoSize(len(indices), frames[0].H, frames[0].W)
+	indices := r.Sample(len(frames), fps)
+	h, w, err := r.Size(len(indices), frames[0].H, frames[0].W)
 	if err != nil {
 		return Media{}, err
 	}
@@ -439,17 +506,30 @@ func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 	return VideoAt(sampled, times, videoToken)
 }
 
-// VideoSize is the size the processor resizes each of a clip's n sampled
-// frames to, from the frames' own height and width: smart_resize over the
-// whole clip within VideoMaxPixels, so a longer clip's frames are smaller. A caller decoding a
-// video file resizes each frame to it as it is decoded, rather than holding
-// hundreds of full-size frames to resize later.
-func VideoSize(n, height, width int) (h, w int, err error) {
-	return videoSmartResize(n, height, width)
+// SampleFrames is D1Video.Sample.
+func SampleFrames(total int, fps float64) []int { return D1Video.Sample(total, fps) }
+
+// Size is the size the processor resizes each of a clip's n sampled frames
+// to, from the frames' own height and width: smart_resize over the whole
+// clip, so under MaxPixels a longer clip's frames are smaller. A caller
+// decoding a video file resizes each frame to it as it is decoded, rather
+// than holding hundreds of full-size frames to resize later.
+func (r VideoRules) Size(n, height, width int) (h, w int, err error) {
+	r = r.orD1()
+	if r.MaxFramePixels > 0 {
+		// VLX pads an odd count with the last frame before the processor
+		// sees them, and the processor caps each frame's share.
+		n += n % temporal
+		return videoSmartResize(n, height, width, r.MaxFramePixels*n)
+	}
+	return videoSmartResize(n, height, width, r.MaxPixels)
 }
 
+// VideoSize is D1Video.Size.
+func VideoSize(n, height, width int) (h, w int, err error) { return D1Video.Size(n, height, width) }
+
 // VideoAt prepares frames already sampled from a clip and resized by
-// VideoSize, each with its time in seconds from the start of the clip.
+// VideoRules.Size, each with its time in seconds from the start of the clip.
 func VideoAt(frames []*Picture, times []float64, videoToken string) (Media, error) {
 	if len(frames) == 0 {
 		return Media{}, fmt.Errorf("a video has no frames")
@@ -463,7 +543,7 @@ func VideoAt(frames []*Picture, times []float64, videoToken string) (Media, erro
 		}
 	}
 	if frames[0].W%factor != 0 || frames[0].H%factor != 0 {
-		return Media{}, fmt.Errorf("a sampled video's frames must be sized by VideoSize, got %dx%d", frames[0].W, frames[0].H)
+		return Media{}, fmt.Errorf("a sampled video's frames must be sized by VideoRules.Size, got %dx%d", frames[0].W, frames[0].H)
 	}
 	sampled := append([]*Picture(nil), frames...)
 	stamps := append([]float64(nil), times...)

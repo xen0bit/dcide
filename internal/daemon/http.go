@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -45,7 +46,8 @@ type HTTPConfig struct {
 // short videos sent along, base64-encoded.
 const DefaultMaxBody = 256 << 20
 
-// ModelID is the name the System One API gives the model.
+// ModelID is the name the System One API gives the default model; a daemon
+// holding another gives that one's name in the lock.
 const ModelID = "d1-2B"
 
 // Check refuses an address without an API key that other machines could
@@ -199,28 +201,78 @@ func hasKey(r *http.Request, keys []string) bool {
 // TypeSafe API's ("models") at once.
 func (s *server) handleModels(w http.ResponseWriter, _ *http.Request) {
 	var meta any
-	if s.currentState() == StateReady {
-		s.mu.Lock()
-		if s.info != nil {
-			meta = map[string]any{"repo": s.info.Repo, "revision": s.info.Revision, "variant": s.info.Variant, "device": s.info.Device}
-		}
-		s.mu.Unlock()
-	}
+	id := s.modelID()
 	inputs := []string{"text", "image", "video"}
-	if s.speech != nil {
+	s.mu.Lock()
+	info := s.info
+	s.mu.Unlock()
+	if info != nil {
+		inputs = nil
+		for _, m := range []string{assets.Text, assets.Image, assets.Video, assets.Audio} {
+			if info.Reads(m) || m == assets.Audio && s.speech != nil {
+				inputs = append(inputs, m)
+			}
+		}
+		if s.currentState() == StateReady {
+			meta = map[string]any{"repo": info.Repo, "revision": info.Revision, "variant": info.Variant, "device": info.Device}
+		}
+	} else if s.speech != nil {
 		inputs = append(inputs, "audio")
+	}
+	description := "a decision model run by dcide"
+	if _, v, err := assets.DecisionVariantOf(id); err == nil {
+		description = v.Label + ", run by dcide"
+	}
+	// Every model this dcide could load, so a client can see what another
+	// `dcide load --model` would offer; only the loaded one answers.
+	var available []map[string]any
+	for _, name := range assets.DecisionVariants() {
+		_, v, _ := assets.DecisionVariantOf(name)
+		available = append(available, map[string]any{
+			"id": name, "label": v.Label, "family": v.Family, "repo": v.Repo,
+			"input_modalities": v.Modalities, "loaded": name == id,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
 		"data": []any{map[string]any{
-			"id": ModelID, "object": "model", "created": s.started.Unix(), "owned_by": "dcide",
+			"id": id, "object": "model", "created": s.started.Unix(), "owned_by": "dcide",
 			"architecture": map[string]any{"input_modalities": inputs, "output_modalities": []string{"decisions"}},
 			"meta":         meta,
 		}},
 		"models": []any{map[string]any{
-			"name": ModelID, "description": "LiquidAI's d1-2B decision model, run by dcide", "release_date": "",
+			"name": id, "description": description, "release_date": "",
 		}},
+		"available": available,
 	})
+}
+
+// modelID is the loaded decision model's name: the one it was loaded as
+// until it is loaded, ModelID for an unnamed one.
+func (s *server) modelID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.info != nil && s.info.Model != "" {
+		return s.info.Model
+	}
+	if name, _, err := assets.DecisionVariantOf(s.cfg.Options.Model); err == nil {
+		return name
+	}
+	return ModelID
+}
+
+// checkModel refuses a request naming another of the lock's decision
+// models than the one loaded. Other names - a client's own, such as an SDK's
+// default - are taken to mean whatever is loaded, as llama-server takes them.
+func (s *server) checkModel(name string) (int, error) {
+	if name == "" || !assets.IsDecisionVariant(name) {
+		return 0, nil
+	}
+	want, _, _ := assets.DecisionVariantOf(name)
+	if held := s.modelID(); want != held {
+		return http.StatusConflict, fmt.Errorf("model %q is not loaded: this dcide holds %s (`dcide unload`, then `dcide load --model %s`)", name, held, want)
+	}
+	return 0, nil
 }
 
 // systemOneRequest is POST /v1/systemone's body: TypeSafe's fields, and
@@ -268,6 +320,10 @@ func (s *server) handleSystemOne(w http.ResponseWriter, r *http.Request, maxBody
 		fail(w, http.StatusBadRequest, "reading the request: %v", err)
 		return
 	}
+	if code, err := s.checkModel(req.Model); err != nil {
+		fail(w, code, "%v", err)
+		return
+	}
 	job, err := systemOneJob(req, parts)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "%v", err)
@@ -284,7 +340,7 @@ func (s *server) handleSystemOne(w http.ResponseWriter, r *http.Request, maxBody
 		return
 	}
 	var out systemOneResponse
-	out.Model = ModelID
+	out.Model = s.modelID()
 	out.Usage.InputTokens = res.InputTokens
 	if out.Answers, err = res.MarshalAnswers(); err != nil {
 		fail(w, http.StatusInternalServerError, "%v", err)

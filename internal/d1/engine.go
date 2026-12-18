@@ -1,7 +1,8 @@
-// Package d1 runs LiquidAI's d1-2B decision model inside dcide: a 2B
-// vision-language model that answers typed questions about a state - text,
-// a JSON document, pictures, a video - in one forward pass, with calibrated
-// probabilities and no generated tokens.
+// Package d1 runs d1-family decision models inside dcide - LiquidAI's d1-2B
+// by default, a 2B vision-language model, and the others the lock pins in
+// its layout - which answer typed questions about a state - text, a JSON
+// document, pictures, a video, for an omni model sound - in one forward
+// pass, with calibrated probabilities and no generated tokens.
 //
 // The model is ONNX (decoder q4 for the CPU and WebGPU, q4f16 for CUDA;
 // vision encoder q8), run by ONNX Runtime loaded at run time without cgo. Device auto tries
@@ -21,17 +22,20 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/config"
 	"github.com/xen0bit/dcide/internal/d1/accel"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
+	"github.com/xen0bit/dcide/internal/d1/vision"
 )
 
 // Devices a model may run on. GPU is the best GPU there is: CUDA on an
@@ -49,8 +53,11 @@ const (
 // Options say where the model comes from and what it runs on. The zero
 // value plus OptionsFromEnv is what dcide starts from.
 type Options struct {
+	// Model is the decision model, by its name in the lock ("": the default,
+	// d1-2B, unless `dcide models use` chose another).
+	Model    string
 	Device   string // auto (default), cpu, gpu, cuda, webgpu, coreml
-	ModelDir string // a folder with onnx/, tokenizer.json, calibration.json: used as is
+	ModelDir string // a folder with onnx/, tokenizer.json, calibration.json: used as is, read as Model's layout
 	CacheDir string
 	ORTLib   string // an onnxruntime library to load instead of the pinned one
 	Offline  bool   // never download
@@ -71,12 +78,14 @@ type Options struct {
 	Log       func(format string, args ...any)
 }
 
-// OptionsFromEnv reads DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_CACHE_DIR,
+// OptionsFromEnv reads DCIDE_MODEL (else the config file's choice),
+// DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_CACHE_DIR,
 // DCIDE_ORT_LIB (or ONNXRUNTIME_LIB), DCIDE_OFFLINE, DCIDE_THREADS,
 // DCIDE_GPU_ID and DCIDE_MAX_TOKENS, each falling back to pwrq's PWRQ_D1_
 // name (see assets.Env).
 func OptionsFromEnv() Options {
 	o := Options{
+		Model:    assets.Env("MODEL"),
 		Device:   assets.Env("DEVICE"),
 		ModelDir: assets.Env("MODEL_DIR"),
 		CacheDir: assets.Env("CACHE_DIR"),
@@ -89,6 +98,9 @@ func OptionsFromEnv() Options {
 	o.Threads, _ = strconv.Atoi(assets.Env("THREADS"))
 	o.GPUID, _ = strconv.Atoi(assets.Env("GPU_ID"))
 	o.MaxTokens, _ = strconv.Atoi(assets.Env("MAX_TOKENS"))
+	if o.Model == "" {
+		o.Model = config.Get().Model
+	}
 	return o
 }
 
@@ -119,6 +131,11 @@ func (o Options) logf(format string, args ...any) {
 
 // Info describes a loaded model.
 type Info struct {
+	// Model is the decision model's name in the lock; Label describes it.
+	Model string `json:"model,omitempty"`
+	Label string `json:"label,omitempty"`
+	// Family is the model's family in the lock: d1, vlx, ...
+	Family        string  `json:"family,omitempty"`
 	Repo          string  `json:"repo"`
 	Revision      string  `json:"revision"`
 	Variant       string  `json:"variant"`
@@ -131,17 +148,58 @@ type Info struct {
 	ORTVersion    string  `json:"ort_version"`
 	Calibrated    bool    `json:"calibrated"`
 	LoadSeconds   float64 `json:"load_seconds"`
+	// Modalities are what the model reads itself: text always, and image,
+	// video and audio when it has the graphs for them.
+	Modalities []string `json:"modalities,omitempty"`
+	// Questions are the question types it answers; empty means every type.
+	Questions []string `json:"questions,omitempty"`
 }
 
-// Model is a loaded d1-2B. Its methods are safe for concurrent use; forward
-// passes are serialised, one session on one device.
+// VideoRules is how a model of family samples and sizes video.
+func VideoRules(family string) vision.VideoRules {
+	if family == assets.FamilyVLX {
+		return vision.VLXVideo
+	}
+	return vision.D1Video
+}
+
+// Reads reports whether the model reads a modality itself. An Info from an
+// older daemon names none and read text, pictures and video.
+func (i Info) Reads(modality string) bool {
+	if len(i.Modalities) == 0 {
+		return modality != assets.Audio
+	}
+	return modality == assets.Text || slices.Contains(i.Modalities, modality)
+}
+
+// Answers reports whether the model answers a question type.
+func (i Info) Answers(typ string) bool {
+	return len(i.Questions) == 0 || slices.Contains(i.Questions, typ)
+}
+
+// Model is a loaded d1-family decision model. Its methods are safe for
+// concurrent use; forward passes are serialised, one session on one device.
 type Model struct {
 	info    Info
 	builder *prompt.Builder
 	cal     *prompt.Calibration
 	dec     *ort.Session
-	vis     *ort.Session
-	mu      sync.Mutex
+	vis     *ort.Session // nil for a model that reads no pictures
+	// lfm2 is set for a model that reads pictures as LFM2-VL does (d1-3B):
+	// SigLIP2 tiles, and no video.
+	lfm2 *vision.LFM2
+	aud  *ort.Session // nil for a model that hears no sound
+	// marker is set for a model that scores option markers (Julia-1,
+	// GLiNER2) rather than d1's packed rows.
+	marker markerFamily
+	// omni is set for d1-omni, whose decoder takes embeddings: embed is
+	// its token embedding.
+	omni  *omni
+	embed *ort.Session
+	// audioInput says the decoder takes audio_features, which must then be
+	// given even when there is no sound.
+	audioInput bool
+	mu         sync.Mutex
 	// maxTokens is Options.MaxTokens, kept apart from the shared model's key
 	// so changing the ceiling does not reload two gigabytes of weights.
 	maxTokens atomic.Int64
@@ -175,7 +233,7 @@ func Open(ctx context.Context, o Options) (*Model, error) {
 		return nil, err
 	}
 	start := time.Now()
-	ao := assets.Options{CacheDir: o.CacheDir, Offline: o.Offline, Log: o.Log, Progress: reportAsset}
+	ao := assets.Options{Model: o.Model, CacheDir: o.CacheDir, Offline: o.Offline, Log: o.Log, Progress: reportAsset}
 	setStatus(Status{State: StateLoading})
 
 	var fallback string
@@ -287,7 +345,7 @@ func openAccel(ctx context.Context, o Options, ao assets.Options, backend string
 	model, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, Dir: o.ModelDir, GPU: gpuDecoder, Fetch: fetch || !gpuDecoder})
 	if err != nil {
 		if errors.Is(err, assets.ErrNotFetched) {
-			return nil, errors.New("the q4f16 decoder for CUDA is not in the cache; `dcide fetch --gpu` downloads it")
+			return nil, fmt.Errorf("the q4f16 decoder for CUDA is not in the cache; `dcide fetch --gpu%s` downloads it", modelFlag(o.Model))
 		}
 		return nil, err
 	}
@@ -304,8 +362,14 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		return nil, fmt.Errorf("tokenizer.json: %w", err)
 	}
 	cfg := prompt.Default
+	visionKind := ""
 	if raw, err := model.Bytes("config.json"); err == nil {
 		cfg = configFrom(raw, cfg)
+		var c struct {
+			Vision string `json:"d1_vision"`
+		}
+		_ = json.Unmarshal(raw, &c)
+		visionKind = c.Vision
 	}
 	var cal *prompt.Calibration
 	if raw, err := model.Bytes("calibration.json"); err == nil {
@@ -313,26 +377,93 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 			return nil, err
 		}
 	}
+	var marker markerFamily
+	var om *omni
+	switch model.Pin.Family {
+	case assets.FamilyD1:
+	case assets.FamilyOmni:
+		raw, _ := model.Bytes("config.json")
+		if om, err = newOmni(tok, raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", model.Name, err)
+		}
+		visionKind = "lfm2_vl_bilinear"
+	default:
+		decision, _ := model.Bytes("decision.json")
+		if model.Pin.Family == assets.FamilyVLX {
+			decision, _ = model.Bytes("decision_config.json")
+		}
+		if marker, err = newMarkerFamily(model.Pin.Family, tok, decision); err != nil {
+			return nil, fmt.Errorf("%s: %w", model.Name, err)
+		}
+		if marker == nil {
+			return nil, fmt.Errorf("%s is a %s model, which this dcide cannot run", model.Name, model.Pin.Family)
+		}
+	}
 	dec, err := lib.NewSession(ort.ModelSource{Path: model.Path(model.Decoder())}, so)
 	if err != nil {
 		return nil, fmt.Errorf("loading %s: %w", model.Decoder(), err)
 	}
-	vis, err := lib.NewSession(ort.ModelSource{Path: model.Path(model.Vision())}, so)
-	if err != nil {
-		dec.Close()
-		return nil, fmt.Errorf("loading %s: %w", model.Vision(), err)
-	}
-	l, _ := assets.Locked()
 	m := &Model{
-		builder: prompt.NewBuilder(tok, cfg),
-		cal:     cal,
-		dec:     dec,
-		vis:     vis,
+		builder:    prompt.NewBuilder(tok, cfg),
+		cal:        cal,
+		dec:        dec,
+		marker:     marker,
+		omni:       om,
+		audioInput: model.Audio() != "",
 		info: Info{
-			Repo: l.Model.Repo, Revision: model.Revision, Variant: model.Variant, Device: device,
+			Model: model.Name, Label: model.Pin.Label, Family: model.Pin.Family,
+			Repo: model.Pin.Repo, Revision: model.Revision, Variant: model.Variant, Device: device,
 			ModelSource: model.Source, ModelDir: model.Dir, Runtime: rt.Path, RuntimeSource: rt.Source,
 			ORTVersion: lib.Version, Calibrated: cal != nil,
+			Modalities: []string{assets.Text}, Questions: model.Pin.Questions,
 		},
+	}
+	if g := model.Vision(); g != "" {
+		if m.vis, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("loading %s: %w", g, err)
+		}
+		switch visionKind {
+		case "":
+			m.info.Modalities = append(m.info.Modalities, assets.Image, assets.Video)
+		case "lfm2_vl", "lfm2_vl_bilinear":
+			name := "processor_config.json"
+			if om != nil {
+				name = "preprocessor_config.json"
+			}
+			raw, err := model.Bytes(name)
+			if err != nil {
+				m.Close()
+				return nil, err
+			}
+			c, err := vision.ParseLFM2(raw)
+			if err != nil {
+				m.Close()
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			c.Bilinear = visionKind == "lfm2_vl_bilinear"
+			m.lfm2 = &c
+			m.info.Modalities = append(m.info.Modalities, assets.Image)
+		default:
+			m.Close()
+			return nil, fmt.Errorf("%s reads pictures as %s, which this dcide cannot", model.Name, visionKind)
+		}
+	}
+	if g := model.Embed(); g != "" {
+		if m.embed, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("loading %s: %w", g, err)
+		}
+	}
+	if om != nil {
+		m.info.Calibrated = len(om.temps) > 0
+	}
+	if g := model.Audio(); g != "" {
+		if m.aud, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("loading %s: %w", g, err)
+		}
+		m.info.Modalities = append(m.info.Modalities, assets.Audio)
 	}
 	setStatus(Status{State: StateReady, Device: device})
 	return m, nil
@@ -347,6 +478,10 @@ func configFrom(raw []byte, cfg prompt.Config) prompt.Config {
 		MaxPixels *int    `json:"d1_vision_max_pixels"`
 		BoxEdges  *string `json:"d1_box_edges"`
 		Prompt    *int    `json:"d1_prompt"`
+		Layout    *string `json:"d1_layout"`
+		Lead      *string `json:"d1_lead"`
+		Score     *string `json:"d1_score_readout"`
+		Image     *string `json:"d1_image_token"`
 	}
 	if json.Unmarshal(raw, &c) != nil {
 		return cfg
@@ -369,6 +504,18 @@ func configFrom(raw []byte, cfg prompt.Config) prompt.Config {
 	if c.Prompt != nil {
 		cfg.Version = *c.Prompt
 	}
+	if c.Layout != nil {
+		cfg.Tree = *c.Layout == "tree"
+	}
+	if c.Score != nil {
+		cfg.ScoreReadout = *c.Score
+	}
+	if c.Lead != nil {
+		cfg.Lead = *c.Lead
+	}
+	if c.Image != nil {
+		cfg.ImageToken = *c.Image
+	}
 	return cfg
 }
 
@@ -384,4 +531,20 @@ func (m *Model) Close() {
 		m.vis.Close()
 		m.vis = nil
 	}
+	if m.aud != nil {
+		m.aud.Close()
+		m.aud = nil
+	}
+	if m.embed != nil {
+		m.embed.Close()
+		m.embed = nil
+	}
+}
+
+// modelFlag is " --model NAME" for a message, "" for the default.
+func modelFlag(name string) string {
+	if name == "" || strings.EqualFold(name, assets.DefaultDecision()) {
+		return ""
+	}
+	return " --model " + name
 }

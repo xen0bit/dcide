@@ -51,6 +51,27 @@ func TokenizerJSON(t testing.TB) []byte {
 	return tokRaw
 }
 
+// D13BTokenizerJSON is d1-3B's tokenizer.json, made from d1-2B's: the two
+// share their vocabulary and merges, and tokenizer_d1_3b_patch.json holds
+// d1-3B's own pre-tokenizer and added tokens.
+func D13BTokenizerJSON(t testing.TB) []byte {
+	t.Helper()
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(TokenizerJSON(t), &base); err != nil {
+		t.Fatal(err)
+	}
+	var patch map[string]json.RawMessage
+	Load(t, "tokenizer_d1_3b_patch.json", &patch)
+	for k, v := range patch {
+		base[k] = v
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 // Load decodes a JSON fixture from internal/d1/testdata.
 func Load(t testing.TB, name string, into any) {
 	t.Helper()

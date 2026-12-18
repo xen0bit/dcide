@@ -208,6 +208,7 @@ type options struct {
 // modelFlags say where the model comes from and what it runs on; unset, the
 // DCIDE_* environment decides.
 type modelFlags struct {
+	model                              string
 	device, modelDir, cacheDir, ortLib string
 	asrDir, asrModel, asrDevice        string
 	language                           string
@@ -216,10 +217,11 @@ type modelFlags struct {
 }
 
 func (m *modelFlags) register(fs *pflag.FlagSet) {
+	fs.StringVarP(&m.model, "model", "m", "", "the decision model, by name: "+strings.Join(assets.DecisionVariants(), ", ")+" (default $DCIDE_MODEL, else the one dcide models use saved, else "+assets.DefaultDecision()+"); dcide models lists them")
 	fs.StringVar(&m.device, "device", "", "auto, cpu, gpu (the best GPU), cuda (NVIDIA), webgpu (any GPU) or coreml (default $DCIDE_DEVICE, else auto)")
 	fs.IntVar(&m.threads, "threads", 0, "CPU threads for inference (default: ONNX Runtime's choice)")
 	fs.IntVar(&m.gpuID, "gpu-id", 0, "which CUDA device to use (CUDA only)")
-	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the d1-2B ONNX files, used as is")
+	fs.StringVar(&m.modelDir, "model-dir", "", "a folder holding the decision model's ONNX files, used as is (read as --model's layout)")
 	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
 	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
 	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the speech model's ONNX files, used as is")
@@ -235,6 +237,9 @@ func (m *modelFlags) register(fs *pflag.FlagSet) {
 // apply lays the flags that were given over the environment's options.
 func (m *modelFlags) apply(fs *pflag.FlagSet, o d1.Options) d1.Options {
 	set := func(name string) bool { f := fs.Lookup(name); return f != nil && f.Changed }
+	if set("model") {
+		o.Model = m.model
+	}
 	if set("device") {
 		o.Device = m.device
 	}

@@ -404,6 +404,9 @@ func (b *Builder) Rows(state any, questions []Named, media string, setSize int) 
 		row := Row{Text: text}
 		ends := [][]int{positions(offsets[k], len(ids)-1)}
 		hdr := questionHeader(state)
+		if b.cfg.Tree {
+			hdr = ""
+		}
 		for j := k + 1; j < end; j++ {
 			own := b.tok.Encode(hdr + suffixes[j])
 			ids = append(ids, own...)

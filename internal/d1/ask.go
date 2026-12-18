@@ -7,13 +7,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/vision"
 )
 
-// Media is one picture or video of a request.
+// Media is one picture, video or sound of a request.
 type Media struct {
+	// Sound is a clip an omni model hears itself: one channel at 16 kHz.
+	Sound   []float32
 	Picture *vision.Picture   // a picture
 	Frames  []*vision.Picture // a video's frames, all one size
 	FPS     float64           // the frames' rate
@@ -51,6 +54,10 @@ type Response struct {
 // what to change rather than left to run.
 const MaxRowTokens = 65536
 
+// ErrUnsupported is a request for something the model cannot read or
+// answer: a picture for a model without a vision encoder, say.
+var ErrUnsupported = errors.New("not supported by this model")
+
 // ErrOutOfMemory is a forward pass ONNX Runtime could not allocate for.
 var ErrOutOfMemory = errors.New("d1 ran out of memory")
 
@@ -80,9 +87,33 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	}
 	images := 0
 	for _, md := range req.Media {
-		if md.Picture != nil {
+		switch {
+		case md.Picture != nil:
 			images++
+			fallthrough
+		case len(md.Frames) > 0:
+			if m.vis == nil {
+				return nil, fmt.Errorf("%w: %s reads no pictures or video", ErrUnsupported, m.info.Model)
+			}
+			if md.Picture == nil && m.lfm2 != nil {
+				return nil, fmt.Errorf("%w: %s reads pictures, not video", ErrUnsupported, m.info.Model)
+			}
+		case md.Sound != nil:
+			if m.aud == nil {
+				return nil, fmt.Errorf("%w: %s does not hear sound itself", ErrUnsupported, m.info.Model)
+			}
 		}
+	}
+	for _, q := range req.Questions {
+		if !m.info.Answers(q.Question.Type) {
+			return nil, fmt.Errorf("%w: %s does not answer %s questions (%s)", ErrUnsupported, m.info.Model, q.Question.Type, q.Name)
+		}
+	}
+	if m.marker != nil {
+		return m.askMarkers(ctx, req, start)
+	}
+	if m.omni != nil {
+		return m.askOmni(ctx, req, start)
 	}
 	if prompt.NeedsOneImage(req.Questions) && images != 1 {
 		return nil, fmt.Errorf("a box or boxes question reads exactly one picture in Media; this request has %d", images)
@@ -90,13 +121,40 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	cfg := m.builder.Config()
 
 	// Media first: their markup heads every row, their features fill its
-	// placeholders, pictures and videos each in their order.
+	// placeholders, pictures, videos and sounds each in their order. Sound is
+	// heard here, before the forward pass's lock: the audio encoder is its own
+	// session.
 	var markup string
 	var imageInputs, videoInputs []vision.Input
+	var sounds []float32
+	nSound := 0
 	for i, md := range req.Media {
+		if md.Sound != nil {
+			m.mu.Lock()
+			closed := m.aud == nil
+			var f []float32
+			var mk string
+			var err error
+			if !closed {
+				f, mk, err = m.hear(ctx, md.Sound)
+			}
+			m.mu.Unlock()
+			if closed {
+				return nil, fmt.Errorf("the model is closed")
+			}
+			if err != nil {
+				return nil, fmt.Errorf("media %d: %w", i, err)
+			}
+			markup += mk
+			sounds = append(sounds, f...)
+			nSound += len(f) / hiddenSize
+			continue
+		}
 		var vm vision.Media
 		var err error
 		switch {
+		case md.Picture != nil && m.lfm2 != nil:
+			vm, err = vision.ImageLFM2(md.Picture, *m.lfm2, cfg.VisionMax, cfg.ImageToken)
 		case md.Picture != nil:
 			vm, err = vision.Image(md.Picture, cfg.VisionMax, cfg.ImageToken)
 		case len(md.Frames) > 0 && md.Times != nil:
@@ -143,9 +201,13 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if sounds == nil {
+		sounds = []float32{}
+	}
+	soundFeatures := ort.F32Tensor(sounds, int64(nSound), hiddenSize)
 	outs := make([]prompt.RowOutput, len(rows))
 	for i, row := range rows {
-		outs[i], err = m.forward(ctx, row, imageFeatures, videoFeatures)
+		outs[i], err = m.forward(ctx, row, imageFeatures, videoFeatures, soundFeatures)
 		if err != nil {
 			return nil, err
 		}
@@ -164,11 +226,32 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 // features runs the vision encoder over each input, concatenating rows.
 func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor, error) {
 	var all []float32
-	n := 0
+	n, width := 0, int64(hiddenSize)
 	for _, in := range inputs {
-		out, err := m.vis.Run(ctx, map[string]ort.Tensor{
-			"pixel_values": ort.F32Tensor(in.Pixels, int64(in.GH), int64(in.GW), 2, 2, vision.PatchDim),
-		}, []string{"image_features"})
+		var feeds map[string]ort.Tensor
+		switch {
+		case m.info.Family == assets.FamilyVLX: // Qwen3.5's encoder: one picture or pair of frames a call
+			feeds = map[string]ort.Tensor{
+				"pixel_values":   ort.F32Tensor(in.Pixels, int64(in.Tokens()*4), vision.PatchDim),
+				"image_grid_thw": ort.I64Tensor([]int64{1, int64(in.GH * 2), int64(in.GW * 2)}, 1, 3),
+			}
+		case in.PatchRows == 0:
+			feeds = map[string]ort.Tensor{
+				"pixel_values": ort.F32Tensor(in.Pixels, int64(in.GH), int64(in.GW), 2, 2, vision.PatchDim),
+			}
+		default: // SigLIP2: one tile, unpadded
+			n := int64(in.PatchRows * in.PatchCols)
+			mask := make([]int64, n)
+			for i := range mask {
+				mask[i] = 1
+			}
+			feeds = map[string]ort.Tensor{
+				"pixel_values":         ort.F32Tensor(in.Pixels, 1, n, int64(len(in.Pixels))/n),
+				"pixel_attention_mask": ort.I64Tensor(mask, 1, n),
+				"spatial_shapes":       ort.I64Tensor([]int64{int64(in.PatchRows), int64(in.PatchCols)}, 1, 2),
+			}
+		}
+		out, err := m.vis.Run(ctx, feeds, []string{"image_features"})
 		if err != nil {
 			return ort.Tensor{}, m.outOfMemory(fmt.Errorf("vision encoder: %w", err), in.Tokens(), "image")
 		}
@@ -176,19 +259,20 @@ func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor
 		if len(f.Shape) != 2 || f.Shape[0] != int64(in.Tokens()) {
 			return ort.Tensor{}, fmt.Errorf("vision encoder returned %v for %d tokens", f.Shape, in.Tokens())
 		}
+		width = f.Shape[1]
 		all = append(all, f.F32...)
 		n += int(f.Shape[0])
 	}
 	if all == nil {
 		all = []float32{}
 	}
-	return ort.F32Tensor(all, int64(n), hiddenSize), nil
+	return ort.F32Tensor(all, int64(n), width), nil
 }
 
 const hiddenSize = 2048
 
 // forward runs the decoder over one row.
-func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos ort.Tensor) (prompt.RowOutput, error) {
+func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos, sounds ort.Tensor) (prompt.RowOutput, error) {
 	t := int64(len(row.IDs))
 	ids := make([]int64, t)
 	mask := make([]int64, t)
@@ -201,7 +285,7 @@ func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos ort.
 	if row.NeedsHidden() {
 		outputs = append(outputs, "hidden_states")
 	}
-	out, err := m.dec.Run(ctx, map[string]ort.Tensor{
+	inputs := map[string]ort.Tensor{
 		"input_ids":      ort.I64Tensor(ids, 1, t),
 		"attention_mask": ort.I64Tensor(mask, 1, t),
 		"position_ids":   ort.I64Tensor(pos, 1, t),
@@ -209,7 +293,16 @@ func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos ort.
 		"slot_positions": ort.I64Tensor(slots, int64(len(slots))),
 		"image_features": images,
 		"video_features": videos,
-	}, outputs)
+	}
+	if m.audioInput {
+		inputs["audio_features"] = sounds
+	}
+	for name := range inputs { // a graph that does without one (d1-3B's: positions, video) is not given it
+		if !m.dec.HasInput(name) {
+			delete(inputs, name)
+		}
+	}
+	out, err := m.dec.Run(ctx, inputs, outputs)
 	if err != nil {
 		return prompt.RowOutput{}, m.outOfMemory(fmt.Errorf("decoder: %w", err), len(row.IDs), "row")
 	}

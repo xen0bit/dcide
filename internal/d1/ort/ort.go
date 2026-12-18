@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -37,6 +38,8 @@ const (
 	fnCreateSessionOptions                  = 10
 	fnSetSessionLogSeverityLevel            = 22
 	fnSetIntraOpNumThreads                  = 24
+	fnSessionGetInputCount                  = 30
+	fnSessionGetInputName                   = 36
 	fnCreateRunOptions                      = 39
 	fnRunOptionsSetTerminate                = 46
 	fnCreateTensorWithDataAsOrtValue        = 49
@@ -47,6 +50,8 @@ const (
 	fnGetTensorShapeElementCount            = 64
 	fnGetTensorTypeAndShape                 = 65
 	fnCreateCpuMemoryInfo                   = 69
+	fnAllocatorFree                         = 76
+	fnGetAllocatorWithDefaultOptions        = 78
 	fnReleaseStatus                         = 93
 	fnReleaseMemoryInfo                     = 94
 	fnReleaseSession                        = 95
@@ -76,6 +81,10 @@ type ElementType int
 
 const (
 	Float32 ElementType = 1
+	Bool    ElementType = 9
+	// Float16 outputs are read widened to float32, into F32; it cannot
+	// be fed.
+	Float16 ElementType = 10
 	Int32   ElementType = 6
 	Int64   ElementType = 7
 )
@@ -86,18 +95,21 @@ func (t ElementType) size() uintptr {
 		return 4
 	case Int64:
 		return 8
+	case Bool:
+		return 1
 	}
 	return 0
 }
 
 // Tensor is a dense tensor handed to or returned by a run. Exactly one of F32,
-// I32 and I64 holds the data, matching Type.
+// I32, I64 and B holds the data, matching Type (F32 for Float16 outputs).
 type Tensor struct {
 	Type  ElementType
 	Shape []int64
 	F32   []float32
 	I32   []int32
 	I64   []int64
+	B     []bool
 }
 
 // F32Tensor and I64Tensor build input tensors; they panic when the data does
@@ -116,6 +128,12 @@ func I64Tensor(data []int64, shape ...int64) Tensor {
 func I32Tensor(data []int32, shape ...int64) Tensor {
 	mustFill(len(data), shape)
 	return Tensor{Type: Int32, Shape: shape, I32: data}
+}
+
+// BoolTensor builds a bool input tensor, as I64Tensor does.
+func BoolTensor(data []bool, shape ...int64) Tensor {
+	mustFill(len(data), shape)
+	return Tensor{Type: Bool, Shape: shape, B: data}
 }
 
 func mustFill(n int, shape []int64) {
@@ -289,6 +307,8 @@ type Session struct {
 	sess uintptr
 	mem  uintptr
 	keep []any // memory ONNX Runtime may still read (external weights)
+	// inputs are the graph's input names.
+	inputs []string
 
 	runMu sync.Mutex
 }
@@ -343,6 +363,10 @@ func (l *Library) NewSession(src ModelSource, o SessionOptions) (*Session, error
 	if err := l.do(fnCreateCpuMemoryInfo, allocatorArena, memTypeDefault, uintptr(unsafe.Pointer(&s.mem))); err != nil {
 		s.Close()
 		return nil, err
+	}
+	if s.inputs, err = s.inputNames(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("reading the graph's inputs: %w", err)
 	}
 	return s, nil
 }
@@ -416,6 +440,45 @@ var emptyScratch [8]byte
 // shape. Cancelling ctx asks ONNX Runtime to terminate the run, which it
 // checks between kernels, so an editor's stale suggestion stops within a
 // layer rather than finishing a whole forward pass nobody will read.
+// Inputs are the names of the graph's inputs, in order.
+func (s *Session) Inputs() []string { return s.inputs }
+
+// HasInput reports whether the graph takes an input of that name.
+func (s *Session) HasInput(name string) bool {
+	for _, n := range s.inputs {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// inputNames reads the session's input names from ONNX Runtime.
+func (s *Session) inputNames() ([]string, error) {
+	l := s.lib
+	var n uintptr
+	escape(&n)
+	if err := l.do(fnSessionGetInputCount, s.sess, uintptr(unsafe.Pointer(&n))); err != nil {
+		return nil, err
+	}
+	var alloc uintptr
+	escape(&alloc)
+	if err := l.do(fnGetAllocatorWithDefaultOptions, uintptr(unsafe.Pointer(&alloc))); err != nil {
+		return nil, err
+	}
+	out := make([]string, n)
+	for i := range out {
+		var name uintptr
+		escape(&name)
+		if err := l.do(fnSessionGetInputName, s.sess, uintptr(i), alloc, uintptr(unsafe.Pointer(&name))); err != nil {
+			return nil, err
+		}
+		out[i] = goString(name)
+		_ = l.do(fnAllocatorFree, alloc, name)
+	}
+	return out, nil
+}
+
 func (s *Session) Run(ctx context.Context, inputs map[string]Tensor, outputs []string) (map[string]Tensor, error) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
@@ -474,6 +537,9 @@ func (s *Session) Run(ctx context.Context, inputs map[string]Tensor, outputs []s
 		case Int64:
 			data, count = ptrOf(t.I64), len(t.I64)
 			keep = append(keep, t.I64)
+		case Bool:
+			data, count = ptrOf(t.B), len(t.B)
+			keep = append(keep, t.B)
 		default:
 			return nil, fmt.Errorf("input %s: unsupported element type %d", name, t.Type)
 		}
@@ -584,6 +650,10 @@ func (l *Library) readTensor(v uintptr) (Tensor, error) {
 		t.I32 = append([]int32(nil), unsafe.Slice((*int32)(toPointer(data)), n)...)
 	case Int64:
 		t.I64 = append([]int64(nil), unsafe.Slice((*int64)(toPointer(data)), n)...)
+	case Bool:
+		t.B = append([]bool(nil), unsafe.Slice((*bool)(toPointer(data)), n)...)
+	case Float16:
+		t.F32 = widenHalf(unsafe.Slice((*uint16)(toPointer(data)), n))
 	default:
 		return Tensor{}, fmt.Errorf("unsupported element type %d", typ)
 	}
@@ -666,3 +736,34 @@ var (
 	escapeMu   sync.Mutex
 	escapeSink any //nolint:unused // written, never read: being reachable from a global is what moves p to the heap
 )
+
+// widenHalf converts IEEE 754 half-precision values to float32, exactly.
+func widenHalf(h []uint16) []float32 {
+	out := make([]float32, len(h))
+	for i, x := range h {
+		out[i] = halfToFloat(x)
+	}
+	return out
+}
+
+func halfToFloat(x uint16) float32 {
+	sign := uint32(x>>15) << 31
+	exp := uint32(x>>10) & 0x1f
+	frac := uint32(x) & 0x3ff
+	switch exp {
+	case 0x1f: // infinity or NaN
+		return math.Float32frombits(sign | 0x7f800000 | frac<<13)
+	case 0:
+		if frac == 0 {
+			return math.Float32frombits(sign)
+		}
+		// subnormal: normalize
+		e := uint32(127 - 15 + 1)
+		for frac&0x400 == 0 {
+			frac <<= 1
+			e--
+		}
+		return math.Float32frombits(sign | e<<23 | (frac&0x3ff)<<13)
+	}
+	return math.Float32frombits(sign | (exp+127-15)<<23 | frac<<13)
+}

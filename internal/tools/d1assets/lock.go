@@ -20,9 +20,7 @@ import (
 // The pins `lock` writes. Change these, run `make d1.lock`, and commit the
 // lock: every build and every download then agrees on the same bytes.
 const (
-	modelRepo     = "LiquidAI/d1-2B-ONNX"
-	modelRevision = "2fd61486312020c30a1e3aa5aa677424672b2b37"
-	ortVersion    = "1.30.0"
+	ortVersion = "1.30.0"
 	// webgpuVersion is onnxruntime-webgpu's, which trails onnxruntime's.
 	// dcide asks for C API 18, which every release since 1.18 serves.
 	webgpuVersion = "1.27.0"
@@ -31,15 +29,158 @@ const (
 	pyTag = "cp312"
 )
 
-// cpuFiles are what a CPU run needs; gpuFiles are fetched only for CUDA.
-var (
-	cpuFiles = []string{
-		"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
-		"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
-		"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE",
-	}
-	gpuFiles = []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"}
-)
+// decisionDefault is the decision model used unless another is chosen.
+const decisionDefault = "d1-2B"
+
+// d1Common are the small files every d1-family repo carries.
+var d1Common = []string{"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE"}
+
+// decisionVariants are the decision models questions may be asked of. cpu
+// is what a CPU run needs; gpu is fetched only for CUDA, in place of the
+// CPU decoder.
+var decisionVariants = map[string]assets.DecisionVariant{
+	// d1-2B (LFM3-VL, lfm1.0) as LiquidAI exports it.
+	"d1-2B": {
+		Label: "d1-2B: LiquidAI, 2B, text, pictures and video (the default)", Family: assets.FamilyD1,
+		Repo: "LiquidAI/d1-2B-ONNX", Revision: "2fd61486312020c30a1e3aa5aa677424672b2b37", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video},
+		Graphs:     assets.Graphs{Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx", Vision: "onnx/vision_encoder_q8.onnx"},
+		CPU: append([]string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+		}, d1Common...),
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
+	// d1-Omni-2B (LFM3-Omni, lfm1.0) as LiquidAI exports it: d1-2B's decoder
+	// inputs plus audio_features, and an audio encoder over 16 kHz log-mel.
+	"d1-omni-2B": {
+		Label: "d1-Omni-2B: LiquidAI, 2B, text, pictures, video and sound heard directly", Family: assets.FamilyD1,
+		Repo: "LiquidAI/d1-Omni-2B-ONNX", Revision: "1b702520237e41b5e9d8bbbb128c84e5becd0b19", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video, assets.Audio},
+		Graphs: assets.Graphs{
+			Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx",
+			Vision: "onnx/vision_encoder_q8.onnx", Audio: "onnx/audio_encoder.onnx",
+		},
+		CPU: append([]string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+			"onnx/audio_encoder.onnx", "onnx/audio_encoder.onnx_data",
+		}, d1Common...),
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
+	// d1-omni-600M (lfm1.0) as onnx-community exports it: a bidirectional
+	// LFM2.5 encoder that scores each option's <|mask|>, after a prefix of
+	// picture (LFM2-VL tiles through SigLIP2) or sound (raw 16 kHz samples)
+	// embeddings. Its 8-bit decision graph, fed by the fp16 token embedding,
+	// which keeps to PyTorch's answers where the 8-bit one does not.
+	"d1-omni-600M": {
+		Label: "d1-omni-600M: LiquidAI, 0.6B, text, pictures and sound heard directly, quick (choice, score, noul)", Family: assets.FamilyOmni,
+		Repo: "onnx-community/d1-omni-600M-ONNX", Revision: "4ebc1b97bf1477485371c79d1cf8d5e4e8eebfa0", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Audio}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{
+			Decoder: "onnx/decision_quantized.onnx", Embed: "onnx/embed_tokens_fp16.onnx",
+			Vision: "onnx/vision_encoder_fp16.onnx", Audio: "onnx/audio_encoder_quantized.onnx",
+		},
+		CPU: []string{
+			"onnx/decision_quantized.onnx", "onnx/decision_quantized.onnx_data",
+			"onnx/embed_tokens_fp16.onnx", "onnx/embed_tokens_fp16.onnx_data",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"onnx/audio_encoder_quantized.onnx", "onnx/audio_encoder_quantized.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "config.json", "preprocessor_config.json", "LICENSE",
+		},
+	},
+	// kev-0.6b and kev-4b (Apache-2.0), Jared Palmer's Qwen3 kev, as
+	// onnx-community exports them: the block-causal mask derived in-graph
+	// from the delimiters, a logit for every token read at each </opt>.
+	// The q4 graphs; the q4f16 ones return float16.
+	"kev-0.6b": {
+		Label: "kev-0.6b: Jared Palmer, 0.6B, text only, quick (choice, score, noul)", Family: assets.FamilyKev,
+		Repo: "onnx-community/kev-0.6b-ONNX", Revision: "5a827091b3d58fe4fdfc02a5a5b2ce364047d678", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4f16.onnx"},
+		CPU:    []string{"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json", "config.json"},
+		GPU:    []string{"onnx/model_q4f16.onnx", "onnx/model_q4f16.onnx_data"},
+	},
+	// clef-flash (Apache-2.0): Cloudflare's 9B joint schema model, from
+	// Ollaya's fp32 graph quantized to 4 and 8 bits by
+	// internal/tools/quantize/export_clef_flash.py.
+	"clef-flash": {
+		Label: "clef-flash: Cloudflare, 9B, text only, slow on a CPU (choice, score, noul)", Family: assets.FamilyClef,
+		Repo: "billytesterman/clef-flash-dcide-ONNX", Revision: "2ae717e8bb5771b05dd54ad54a8cc4157aea3a17", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json",
+			"decision.json", "calibration.json", "LICENSE",
+		},
+	},
+	// VLX-Decide-1.0-2B (OmAI Model License v1.0: commercial use only below
+	// US$10M annual revenue): its text path, exported from onnx-community's
+	// Qwen3.5-2B graph with noncausal attention and VLX's readouts by
+	// internal/tools/quantize/export_vlx_decide.py.
+	"vlx-decide-2b": {
+		Label:  "VLX-Decide-1.0-2B: OmAI, 2B, pictures and video (choice, score, noul; commercial use under US$10M revenue)",
+		Family: assets.FamilyVLX,
+		Repo:   "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX", Revision: "3b5de8af851d70554e63630fc447df502260b079",
+		License:    "other (OmAI Model License v1.0)",
+		Modalities: []string{assets.Text, assets.Image, assets.Video}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", Vision: "onnx/vision_encoder_fp16.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "decision_config.json", "config.json", "LICENSE", "NOTICE",
+		},
+	},
+	"kev-4b": {
+		Label: "kev-4b: Jared Palmer, 4B, text only (choice, score, noul)", Family: assets.FamilyKev,
+		Repo: "onnx-community/kev-4b-ONNX", Revision: "195bdf73096df2bca7150223c9279af7893163c4", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4f16.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "onnx/model_q4.onnx_data_1", "onnx/model_q4.onnx_data_2",
+			"tokenizer.json", "tokenizer_config.json", "config.json",
+		},
+		GPU: []string{
+			"onnx/model_q4f16.onnx", "onnx/model_q4f16.onnx_data", "onnx/model_q4f16.onnx_data_1", "onnx/model_q4f16.onnx_data_2",
+		},
+	},
+	// Julia-1 (Apache-2.0) as SupersonicLabs exports it: an mmBERT encoder
+	// that scores each option's <mask> marker, one question a pass.
+	"julia-1": {
+		Label: "Julia-1: Supersonic Labs, 150M, text only, quick (choice, score, noul)", Family: assets.FamilyJulia,
+		Repo: "SupersonicLabs/Julia-1-ONNX", Revision: "82a2fadf8fccfccdc5fd4e1009ba8f1a265eb7a8", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "model.onnx"},
+		CPU:    []string{"model.onnx", "model.onnx.data", "tokenizer.json", "tokenizer_config.json"},
+	},
+	// GLiNER2.5-Decide (Apache-2.0) as onnx-community exports it: a
+	// DeBERTa-v3-large encoder over gliner2's classification schemas. Its
+	// fp16 graph, which keeps to PyTorch's answers; the q4 ones flip close
+	// calls.
+	"gliner2.5-decide": {
+		Label: "GLiNER2.5-Decide: fastino, 0.4B, text only, quick (choice, score, noul)", Family: assets.FamilyGLiNER,
+		Repo: "onnx-community/GLiNER2.5-Decide-ONNX", Revision: "18271032588167fe9a3fbb8c5a4900b1231f8119", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_fp16.onnx"},
+		CPU:    []string{"onnx/model_fp16.onnx", "onnx/model_fp16.onnx_data", "tokenizer.json", "config.json", "tokenizer_config.json"},
+	},
+	// d1-3B (LFM2.5-VL, lfm1.0), exported to d1-2B's decoder contract by
+	// internal/tools/quantize/export_d1_3b.py: pictures as LFM2-VL tiles
+	// (d1_vision in its config.json), no video, no calibration release.
+	"d1-3B": {
+		Label: "d1-3B: LiquidAI, 3B, text and pictures (the previous generation)", Family: assets.FamilyD1,
+		Repo: "billytesterman/d1-3B-dcide-ONNX", Revision: "f1aa15e1b4559e5f2d04fd385b5ce264349a9887", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image},
+		Questions:  []string{"noul", "choice", "score"},
+		Graphs:     assets.Graphs{Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx", Vision: "onnx/vision_encoder_q8.onnx"},
+		CPU: []string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+			"tokenizer.json", "config.json", "processor_config.json", "LICENSE",
+		},
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
+}
 
 // asrDefault is the speech model used unless another is chosen.
 const asrDefault = "cohere-transcribe-2"
@@ -173,14 +314,14 @@ func pickWheel(r pypiRelease, name string, tags []string, needPy bool) (assets.W
 
 func lock(ctx context.Context, out string) error {
 	l := assets.Lock{}
-	l.Model.Repo, l.Model.Revision = modelRepo, modelRevision
-	l.Model.CPU, l.Model.GPU = cpuFiles, gpuFiles
-	l.Model.Files = map[string]assets.File{}
-
-	all := append(append([]string(nil), cpuFiles...), gpuFiles...)
-	var err error
-	if l.Model.Files, err = pinRepo(ctx, modelRepo, modelRevision, all); err != nil {
-		return err
+	l.Decision.Default, l.Decision.Variants = decisionDefault, map[string]assets.DecisionVariant{}
+	for name, v := range decisionVariants {
+		files, err := pinRepo(ctx, v.Repo, v.Revision, append(append([]string(nil), v.CPU...), v.GPU...))
+		if err != nil {
+			return err
+		}
+		v.Files = files
+		l.Decision.Variants[name] = v
 	}
 	l.ASR.Default, l.ASR.Variants = asrDefault, map[string]assets.ASRVariant{}
 	for name, v := range asrVariants {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -258,7 +259,7 @@ func (w *window) menus() {
 	help.AddCommand(tk.Lbl("Keyboard shortcuts"), tk.Accelerator("F1"), tk.Command(func() { w.showShortcuts() }))
 	help.AddCommand(tk.Lbl("About dcide"), tk.Command(func() {
 		tk.MessageBox(tk.Title("About dcide"), tk.Msg("dcide "+w.app.Version),
-			tk.Detail("Typed questions about text, pictures, video and sound, answered on this machine by LiquidAI's d1-2B; sound written down by Cohere Transcribe 2.\n\nEverything here is also on the command line: dcide --help."))
+			tk.Detail("Typed questions about text, pictures, video and sound, answered on this machine by a decision model (LiquidAI's d1-2B unless another is picked); sound heard by d1-Omni-2B, or written down by Cohere Transcribe 2 for the others.\n\nEverything here is also on the command line: dcide --help."))
 	}))
 	bar.AddCascade(tk.Lbl("Help"), tk.Underline(0), tk.Mnu(help))
 	tk.App.Configure(tk.Mnu(bar))
@@ -401,18 +402,18 @@ func (w *window) closeAsker() {
 	w.local = ""
 }
 
-// watchModel follows this process's d1-2B as it downloads and loads.
+// watchModel follows this process's decision model as it downloads and loads.
 func (w *window) watchModel() {
 	t := &throttle{}
 	d1.Watch(func(s d1.Status) {
 		var msg string
 		switch s.State {
 		case d1.StateFetching:
-			msg = fmt.Sprintf("Downloading d1-2B: %s %s", filepath.Base(s.File), progressText(s.Done, s.Total))
+			msg = fmt.Sprintf("Downloading %s: %s %s", w.modelName(), filepath.Base(s.File), progressText(s.Done, s.Total))
 		case d1.StateLoading:
-			msg = "Loading d1-2B…"
+			msg = "Loading " + w.modelName() + "…"
 		case d1.StateError:
-			msg = "d1-2B did not load"
+			msg = w.modelName() + " did not load"
 		default:
 			t.do(func() { w.refreshStatus() })
 			return
@@ -435,11 +436,18 @@ func (w *window) refreshStatus() {
 				if st.Info != nil {
 					dev = st.Info.Device
 				}
-				w.statusModel.Configure(tk.Txt(fmt.Sprintf("● Loaded model (daemon pid %d): %s on %s", st.PID, st.State, dev)))
+				name := st.Options.Model
+				if st.Info != nil && st.Info.Model != "" {
+					name = st.Info.Model
+				}
+				if name == "" {
+					name = assets.DefaultDecision()
+				}
+				w.statusModel.Configure(tk.Txt(fmt.Sprintf("● Loaded model (daemon pid %d): %s, %s on %s", st.PID, name, st.State, dev)))
 			case local != "":
-				w.statusModel.Configure(tk.Txt("● d1-2B loaded in this window, on " + local))
+				w.statusModel.Configure(tk.Txt("● " + w.modelName() + " loaded in this window, on " + local))
 			default:
-				w.statusModel.Configure(tk.Txt("○ d1-2B not loaded: the first question loads it"))
+				w.statusModel.Configure(tk.Txt("○ " + w.modelName() + " not loaded: the first question loads it"))
 			}
 		})
 	}()
@@ -476,4 +484,13 @@ func progressText(done, total int64) string {
 // statusRunf shows what the last run did.
 func (w *window) statusRunf(format string, args ...any) {
 	w.statusRun.Configure(tk.Txt(strings.TrimSpace(fmt.Sprintf(format, args...))))
+}
+
+// modelName is the decision model this window asks.
+func (w *window) modelName() string {
+	name, _, err := assets.DecisionVariantOf(w.prefs.settings().D1.Model)
+	if err != nil {
+		return "the decision model"
+	}
+	return name
 }

@@ -13,7 +13,6 @@ import (
 	tk "modernc.org/tk9.0"
 
 	"github.com/xen0bit/dcide/internal/d1/prompt"
-	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/session"
 )
@@ -85,7 +84,7 @@ func (a *askView) curl(served string) (cmds, notes []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	head := prompt.Object{{Key: "model", Value: daemon.ModelID}}
+	head := prompt.Object{{Key: "model", Value: a.w.modelName()}}
 	tail := prompt.Object{{Key: "score_readout", Value: a.readout.Textvariable()}}
 	if s := strings.TrimSpace(a.abstain.Textvariable()); s != "" {
 		v, err := atof(s)

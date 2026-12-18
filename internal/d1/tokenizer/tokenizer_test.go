@@ -1,6 +1,8 @@
 package tokenizer
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -100,5 +102,50 @@ func itoa(n int) string {
 func TestRefusesOtherPipelines(t *testing.T) {
 	if _, err := Parse([]byte(`{"model":{"type":"WordPiece"}}`)); err == nil {
 		t.Fatal("parsed a WordPiece tokenizer")
+	}
+}
+
+// TestFamilies checks the other decision models' tokenizers (pipeline.go)
+// against tokenizers itself (internal/tools/d1fixtures/tokenizer_families.py).
+// d1-3B's runs everywhere, built from d1-2B's; the others need their
+// tokenizer.json files in DCIDE_TEST_TOKENIZERS, as NAME.json.
+func TestFamilies(t *testing.T) {
+	var fx map[string][]struct {
+		Text string  `json:"text"`
+		IDs  []int32 `json:"ids"`
+	}
+	testdata.Load(t, "tokenizer_families.json", &fx)
+	dir := os.Getenv("DCIDE_TEST_TOKENIZERS")
+	for name, cases := range fx {
+		t.Run(name, func(t *testing.T) {
+			var raw []byte
+			if name == "d1-3B" {
+				raw = testdata.D13BTokenizerJSON(t)
+			} else {
+				if dir == "" {
+					t.Skip("set DCIDE_TEST_TOKENIZERS to a folder of NAME.json tokenizers")
+				}
+				var err error
+				if raw, err = os.ReadFile(filepath.Join(dir, name+".json")); err != nil {
+					t.Skip(err)
+				}
+			}
+			tok, err := Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad := 0
+			for _, c := range cases {
+				if got := tok.Encode(c.Text); !slices.Equal(got, c.IDs) {
+					bad++
+					if bad <= 5 {
+						t.Errorf("%.60q:\n got %v\nwant %v", c.Text, got, c.IDs)
+					}
+				}
+			}
+			if bad > 0 {
+				t.Errorf("%d of %d texts differ", bad, len(cases))
+			}
+		})
 	}
 }

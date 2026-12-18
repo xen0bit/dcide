@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 )
 
@@ -27,6 +28,10 @@ type Model struct {
 	DelayOf func(state any) time.Duration
 	// Fail, when it returns an error for a state, makes Ask fail with it.
 	Fail func(state any) error
+	// Name and Modalities stand in for the model's: unset, those of the
+	// model it was opened as (d1-2B's by default).
+	Name       string
+	Modalities []string
 
 	mu          sync.Mutex
 	inFlight    int
@@ -138,7 +143,19 @@ func share(i, n int, top float64) float64 {
 
 // Info says the fake runs on "fake".
 func (m *Model) Info() d1.Info {
-	return d1.Info{Repo: "fake", Revision: "fake", Variant: "fake", Device: "fake", ModelSource: "fake", Calibrated: true}
+	name, mods := m.Name, m.Modalities
+	if name == "" || mods == nil {
+		n, v, err := assets.DecisionVariantOf(m.options.Model)
+		if err == nil {
+			if name == "" {
+				name = n
+			}
+			if mods == nil {
+				mods = v.Modalities
+			}
+		}
+	}
+	return d1.Info{Model: name, Repo: "fake", Revision: "fake", Variant: "fake", Device: "fake", ModelSource: "fake", Calibrated: true, Modalities: mods}
 }
 
 // Close marks the fake closed.

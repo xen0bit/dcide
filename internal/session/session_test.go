@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -43,7 +44,7 @@ func TestLocalAskerLoadsOnceAndLogs(t *testing.T) {
 		opens++
 		return fakeOpen(ctx, o)
 	}}
-	h := Hooks{Log: func(f string, a ...any) { logged = append(logged, f) }}
+	h := Hooks{Log: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
 	a, err := NewAsker(context.Background(), Settings{Daemon: DaemonNever, Verbose: true}, op, h)
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +113,40 @@ func TestCompatibleOnlyChecksExplicitSettings(t *testing.T) {
 	}
 	if err := Compatible(st, d1.Options{Device: "CPU"}, map[string]bool{"device": true}); err != nil {
 		t.Errorf("same device, other case: %v", err)
+	}
+}
+
+func TestCompatibleModel(t *testing.T) {
+	explicit := map[string]bool{"model": true}
+	omni := &daemon.Status{Protocol: daemon.ProtocolVersion, State: daemon.StateReady, Options: daemon.ModelOptions{Model: "d1-omni-2B"}}
+	old := &daemon.Status{Protocol: daemon.ProtocolVersion, State: daemon.StateReady} // held d1-2B, unnamed
+	if err := Compatible(omni, d1.Options{Model: "d1-2B"}, nil); err != nil {
+		t.Errorf("a model not asked for by name refused: %v", err)
+	}
+	if err := Compatible(omni, d1.Options{Model: "D1-Omni-2B"}, explicit); err != nil {
+		t.Errorf("the same model: %v", err)
+	}
+	if err := Compatible(omni, d1.Options{}, explicit); err == nil || !strings.Contains(err.Error(), "is d1-omni-2B, not d1-2B") {
+		t.Errorf("another model: %v", err)
+	}
+	if err := Compatible(old, d1.Options{Model: "d1-2B"}, explicit); err != nil {
+		t.Errorf("an older daemon holding d1-2B: %v", err)
+	}
+	if err := Compatible(old, d1.Options{Model: "gpt"}, explicit); err == nil {
+		t.Error("an unknown model accepted")
+	}
+}
+
+func TestReadAs(t *testing.T) {
+	var o input.Options
+	ReadAs(&o, "d1-omni-2B")
+	if !o.Hear || o.Blind || o.Model != "d1-omni-2B" {
+		t.Errorf("omni: %+v", o)
+	}
+	o = input.Options{}
+	ReadAs(&o, "")
+	if o.Hear || o.Blind || o.Model != "d1-2B" {
+		t.Errorf("default: %+v", o)
 	}
 }
 
