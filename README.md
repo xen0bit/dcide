@@ -93,6 +93,9 @@ run, what each reads, its size and whether it is downloaded:
 |---|---|---|---|
 | `d1-2B` (default) | text, pictures, video | 1.8 GB | [LiquidAI/d1-2B-ONNX](https://huggingface.co/LiquidAI/d1-2B-ONNX), lfm1.0 |
 | `d1-omni-2B` | text, pictures, video, sound | 2.3 GB | [LiquidAI/d1-Omni-2B-ONNX](https://huggingface.co/LiquidAI/d1-Omni-2B-ONNX), lfm1.0 |
+| `d1-3B` | text, pictures | 3.1 GB | [billytesterman/d1-3B-dcide-ONNX](https://huggingface.co/billytesterman/d1-3B-dcide-ONNX), lfm1.0: LiquidAI/d1-3B exported to d1-2B's graphs |
+| `julia-1` | text: choice, score, noul | 0.6 GB | [SupersonicLabs/Julia-1-ONNX](https://huggingface.co/SupersonicLabs/Julia-1-ONNX), Apache-2.0 |
+| `gliner2.5-decide` | text: choice, score, noul | 0.8 GB | [onnx-community/GLiNER2.5-Decide-ONNX](https://huggingface.co/onnx-community/GLiNER2.5-Decide-ONNX), Apache-2.0 |
 
 ```bash
 dcide -m d1-omni-2B -f call.wav "Is the caller asking for a refund?"   # one call
@@ -104,7 +107,10 @@ DCIDE_MODEL=d1-omni-2B dcide ...     # the environment beats the saved choice; -
 A model that hears sound (`d1-omni-2B`) is given sound files and videos'
 sound tracks as they are, with no speech model and no transcript in
 between. A model that reads text only refuses pictures, and reads a video as
-its sound track; a question type a model does not answer is refused. `dcide load --model NAME` keeps
+its sound track, as `d1-3B` does a video; a question type a model does not
+answer is refused. `julia-1` and `gliner2.5-decide` are small encoders,
+quick on a CPU, that answer only choice, score and noul questions, without
+calibration. `dcide load --model NAME` keeps
 another model loaded; a call that asks for another `--model` than the
 loaded one is refused rather than answered by the wrong model.
 

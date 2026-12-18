@@ -179,6 +179,9 @@ type Model struct {
 	// SigLIP2 tiles, and no video.
 	lfm2 *vision.LFM2
 	aud  *ort.Session // nil for a model that hears no sound
+	// marker is set for a model that scores option markers (Julia-1,
+	// GLiNER2) rather than d1's packed rows.
+	marker markerFamily
 	// audioInput says the decoder takes audio_features, which must then be
 	// given even when there is no sound.
 	audioInput bool
@@ -360,8 +363,14 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 			return nil, err
 		}
 	}
+	var marker markerFamily
 	if model.Pin.Family != assets.FamilyD1 {
-		return nil, fmt.Errorf("%s is a %s model, which this dcide cannot run", model.Name, model.Pin.Family)
+		if marker, err = newMarkerFamily(model.Pin.Family, tok); err != nil {
+			return nil, fmt.Errorf("%s: %w", model.Name, err)
+		}
+		if marker == nil {
+			return nil, fmt.Errorf("%s is a %s model, which this dcide cannot run", model.Name, model.Pin.Family)
+		}
 	}
 	dec, err := lib.NewSession(ort.ModelSource{Path: model.Path(model.Decoder())}, so)
 	if err != nil {
@@ -371,6 +380,7 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		builder:    prompt.NewBuilder(tok, cfg),
 		cal:        cal,
 		dec:        dec,
+		marker:     marker,
 		audioInput: model.Audio() != "",
 		info: Info{
 			Model: model.Name, Label: model.Pin.Label,

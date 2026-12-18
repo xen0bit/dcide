@@ -68,6 +68,26 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		}, d1Common...),
 		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
 	},
+	// Julia-1 (Apache-2.0) as SupersonicLabs exports it: an mmBERT encoder
+	// that scores each option's <mask> marker, one question a pass.
+	"julia-1": {
+		Label: "Julia-1: Supersonic Labs, 150M, text only, quick (choice, score, noul)", Family: assets.FamilyJulia,
+		Repo: "SupersonicLabs/Julia-1-ONNX", Revision: "82a2fadf8fccfccdc5fd4e1009ba8f1a265eb7a8", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "model.onnx"},
+		CPU:    []string{"model.onnx", "model.onnx.data", "tokenizer.json", "tokenizer_config.json"},
+	},
+	// GLiNER2.5-Decide (Apache-2.0) as onnx-community exports it: a
+	// DeBERTa-v3-large encoder over gliner2's classification schemas. Its
+	// fp16 graph, which keeps to PyTorch's answers; the q4 ones flip close
+	// calls.
+	"gliner2.5-decide": {
+		Label: "GLiNER2.5-Decide: fastino, 0.4B, text only, quick (choice, score, noul)", Family: assets.FamilyGLiNER,
+		Repo: "onnx-community/GLiNER2.5-Decide-ONNX", Revision: "18271032588167fe9a3fbb8c5a4900b1231f8119", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_fp16.onnx"},
+		CPU:    []string{"onnx/model_fp16.onnx", "onnx/model_fp16.onnx_data", "tokenizer.json", "config.json", "tokenizer_config.json"},
+	},
 	// d1-3B (LFM2.5-VL, lfm1.0), exported to d1-2B's decoder contract by
 	// internal/tools/quantize/export_d1_3b.py: pictures as LFM2-VL tiles
 	// (d1_vision in its config.json), no video, no calibration release.

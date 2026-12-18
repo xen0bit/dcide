@@ -108,6 +108,9 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 			return nil, fmt.Errorf("%w: %s does not answer %s questions (%s)", ErrUnsupported, m.info.Model, q.Question.Type, q.Name)
 		}
 	}
+	if m.marker != nil {
+		return m.askMarkers(ctx, req, start)
+	}
 	if prompt.NeedsOneImage(req.Questions) && images != 1 {
 		return nil, fmt.Errorf("a box or boxes question reads exactly one picture in Media; this request has %d", images)
 	}

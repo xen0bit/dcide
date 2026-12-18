@@ -80,6 +80,7 @@ type ElementType int
 
 const (
 	Float32 ElementType = 1
+	Bool    ElementType = 9
 	Int32   ElementType = 6
 	Int64   ElementType = 7
 )
@@ -90,18 +91,21 @@ func (t ElementType) size() uintptr {
 		return 4
 	case Int64:
 		return 8
+	case Bool:
+		return 1
 	}
 	return 0
 }
 
 // Tensor is a dense tensor handed to or returned by a run. Exactly one of F32,
-// I32 and I64 holds the data, matching Type.
+// I32, I64 and B holds the data, matching Type.
 type Tensor struct {
 	Type  ElementType
 	Shape []int64
 	F32   []float32
 	I32   []int32
 	I64   []int64
+	B     []bool
 }
 
 // F32Tensor and I64Tensor build input tensors; they panic when the data does
@@ -120,6 +124,12 @@ func I64Tensor(data []int64, shape ...int64) Tensor {
 func I32Tensor(data []int32, shape ...int64) Tensor {
 	mustFill(len(data), shape)
 	return Tensor{Type: Int32, Shape: shape, I32: data}
+}
+
+// BoolTensor builds a bool input tensor, as I64Tensor does.
+func BoolTensor(data []bool, shape ...int64) Tensor {
+	mustFill(len(data), shape)
+	return Tensor{Type: Bool, Shape: shape, B: data}
 }
 
 func mustFill(n int, shape []int64) {
@@ -523,6 +533,9 @@ func (s *Session) Run(ctx context.Context, inputs map[string]Tensor, outputs []s
 		case Int64:
 			data, count = ptrOf(t.I64), len(t.I64)
 			keep = append(keep, t.I64)
+		case Bool:
+			data, count = ptrOf(t.B), len(t.B)
+			keep = append(keep, t.B)
 		default:
 			return nil, fmt.Errorf("input %s: unsupported element type %d", name, t.Type)
 		}
@@ -633,6 +646,8 @@ func (l *Library) readTensor(v uintptr) (Tensor, error) {
 		t.I32 = append([]int32(nil), unsafe.Slice((*int32)(toPointer(data)), n)...)
 	case Int64:
 		t.I64 = append([]int64(nil), unsafe.Slice((*int64)(toPointer(data)), n)...)
+	case Bool:
+		t.B = append([]bool(nil), unsafe.Slice((*bool)(toPointer(data)), n)...)
 	default:
 		return Tensor{}, fmt.Errorf("unsupported element type %d", typ)
 	}

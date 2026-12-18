@@ -373,6 +373,9 @@ func (m *modelsView) modelChanged() {
 			continue
 		}
 		notes := []string{"reads " + strings.Join(r.Modalities, ", ")}
+		if len(r.Questions) > 0 {
+			notes = append(notes, "answers "+strings.Join(r.Questions, ", ")+" questions")
+		}
 		if r.Selected {
 			notes = append(notes, "in use")
 		}

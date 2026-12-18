@@ -24,6 +24,14 @@ const (
 	// returns logits at the answer slots, with a vision encoder beside it and,
 	// for an omni model, an audio encoder.
 	FamilyD1 = "d1"
+	// FamilyJulia is SupersonicLabs' Julia-1: an encoder that reads one
+	// question, its options behind <mask> markers, and the state, and returns
+	// a logit per marker.
+	FamilyJulia = "julia"
+	// FamilyGLiNER is fastino's GLiNER2 classification path: an encoder that
+	// reads every question as a schema of [L] label markers ahead of the
+	// state's words, and returns a logit per marker.
+	FamilyGLiNER = "gliner2"
 )
 
 // Graphs name a variant's ONNX graphs. An empty name is a graph the variant
