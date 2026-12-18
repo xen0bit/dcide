@@ -137,6 +137,7 @@ func (a *askView) apply(s *session.Saved) error {
 	a.in.start.Configure(tk.Textvariable(fmtNum(in.Start)))
 	a.in.end.Configure(tk.Textvariable(fmtNum(in.End)))
 	setCheck(a.in.noAudio, in.NoAudio)
+	a.in.showSelected() // a video's frames, between the times opened
 	a.in.showMode()
 	a.in.check()
 	a.perFile, a.last, a.lastErr, a.lastQs, a.lastSrc = nil, nil, nil, nil, nil

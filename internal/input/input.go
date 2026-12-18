@@ -321,14 +321,9 @@ func isSoundOnly(data []byte) bool {
 // videoFile samples a video file as d1 reads video: two frames a second
 // between Start and End, at least four and at most 768, decoded in Go.
 func videoFile(path string, o Options) (d1.Media, error) {
-	c, err := video.Open(filepath.Clean(path))
+	frames, _, err := SampleVideo(path, o.Start, o.End)
 	if err != nil {
 		return d1.Media{}, err
-	}
-	defer func() { _ = c.Close() }()
-	frames, err := c.Sample(o.Start, o.End)
-	if err != nil {
-		return d1.Media{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	m := d1.Media{Times: make([]float64, 0, len(frames))}
 	for _, f := range frames {
@@ -336,6 +331,24 @@ func videoFile(path string, o Options) (d1.Media, error) {
 		m.Times = append(m.Times, f.Time)
 	}
 	return m, nil
+}
+
+// SampleVideo reads the frames of a video file that a question about it
+// reads, between start and end seconds (end 0 is the end): the same frames,
+// at the same size, as Load hands the model, which is how the GUI shows
+// them. Each frame's Time counts from the first, which is shown at from
+// seconds into the clip.
+func SampleVideo(path string, start, end float64) (frames []video.Frame, from float64, err error) {
+	c, err := video.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = c.Close() }()
+	frames, err = c.Sample(start, end)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return frames, c.FirstAt(start), nil
 }
 
 // videoBytes decodes a video that arrived as bytes (on stdin), and its

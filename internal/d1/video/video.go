@@ -120,7 +120,7 @@ type Frame struct {
 // at most 768 - each resized by vision.VideoSize. Times are seconds from
 // start.
 func (c *Clip) Sample(start, end float64) ([]Frame, error) {
-	lo := sort.SearchFloat64s(c.times, start-1e-9)
+	lo := c.first(start)
 	hi := len(c.times)
 	if end > 0 {
 		hi = sort.SearchFloat64s(c.times, end-1e-9)
@@ -153,6 +153,19 @@ func (c *Clip) Sample(start, end float64) ([]Frame, error) {
 		frames[i].Time -= t0
 	}
 	return frames, nil
+}
+
+// first is the presentation-order index of the first frame shown at or
+// after start seconds.
+func (c *Clip) first(start float64) int { return sort.SearchFloat64s(c.times, start-1e-9) }
+
+// FirstAt is when the first frame Sample(start, ...) reads is shown, in
+// seconds from the clip's first frame: Sample's times count from it.
+func (c *Clip) FirstAt(start float64) float64 {
+	if lo := c.first(start); lo < len(c.times) {
+		return c.times[lo]
+	}
+	return c.info.Duration
 }
 
 // Frames decodes the frames at the given presentation-order indices, in
