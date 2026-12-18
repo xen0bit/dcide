@@ -2,6 +2,63 @@
   "decision": {
     "default": "d1-2B",
     "variants": {
+      "clef-flash": {
+        "label": "clef-flash: Cloudflare, 9B, text only, slow on a CPU (choice, score, noul)",
+        "family": "clef",
+        "repo": "billytesterman/clef-flash-dcide-ONNX",
+        "revision": "2ae717e8bb5771b05dd54ad54a8cc4157aea3a17",
+        "license": "apache-2.0",
+        "modalities": [
+          "text"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/model_q4.onnx"
+        },
+        "cpu": [
+          "onnx/model_q4.onnx",
+          "onnx/model_q4.onnx_data",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "decision.json",
+          "calibration.json",
+          "LICENSE"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
+            "size": 11544
+          },
+          "calibration.json": {
+            "sha256": "16180173d812d1f3a051e4eb8f858df495ccfcf15719e875719e8136c97bcfd0",
+            "size": 165
+          },
+          "decision.json": {
+            "sha256": "b6cb9019405112b7a5f27d58a1f35e5df8617b2a8c57802fa146c12564f94b3e",
+            "size": 2682
+          },
+          "onnx/model_q4.onnx": {
+            "sha256": "f63145d6b15858bc0bb90664aa7d9cc9e3210d54f2b77c6c98cc4a03fbd110a0",
+            "size": 11446644
+          },
+          "onnx/model_q4.onnx_data": {
+            "sha256": "eeab3c87622fc7a01d8309dcb03d6754d81cbc016b93302359148297f3d17ff4",
+            "size": 10658008258
+          },
+          "tokenizer.json": {
+            "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+            "size": 19989325
+          },
+          "tokenizer_config.json": {
+            "sha256": "91a08f825d370d085d692e04cf117cdd7faad7bf18e996f1e6031b6dab03db72",
+            "size": 1075
+          }
+        }
+      },
       "d1-2B": {
         "label": "d1-2B: LiquidAI, 2B, text, pictures and video (the default)",
         "family": "d1",
@@ -84,7 +141,7 @@
         "label": "d1-3B: LiquidAI, 3B, text and pictures (the previous generation)",
         "family": "d1",
         "repo": "billytesterman/d1-3B-dcide-ONNX",
-        "revision": "9e36a6bc392008f449b131dd28c7230eefd366fd",
+        "revision": "f1aa15e1b4559e5f2d04fd385b5ce264349a9887",
         "license": "lfm1.0",
         "modalities": [
           "text",
@@ -124,20 +181,20 @@
             "size": 2935
           },
           "onnx/decoder_q4.onnx": {
-            "sha256": "dd3d60f352ba4b4b75bd6aafcc9ecf1171f5fc4bba62c40a5a67b33a646ef261",
-            "size": 455613
+            "sha256": "e79edc6fcca3458be564d8f5b897c189a5b2162a93e97ef6a1ef1eb40c36a69e",
+            "size": 455311
           },
           "onnx/decoder_q4.onnx_data": {
-            "sha256": "ca60fe4c9d81281a6648158c86a3f173ebd4a5048ff069e4504cdd051cc3fdde",
-            "size": 2777341952
+            "sha256": "9be082c8f80e2e62ac28c2578b209ba52c6412fbcd65bd94f320aa2751fc6f9d",
+            "size": 2741231616
           },
           "onnx/decoder_q4f16.onnx": {
-            "sha256": "a37c6af6ea512b2f232da09c4aec8a341c2cade4d58c29f3e659d4d5c8ab5027",
-            "size": 454830
+            "sha256": "9a4cf8db4f8a48bd1d862430c403d88c4deac1493073c558e017a4cc5cf95369",
+            "size": 454791
           },
           "onnx/decoder_q4f16.onnx_data": {
-            "sha256": "552e39d9d7fdb0b9a85bd74d4c67042a1a59324f9bfad6b9199a4e8350434d73",
-            "size": 2083975168
+            "sha256": "664d270c213b8382c00dda11831919b009ea01ff13119178d456ac52ecdd0ca5",
+            "size": 2555768832
           },
           "onnx/vision_encoder_q8.onnx": {
             "sha256": "3b4767037f313bd32e7df768199e658eb3ffd724736051a05e29898a0b8694f8",
@@ -529,6 +586,68 @@
           "tokenizer_config.json": {
             "sha256": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5",
             "size": 9678
+          }
+        }
+      },
+      "vlx-decide-2b": {
+        "label": "VLX-Decide-1.0-2B: OmAI, 2B, text only (choice, score, noul; commercial use under US$10M revenue)",
+        "family": "vlx",
+        "repo": "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX",
+        "revision": "85a91dde04ccb33b53f64303e768f4d2cd7477f4",
+        "license": "other (OmAI Model License v1.0)",
+        "modalities": [
+          "text"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/model_q4.onnx"
+        },
+        "cpu": [
+          "onnx/model_q4.onnx",
+          "onnx/model_q4.onnx_data",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "decision_config.json",
+          "config.json",
+          "LICENSE",
+          "NOTICE"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "06107eb553776cbdc4d38ee73e595f7053448d0c61e633511768e58e0e2b1e29",
+            "size": 12908
+          },
+          "NOTICE": {
+            "sha256": "75750db61ebd5722f6a8d6c1cb829367fc9fa70cdf3ecf37774a35631763f909",
+            "size": 234
+          },
+          "config.json": {
+            "sha256": "020953e4be586ab6c49eed6f4c1d4edd3105678a3d8f376a516d74c29b650ddb",
+            "size": 3856
+          },
+          "decision_config.json": {
+            "sha256": "11cd155e1259f65237ea93fbf200bdc9e3a1d69a0e34ddce8ebe95a8e4cbcabb",
+            "size": 5611
+          },
+          "onnx/model_q4.onnx": {
+            "sha256": "6e4b23d1eaf9c6f3f8973d43e3ffa079db3324af4dc84f5f9f4d5a30ec5a4753",
+            "size": 864636
+          },
+          "onnx/model_q4.onnx_data": {
+            "sha256": "6255de9ba60f1c90f928dedda0ae5c2de658875d1418dd5835ad4b90f4c43cb1",
+            "size": 1874034688
+          },
+          "tokenizer.json": {
+            "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+            "size": 12807982
+          },
+          "tokenizer_config.json": {
+            "sha256": "49e2b6e395f959f077f1e992b338919c0d4a9732fc6e613995e06557f843500c",
+            "size": 16709
           }
         }
       }

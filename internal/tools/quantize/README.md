@@ -45,13 +45,54 @@ vision encoder beside it:
 uv run export_d1_3b.py --check          # export, quantize, and compare with the tree runner
 ```
 
-The release pinned now was made before a quantizer fix and is 4-bit
-throughout with an fp32 embedding; the script now writes the mix above,
-to be checked and republished. The exported module matches d1-3B's tree
-runner within 6e-6 in log probability; the q4 graphs keep every answer of
-`internal/d1/testdata/reference_d1_3b.json` (within 0.024 on text, 0.08 on
+The exported module matches d1-3B's tree runner within 6e-6 in log
+probability; the q4 graphs keep every answer of
+`internal/d1/testdata/reference_d1_3b.json` (within 0.005 on text, 0.089 on
 a tiled picture). Published at
 [billytesterman/d1-3B-dcide-ONNX](https://huggingface.co/billytesterman/d1-3B-dcide-ONNX).
+
+## `export_clef_flash.py`: clef-flash at 4 and 8 bits
+
+[ollaya-dev/clef](https://huggingface.co/ollaya-dev/clef) exports Cloudflare/clef-flash (a 9B Qwen3.5 backbone and
+its joint schema head) as an fp32 graph that reads Cloudflare's bf16 safetensors by offset. Its authors checked it
+against Cloudflare's code within 4.3e-5. This script streams the backbone's matrices out of the shards one at a time
+and writes them as `MatMulNBits`:
+
+- 4 bits: the MLP's gate and up projections.
+- 8 bits: the rest of the backbone's matrices.
+- bf16 as published: the embeddings, the LM head and the joint head.
+
+```bash
+uv run export_clef_flash.py --graph OLLAYA/flash/model-fp32.onnx --weights CLEF_FLASH_DIR --out OUT
+```
+
+Over `internal/d1/testdata/reference_clef.json` (`internal/tools/d1fixtures/reference_clef.py`), the result is
+within 0.017 of Ollaya's fp32 graph, with no answer changed. It is published at
+[billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX).
+
+## `export_vlx_decide.py`: VLX-Decide-1.0-2B's text path
+
+VLX-Decide is Qwen3.5-2B with noncausal full attention, plus two readouts: a code readout and a pointer over each
+option's last token. The script rewrites onnx-community's Qwen3.5-2B decoder graph, which runs Gated DeltaNet as an
+ONNX `Scan`:
+
+1. Puts in VLX's weights.
+2. Replaces `GroupQueryAttention`, which is causal, with noncausal attention.
+3. Adds the readouts.
+4. Quantizes it with d1-2B's mix, with an 8-bit `GatherBlockQuantized` embedding.
+
+```bash
+uv run export_vlx_decide.py --graph QWEN35_2B/onnx/decoder_model_merged_q4.onnx --weights VLX_DIR --out OUT
+```
+
+Against VLX's own runtime in PyTorch (`internal/tools/d1fixtures/reference_vlx.py`):
+
+- The fp32 graph agrees within 1e-4.
+- The quantized graph agrees within 0.093. It changed one near tie.
+
+It is published at
+[billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX)
+under OmAI's license, which limits commercial use to organizations below US$10M annual revenue.
 
 ## `requant_d1.py`: a smaller d1-2B (shelved)
 

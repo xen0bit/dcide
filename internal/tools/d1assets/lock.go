@@ -100,6 +100,35 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
 		CPU:    []string{"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json", "config.json"},
 	},
+	// clef-flash (Apache-2.0): Cloudflare's 9B joint schema model, from
+	// Ollaya's fp32 graph quantized to 4 and 8 bits by
+	// internal/tools/quantize/export_clef_flash.py.
+	"clef-flash": {
+		Label: "clef-flash: Cloudflare, 9B, text only, slow on a CPU (choice, score, noul)", Family: assets.FamilyClef,
+		Repo: "billytesterman/clef-flash-dcide-ONNX", Revision: "2ae717e8bb5771b05dd54ad54a8cc4157aea3a17", License: "apache-2.0",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json",
+			"decision.json", "calibration.json", "LICENSE",
+		},
+	},
+	// VLX-Decide-1.0-2B (OmAI Model License v1.0: commercial use only below
+	// US$10M annual revenue): its text path, exported from onnx-community's
+	// Qwen3.5-2B graph with noncausal attention and VLX's readouts by
+	// internal/tools/quantize/export_vlx_decide.py.
+	"vlx-decide-2b": {
+		Label:  "VLX-Decide-1.0-2B: OmAI, 2B, text only (choice, score, noul; commercial use under US$10M revenue)",
+		Family: assets.FamilyVLX,
+		Repo:   "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX", Revision: "85a91dde04ccb33b53f64303e768f4d2cd7477f4",
+		License:    "other (OmAI Model License v1.0)",
+		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json",
+			"decision_config.json", "config.json", "LICENSE", "NOTICE",
+		},
+	},
 	"kev-4b": {
 		Label: "kev-4b: Jared Palmer, 4B, text only (choice, score, noul)", Family: assets.FamilyKev,
 		Repo: "onnx-community/kev-4b-ONNX", Revision: "195bdf73096df2bca7150223c9279af7893163c4", License: "apache-2.0",
@@ -135,7 +164,7 @@ var decisionVariants = map[string]assets.DecisionVariant{
 	// (d1_vision in its config.json), no video, no calibration release.
 	"d1-3B": {
 		Label: "d1-3B: LiquidAI, 3B, text and pictures (the previous generation)", Family: assets.FamilyD1,
-		Repo: "billytesterman/d1-3B-dcide-ONNX", Revision: "9e36a6bc392008f449b131dd28c7230eefd366fd", License: "lfm1.0",
+		Repo: "billytesterman/d1-3B-dcide-ONNX", Revision: "f1aa15e1b4559e5f2d04fd385b5ce264349a9887", License: "lfm1.0",
 		Modalities: []string{assets.Text, assets.Image},
 		Questions:  []string{"noul", "choice", "score"},
 		Graphs:     assets.Graphs{Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx", Vision: "onnx/vision_encoder_q8.onnx"},

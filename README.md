@@ -97,6 +97,8 @@ run, what each reads, its size and whether it is downloaded:
 | `d1-omni-600M` | text, pictures, sound: choice, score, noul | 0.8 GB | [onnx-community/d1-omni-600M-ONNX](https://huggingface.co/onnx-community/d1-omni-600M-ONNX), lfm1.0 |
 | `kev-0.6b` | text: choice, score, noul | 0.4 GB | [onnx-community/kev-0.6b-ONNX](https://huggingface.co/onnx-community/kev-0.6b-ONNX), Apache-2.0 |
 | `kev-4b` | text: choice, score, noul | 2.5 GB | [onnx-community/kev-4b-ONNX](https://huggingface.co/onnx-community/kev-4b-ONNX), Apache-2.0 |
+| `clef-flash` | text: choice, score, noul | 10.7 GB | [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX), Apache-2.0: Cloudflare/clef-flash, 4 and 8 bits |
+| `vlx-decide-2b` | text: choice, score, noul | 1.9 GB | [billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX), OmAI Model License: commercial use only below US$10M annual revenue |
 | `julia-1` | text: choice, score, noul | 0.6 GB | [SupersonicLabs/Julia-1-ONNX](https://huggingface.co/SupersonicLabs/Julia-1-ONNX), Apache-2.0 |
 | `gliner2.5-decide` | text: choice, score, noul | 0.8 GB | [onnx-community/GLiNER2.5-Decide-ONNX](https://huggingface.co/onnx-community/GLiNER2.5-Decide-ONNX), Apache-2.0 |
 
@@ -111,12 +113,15 @@ A model that hears sound (`d1-omni-2B`, `d1-omni-600M`) is given sound files and
 sound tracks as they are, with no speech model and no transcript in
 between. A model that reads text only refuses pictures, and reads a video as
 its sound track, as `d1-3B` does a video; a question type a model does not
-answer is refused. `d1-omni-600M`, `kev-*`, `julia-1` and
-`gliner2.5-decide` answer only choice, score and noul questions;
+answer is refused. `d1-omni-600M`, `kev-*`, `clef-flash`,
+`vlx-decide-2b`, `julia-1` and `gliner2.5-decide` answer only choice, score
+and noul questions;
 d1-omni-600M reads pictures or one sound (up to 30 seconds) a request, not
 both. kev's published graphs are 4-bit throughout: they keep its PyTorch
 model's picks on the checks in `internal/d1/testdata`, but move its
-probabilities by up to 0.17. `dcide load --model NAME` keeps
+probabilities by up to 0.17. clef-flash is a 9B model: a request takes
+seconds on a CPU, and its state is at most 4096 tokens with the questions.
+VLX-Decide reads one question a pass, so a request costs a pass a question. `dcide load --model NAME` keeps
 another model loaded; a call that asks for another `--model` than the
 loaded one is refused rather than answered by the wrong model.
 
