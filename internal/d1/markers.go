@@ -22,7 +22,7 @@ import (
 type markerFamily interface {
 	// rows serializes the state and the questions as the family's authors
 	// do, each row one forward pass.
-	rows(state string, qs []prompt.Named) ([]markerRow, error)
+	rows(state any, qs []prompt.Named) ([]markerRow, error)
 	// feeds are a row's graph inputs.
 	feeds(r markerRow) map[string]ort.Tensor
 	// labels are a question's options in marker order.
@@ -32,12 +32,14 @@ type markerFamily interface {
 }
 
 // markerRow is one sequence and its markers; Spans give each question's
-// share of the markers, in order.
+// share of the markers, in order. perToken says the graph returns a logit
+// for every token, read at the markers, rather than one a marker.
 type markerRow struct {
-	ids     []int64
-	markers []int64
-	qtype   int64
-	spans   []markerSpan
+	ids      []int64
+	markers  []int64
+	qtype    int64
+	spans    []markerSpan
+	perToken bool
 }
 
 type markerSpan struct {
@@ -52,6 +54,8 @@ func newMarkerFamily(family string, tok *tokenizer.Tokenizer) (markerFamily, err
 		return newJulia(tok)
 	case assets.FamilyGLiNER:
 		return newGLiNER(tok)
+	case assets.FamilyKev:
+		return newKev(tok)
 	}
 	return nil, nil
 }
@@ -92,11 +96,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 			return nil, fmt.Errorf("%w: %s answers one choice a question, not several (%s)", ErrUnsupported, m.info.Model, q.Name)
 		}
 	}
-	state, err := stateText(req.State)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := m.marker.rows(state, req.Questions)
+	rows, err := m.marker.rows(req.State, req.Questions)
 	if err != nil {
 		return nil, err
 	}
@@ -123,12 +123,23 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 			return nil, m.outOfMemory(err, len(r.ids), "forward pass")
 		}
 		logits, ok := out["logits"]
-		if !ok || len(logits.F32) < len(r.markers) {
+		z := logits.F32
+		if r.perToken {
+			if len(z) != len(r.ids) {
+				return nil, fmt.Errorf("%s returned %d logits for %d tokens", m.info.Model, len(z), len(r.ids))
+			}
+			picked := make([]float32, len(r.markers))
+			for i, at := range r.markers {
+				picked[i] = z[at]
+			}
+			z = picked
+		}
+		if !ok || len(z) < len(r.markers) {
 			return nil, fmt.Errorf("%s returned no logits for its %d markers", m.info.Model, len(r.markers))
 		}
 		off := 0
 		for _, s := range r.spans {
-			probs[s.question] = softmax32(logits.F32[off : off+s.n])
+			probs[s.question] = softmax32(z[off : off+s.n])
 			off += s.n
 		}
 	}
@@ -251,7 +262,11 @@ func (j *julia) labels(q prompt.Question) []string {
 
 var juliaTypes = map[string]int64{prompt.Choice: 0, prompt.Score: 1, prompt.Noul: 2}
 
-func (j *julia) rows(state string, qs []prompt.Named) ([]markerRow, error) {
+func (j *julia) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
+	state, err := stateText(stateValue)
+	if err != nil {
+		return nil, err
+	}
 	if strings.Contains(state, j.maskText) {
 		return nil, fmt.Errorf("the state holds %s, which Julia reserves for its option markers", j.maskText)
 	}
@@ -401,7 +416,11 @@ var glinerWord = func() *regexp.Regexp {
 		`|[^` + pySpace + `]`)
 }()
 
-func (g *gliner) rows(state string, qs []prompt.Named) ([]markerRow, error) {
+func (g *gliner) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
+	state, err := stateText(stateValue)
+	if err != nil {
+		return nil, err
+	}
 	var ids, markers []int64
 	put := func(s string) { ids = append(ids, encode64(g.tok, s)...) }
 	var spans []markerSpan
@@ -450,5 +469,100 @@ func (g *gliner) feeds(r markerRow) map[string]ort.Tensor {
 		"input_ids":        ort.I64Tensor(r.ids, 1, n),
 		"attention_mask":   ort.I64Tensor(ones, 1, n),
 		"marker_positions": ort.I64Tensor(r.markers, 1, k),
+	}
+}
+
+// --- kev ----------------------------------------------------------------------
+
+// kev packs as Jared Palmer's kev.model.encode does, over kev.api.to_record's
+// texts: <state> and the state, then each question's branch,
+//
+//	<q> instructions <opt> option </opt> ... <decide>
+//
+// the delimiters Qwen's <|fim_prefix|>, <|fim_middle|>, <|box_start|>,
+// <|box_end|>, <|fim_suffix|>, and caller text escaped so it cannot forge
+// one. The graph derives the block-causal mask from the delimiters and
+// returns a logit for every token: an option's is read at its </opt>.
+type kev struct {
+	tok                           *tokenizer.Tokenizer
+	state, q, opt, optEnd, decide int64
+	maxState, maxBranch           int
+}
+
+func newKev(tok *tokenizer.Tokenizer) (*kev, error) {
+	k := &kev{tok: tok, maxState: 8192, maxBranch: 8192}
+	for s, p := range map[string]*int64{
+		"<|fim_prefix|>": &k.state, "<|fim_middle|>": &k.q, "<|box_start|>": &k.opt,
+		"<|box_end|>": &k.optEnd, "<|fim_suffix|>": &k.decide,
+	} {
+		id, err := tokenID(tok, s)
+		if err != nil {
+			return nil, err
+		}
+		*p = id
+	}
+	return k, nil
+}
+
+func (k *kev) noulTrue() int { return 1 }
+
+func (k *kev) labels(q prompt.Question) []string {
+	_, opts, _ := prompt.KevQuestion(q)
+	return opts
+}
+
+func (k *kev) enc(s string) []int64 {
+	return encode64(k.tok, omniSpecial.ReplaceAllString(s, "<¦$1¦>"))
+}
+
+func (k *kev) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
+	state, err := prompt.KevText(stateValue)
+	if err != nil {
+		return nil, err
+	}
+	stateIDs := k.enc(state)
+	if len(stateIDs)+1 > k.maxState {
+		return nil, fmt.Errorf("the state is %d tokens; kev reads at most %d", len(stateIDs)+1, k.maxState)
+	}
+	ids := append([]int64{k.state}, stateIDs...)
+	head := len(ids)
+	r := markerRow{perToken: true}
+	for qi, nq := range qs {
+		instr, opts, err := prompt.KevQuestion(nq.Question)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", nq.Name, err)
+		}
+		br := append([]int64{k.q}, k.enc(instr)...)
+		var ends []int64
+		for _, o := range opts {
+			br = append(br, k.opt)
+			br = append(br, k.enc(o)...)
+			br = append(br, k.optEnd)
+			ends = append(ends, int64(len(br)-1))
+		}
+		br = append(br, k.decide)
+		if len(br) > k.maxBranch-head {
+			return nil, fmt.Errorf("%s: the question is %d tokens; with a %d-token state kev reads %d", nq.Name, len(br), head, k.maxBranch-head)
+		}
+		base := int64(len(ids))
+		for _, e := range ends {
+			r.markers = append(r.markers, base+e)
+		}
+		ids = append(ids, br...)
+		r.spans = append(r.spans, markerSpan{question: qi, n: len(opts)})
+	}
+	r.ids = ids
+	return []markerRow{r}, nil
+}
+
+func (k *kev) feeds(r markerRow) map[string]ort.Tensor {
+	n := int64(len(r.ids))
+	ones := make([]int64, n)
+	for i := range ones {
+		ones[i] = 1
+	}
+	return map[string]ort.Tensor{
+		"input_ids":      ort.I64Tensor(r.ids, 1, n),
+		"attention_mask": ort.I64Tensor(ones, 1, n),
 	}
 }

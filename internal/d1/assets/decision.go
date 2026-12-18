@@ -38,6 +38,10 @@ const (
 	// marker. Its decision graph takes embeddings, so a token embedding
 	// graph sits beside it.
 	FamilyOmni = "d1-omni"
+	// FamilyKev is Jared Palmer's kev: a Qwen decoder that reads a state and
+	// every question's branch in one block-causal pass and scores each
+	// option's </opt> token against its question's <decide> token.
+	FamilyKev = "kev"
 )
 
 // Graphs name a variant's ONNX graphs. An empty name is a graph the variant

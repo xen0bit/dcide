@@ -99,11 +99,7 @@ func TestMarkerRows(t *testing.T) {
 		}
 		for _, c := range ref.Julia {
 			req := markerRequest(t, c.State, c.Questions)
-			state, err := stateText(req.State)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows, err := fam.rows(state, req.Questions)
+			rows, err := fam.rows(req.State, req.Questions)
 			if err != nil {
 				t.Fatalf("%s: %v", c.Name, err)
 			}
@@ -125,11 +121,7 @@ func TestMarkerRows(t *testing.T) {
 		}
 		for _, c := range ref.GLiNER {
 			req := markerRequest(t, c.State, c.Questions)
-			state, err := stateText(req.State)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows, err := fam.rows(state, req.Questions)
+			rows, err := fam.rows(req.State, req.Questions)
 			if err != nil {
 				t.Fatalf("%s: %v", c.Name, err)
 			}

@@ -48,6 +48,10 @@ type Question struct {
 	Unit     *string // number: a read's or an estimate's unit
 	Estimate *Grid   // number with a range
 	Max      int     // boxes: blocks read (0: Instances)
+	// Raw is the question as it was given, when it was parsed from JSON:
+	// a family that renders instructions and criteria its own way (kev)
+	// reads them here.
+	Raw any
 }
 
 // Named is a question with its caller's name.
@@ -134,7 +138,7 @@ func ParseQuestion(raw any) (Question, error) {
 	if !ok || strings.TrimSpace(text) == "" {
 		return Question{}, fmt.Errorf(`"instructions" is the question: text, or an object or list that says it`)
 	}
-	q := Question{Type: kind, Instructions: text}
+	q := Question{Type: kind, Instructions: text, Raw: raw}
 	criteria, hasCriteria := get("criteria")
 	if criteria == nil {
 		hasCriteria = false

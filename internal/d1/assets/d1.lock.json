@@ -427,6 +427,110 @@
             "size": 652
           }
         }
+      },
+      "kev-0.6b": {
+        "label": "kev-0.6b: Jared Palmer, 0.6B, text only, quick (choice, score, noul)",
+        "family": "kev",
+        "repo": "onnx-community/kev-0.6b-ONNX",
+        "revision": "5a827091b3d58fe4fdfc02a5a5b2ce364047d678",
+        "license": "apache-2.0",
+        "modalities": [
+          "text"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/model_q4.onnx"
+        },
+        "cpu": [
+          "onnx/model_q4.onnx",
+          "onnx/model_q4.onnx_data",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "config.json"
+        ],
+        "files": {
+          "config.json": {
+            "sha256": "40ce1c875acf016ab7742ecdc45d3bad0fe8c51d3ead0ca2263ec5eb4e96f42d",
+            "size": 2267
+          },
+          "onnx/model_q4.onnx": {
+            "sha256": "db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a",
+            "size": 1245327
+          },
+          "onnx/model_q4.onnx_data": {
+            "sha256": "20668ed757f5de294c254cab111910fbc37fb11addca8189e3f58b3c695f90f1",
+            "size": 374822912
+          },
+          "tokenizer.json": {
+            "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+            "size": 7031645
+          },
+          "tokenizer_config.json": {
+            "sha256": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5",
+            "size": 9678
+          }
+        }
+      },
+      "kev-4b": {
+        "label": "kev-4b: Jared Palmer, 4B, text only (choice, score, noul)",
+        "family": "kev",
+        "repo": "onnx-community/kev-4b-ONNX",
+        "revision": "195bdf73096df2bca7150223c9279af7893163c4",
+        "license": "apache-2.0",
+        "modalities": [
+          "text"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/model_q4.onnx"
+        },
+        "cpu": [
+          "onnx/model_q4.onnx",
+          "onnx/model_q4.onnx_data",
+          "onnx/model_q4.onnx_data_1",
+          "onnx/model_q4.onnx_data_2",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "config.json"
+        ],
+        "files": {
+          "config.json": {
+            "sha256": "2d11c614783aae3e202423fef836efe5a896b5d6cdbdc0bf27476622e1c4a9a7",
+            "size": 2267
+          },
+          "onnx/model_q4.onnx": {
+            "sha256": "37b7a5755e02634bab9d3f0e8833df0a52b29c5a7c19fcdfc606281f6cd3ac49",
+            "size": 1600231
+          },
+          "onnx/model_q4.onnx_data": {
+            "sha256": "b686530eda2077d31ead468765bf8412d8588f623774556625a7650d0c789162",
+            "size": 1069109248
+          },
+          "onnx/model_q4.onnx_data_1": {
+            "sha256": "037df71ad0566e9bf43a33627cc37311d771b40cf81c0d8be1b4fbca16a682ff",
+            "size": 1072332800
+          },
+          "onnx/model_q4.onnx_data_2": {
+            "sha256": "68611c88d1c358270bae47fe6909efb4cfedfd88895e59eb75887144357a05e7",
+            "size": 378470400
+          },
+          "tokenizer.json": {
+            "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+            "size": 7031645
+          },
+          "tokenizer_config.json": {
+            "sha256": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5",
+            "size": 9678
+          }
+        }
       }
     }
   },
