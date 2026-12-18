@@ -94,6 +94,9 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 			if m.vis == nil {
 				return nil, fmt.Errorf("%w: %s reads no pictures or video", ErrUnsupported, m.info.Model)
 			}
+			if md.Picture == nil && m.lfm2 != nil {
+				return nil, fmt.Errorf("%w: %s reads pictures, not video", ErrUnsupported, m.info.Model)
+			}
 		case md.Sound != nil:
 			if m.aud == nil {
 				return nil, fmt.Errorf("%w: %s does not hear sound itself", ErrUnsupported, m.info.Model)
@@ -143,6 +146,8 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 		var vm vision.Media
 		var err error
 		switch {
+		case md.Picture != nil && m.lfm2 != nil:
+			vm, err = vision.ImageLFM2(md.Picture, *m.lfm2, cfg.VisionMax, cfg.ImageToken)
 		case md.Picture != nil:
 			vm, err = vision.Image(md.Picture, cfg.VisionMax, cfg.ImageToken)
 		case len(md.Frames) > 0 && md.Times != nil:
@@ -216,9 +221,24 @@ func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor
 	var all []float32
 	n := 0
 	for _, in := range inputs {
-		out, err := m.vis.Run(ctx, map[string]ort.Tensor{
-			"pixel_values": ort.F32Tensor(in.Pixels, int64(in.GH), int64(in.GW), 2, 2, vision.PatchDim),
-		}, []string{"image_features"})
+		var feeds map[string]ort.Tensor
+		if in.PatchRows == 0 {
+			feeds = map[string]ort.Tensor{
+				"pixel_values": ort.F32Tensor(in.Pixels, int64(in.GH), int64(in.GW), 2, 2, vision.PatchDim),
+			}
+		} else { // SigLIP2: one tile, unpadded
+			n := int64(in.PatchRows * in.PatchCols)
+			mask := make([]int64, n)
+			for i := range mask {
+				mask[i] = 1
+			}
+			feeds = map[string]ort.Tensor{
+				"pixel_values":         ort.F32Tensor(in.Pixels, 1, n, int64(len(in.Pixels))/n),
+				"pixel_attention_mask": ort.I64Tensor(mask, 1, n),
+				"spatial_shapes":       ort.I64Tensor([]int64{int64(in.PatchRows), int64(in.PatchCols)}, 1, 2),
+			}
+		}
+		out, err := m.vis.Run(ctx, feeds, []string{"image_features"})
 		if err != nil {
 			return ort.Tensor{}, m.outOfMemory(fmt.Errorf("vision encoder: %w", err), in.Tokens(), "image")
 		}
@@ -262,6 +282,11 @@ func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos, sou
 	}
 	if m.audioInput {
 		inputs["audio_features"] = sounds
+	}
+	for name := range inputs { // a graph that does without one (d1-3B's: positions, video) is not given it
+		if !m.dec.HasInput(name) {
+			delete(inputs, name)
+		}
 	}
 	out, err := m.dec.Run(ctx, inputs, outputs)
 	if err != nil {

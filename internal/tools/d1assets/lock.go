@@ -68,6 +68,22 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		}, d1Common...),
 		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
 	},
+	// d1-3B (LFM2.5-VL, lfm1.0), exported to d1-2B's decoder contract by
+	// internal/tools/quantize/export_d1_3b.py: pictures as LFM2-VL tiles
+	// (d1_vision in its config.json), no video, no calibration release.
+	"d1-3B": {
+		Label: "d1-3B: LiquidAI, 3B, text and pictures (the previous generation)", Family: assets.FamilyD1,
+		Repo: "billytesterman/d1-3B-dcide-ONNX", Revision: "9e36a6bc392008f449b131dd28c7230eefd366fd", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image},
+		Questions:  []string{"noul", "choice", "score"},
+		Graphs:     assets.Graphs{Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx", Vision: "onnx/vision_encoder_q8.onnx"},
+		CPU: []string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+			"tokenizer.json", "config.json", "processor_config.json", "LICENSE",
+		},
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
 }
 
 // asrDefault is the speech model used unless another is chosen.

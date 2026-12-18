@@ -80,6 +80,83 @@
           }
         }
       },
+      "d1-3B": {
+        "label": "d1-3B: LiquidAI, 3B, text and pictures (the previous generation)",
+        "family": "d1",
+        "repo": "billytesterman/d1-3B-dcide-ONNX",
+        "revision": "9e36a6bc392008f449b131dd28c7230eefd366fd",
+        "license": "lfm1.0",
+        "modalities": [
+          "text",
+          "image"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/decoder_q4.onnx",
+          "decoder_gpu": "onnx/decoder_q4f16.onnx",
+          "vision": "onnx/vision_encoder_q8.onnx"
+        },
+        "cpu": [
+          "onnx/decoder_q4.onnx",
+          "onnx/decoder_q4.onnx_data",
+          "onnx/vision_encoder_q8.onnx",
+          "onnx/vision_encoder_q8.onnx_data",
+          "tokenizer.json",
+          "config.json",
+          "processor_config.json",
+          "LICENSE"
+        ],
+        "gpu": [
+          "onnx/decoder_q4f16.onnx",
+          "onnx/decoder_q4f16.onnx_data"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c",
+            "size": 10574
+          },
+          "config.json": {
+            "sha256": "7e1f5189d12feef1c09ed4002ec46c35b7e85f3c321ef64ae62ab25d6322dedf",
+            "size": 2935
+          },
+          "onnx/decoder_q4.onnx": {
+            "sha256": "dd3d60f352ba4b4b75bd6aafcc9ecf1171f5fc4bba62c40a5a67b33a646ef261",
+            "size": 455613
+          },
+          "onnx/decoder_q4.onnx_data": {
+            "sha256": "ca60fe4c9d81281a6648158c86a3f173ebd4a5048ff069e4504cdd051cc3fdde",
+            "size": 2777341952
+          },
+          "onnx/decoder_q4f16.onnx": {
+            "sha256": "a37c6af6ea512b2f232da09c4aec8a341c2cade4d58c29f3e659d4d5c8ab5027",
+            "size": 454830
+          },
+          "onnx/decoder_q4f16.onnx_data": {
+            "sha256": "552e39d9d7fdb0b9a85bd74d4c67042a1a59324f9bfad6b9199a4e8350434d73",
+            "size": 2083975168
+          },
+          "onnx/vision_encoder_q8.onnx": {
+            "sha256": "3b4767037f313bd32e7df768199e658eb3ffd724736051a05e29898a0b8694f8",
+            "size": 322508
+          },
+          "onnx/vision_encoder_q8.onnx_data": {
+            "sha256": "d16d02129887cba07df1db83c299c23b61ce9aafd5585bd11e5279c52c774bb9",
+            "size": 495454464
+          },
+          "processor_config.json": {
+            "sha256": "b9b82ad34a69e2f70a9033741e11f82b8a98bb5f8e6c13b3b2d5efdd3935d916",
+            "size": 824
+          },
+          "tokenizer.json": {
+            "sha256": "8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee",
+            "size": 17905750
+          }
+        }
+      },
       "d1-omni-2B": {
         "label": "d1-Omni-2B: LiquidAI, 2B, text, pictures, video and sound heard directly",
         "family": "d1",

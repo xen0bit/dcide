@@ -319,10 +319,14 @@ func normalized(v uint8) float32 {
 }
 
 // Input is one vision encoder call: pixel_values of shape
-// [GH, GW, 2, 2, PatchDim], which yields GH*GW feature rows.
+// [GH, GW, 2, 2, PatchDim], which yields GH*GW feature rows. An LFM2-VL
+// (SigLIP2) call has PatchRows set instead: pixel_values [1, PatchRows *
+// PatchCols, 768], one row a 16-pixel patch, and still GH*GW feature rows.
 type Input struct {
 	GH, GW int
 	Pixels []float32
+
+	PatchRows, PatchCols int
 }
 
 // Tokens is how many feature rows (placeholder tokens) the call yields.

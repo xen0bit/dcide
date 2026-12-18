@@ -75,6 +75,9 @@ type Options struct {
 	// Blind is a model that reads no pictures: a picture is refused, and a
 	// video is read as its sound track alone (refused if it has none).
 	Blind bool
+	// NoVideo is a model that reads pictures but not video (d1-3B): a video
+	// is read as its sound track alone, as for Blind.
+	NoVideo bool
 	// Model names the model in Blind's messages.
 	Model string
 	// Warn reports what is read with less than was asked: a video whose
@@ -206,7 +209,7 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 			if err != nil {
 				return nil, nil, err
 			}
-			if !o.Blind {
+			if !o.Blind && !o.NoVideo {
 				media = append(media, m)
 			}
 			if sound != nil {
@@ -278,14 +281,14 @@ func blindVideo(name, path string, o Options) (part, error) {
 	if !o.NoAudio && (o.Transcribe != nil || o.Hear) {
 		pcm, err := audio.DecodeFile(path, o.Start, o.End)
 		if err == nil {
-			o.warn("%s: %s reads no pictures: the video is read as its sound track", name, o.modelName())
+			o.warn("%s: %s reads no video: the video is read as its sound track", name, o.modelName())
 			return part{name: name, sound: &pcm, track: true}, nil
 		}
 		if !errors.Is(err, audio.ErrNoAudio) {
 			return part{}, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	return part{}, fmt.Errorf("%s: %s reads text only, not video, and the video has no sound track to read; pick a model that sees (`dcide models` lists them)", name, o.modelName())
+	return part{}, fmt.Errorf("%s: %s reads no video, and the video has no sound track to read; pick a model that watches video (`dcide models` lists them)", name, o.modelName())
 }
 
 // ErrNothingSaid is sound in which the speech model heard no words, with
@@ -425,7 +428,7 @@ func videoBytes(name string, data []byte, o Options) (d1.Media, *part, error) {
 	if err != nil {
 		return d1.Media{}, nil, fmt.Errorf("%s: spooling the video: %w", name, err)
 	}
-	if o.Blind {
+	if o.Blind || o.NoVideo {
 		p, err := blindVideo(name, f.Name(), o)
 		if err != nil {
 			return d1.Media{}, nil, err

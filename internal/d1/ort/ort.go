@@ -37,6 +37,8 @@ const (
 	fnCreateSessionOptions                  = 10
 	fnSetSessionLogSeverityLevel            = 22
 	fnSetIntraOpNumThreads                  = 24
+	fnSessionGetInputCount                  = 30
+	fnSessionGetInputName                   = 36
 	fnCreateRunOptions                      = 39
 	fnRunOptionsSetTerminate                = 46
 	fnCreateTensorWithDataAsOrtValue        = 49
@@ -47,6 +49,8 @@ const (
 	fnGetTensorShapeElementCount            = 64
 	fnGetTensorTypeAndShape                 = 65
 	fnCreateCpuMemoryInfo                   = 69
+	fnAllocatorFree                         = 76
+	fnGetAllocatorWithDefaultOptions        = 78
 	fnReleaseStatus                         = 93
 	fnReleaseMemoryInfo                     = 94
 	fnReleaseSession                        = 95
@@ -289,6 +293,8 @@ type Session struct {
 	sess uintptr
 	mem  uintptr
 	keep []any // memory ONNX Runtime may still read (external weights)
+	// inputs are the graph's input names.
+	inputs []string
 
 	runMu sync.Mutex
 }
@@ -343,6 +349,10 @@ func (l *Library) NewSession(src ModelSource, o SessionOptions) (*Session, error
 	if err := l.do(fnCreateCpuMemoryInfo, allocatorArena, memTypeDefault, uintptr(unsafe.Pointer(&s.mem))); err != nil {
 		s.Close()
 		return nil, err
+	}
+	if s.inputs, err = s.inputNames(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("reading the graph's inputs: %w", err)
 	}
 	return s, nil
 }
@@ -416,6 +426,45 @@ var emptyScratch [8]byte
 // shape. Cancelling ctx asks ONNX Runtime to terminate the run, which it
 // checks between kernels, so an editor's stale suggestion stops within a
 // layer rather than finishing a whole forward pass nobody will read.
+// Inputs are the names of the graph's inputs, in order.
+func (s *Session) Inputs() []string { return s.inputs }
+
+// HasInput reports whether the graph takes an input of that name.
+func (s *Session) HasInput(name string) bool {
+	for _, n := range s.inputs {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// inputNames reads the session's input names from ONNX Runtime.
+func (s *Session) inputNames() ([]string, error) {
+	l := s.lib
+	var n uintptr
+	escape(&n)
+	if err := l.do(fnSessionGetInputCount, s.sess, uintptr(unsafe.Pointer(&n))); err != nil {
+		return nil, err
+	}
+	var alloc uintptr
+	escape(&alloc)
+	if err := l.do(fnGetAllocatorWithDefaultOptions, uintptr(unsafe.Pointer(&alloc))); err != nil {
+		return nil, err
+	}
+	out := make([]string, n)
+	for i := range out {
+		var name uintptr
+		escape(&name)
+		if err := l.do(fnSessionGetInputName, s.sess, uintptr(i), alloc, uintptr(unsafe.Pointer(&name))); err != nil {
+			return nil, err
+		}
+		out[i] = goString(name)
+		_ = l.do(fnAllocatorFree, alloc, name)
+	}
+	return out, nil
+}
+
 func (s *Session) Run(ctx context.Context, inputs map[string]Tensor, outputs []string) (map[string]Tensor, error) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()

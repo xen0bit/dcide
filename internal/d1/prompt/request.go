@@ -27,6 +27,9 @@ func (b *Builder) Answers(state any, questions []Named, rows []Row, outs []RowOu
 	default:
 		return nil, fmt.Errorf("score_readout %q: one of mean, median, argmax", opts.ScoreReadout)
 	}
+	if opts.ScoreReadout == "" {
+		opts.ScoreReadout = b.cfg.ScoreReadout
+	}
 	if opts.AbstainBelow != nil && !(*opts.AbstainBelow > 0 && *opts.AbstainBelow <= 1) {
 		return nil, fmt.Errorf("abstain_below %v: a share in (0, 1]", *opts.AbstainBelow)
 	}

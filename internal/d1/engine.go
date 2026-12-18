@@ -35,6 +35,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
+	"github.com/xen0bit/dcide/internal/d1/vision"
 )
 
 // Devices a model may run on. GPU is the best GPU there is: CUDA on an
@@ -174,7 +175,10 @@ type Model struct {
 	cal     *prompt.Calibration
 	dec     *ort.Session
 	vis     *ort.Session // nil for a model that reads no pictures
-	aud     *ort.Session // nil for a model that hears no sound
+	// lfm2 is set for a model that reads pictures as LFM2-VL does (d1-3B):
+	// SigLIP2 tiles, and no video.
+	lfm2 *vision.LFM2
+	aud  *ort.Session // nil for a model that hears no sound
 	// audioInput says the decoder takes audio_features, which must then be
 	// given even when there is no sound.
 	audioInput bool
@@ -341,8 +345,14 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		return nil, fmt.Errorf("tokenizer.json: %w", err)
 	}
 	cfg := prompt.Default
+	visionKind := ""
 	if raw, err := model.Bytes("config.json"); err == nil {
 		cfg = configFrom(raw, cfg)
+		var c struct {
+			Vision string `json:"d1_vision"`
+		}
+		_ = json.Unmarshal(raw, &c)
+		visionKind = c.Vision
 	}
 	var cal *prompt.Calibration
 	if raw, err := model.Bytes("calibration.json"); err == nil {
@@ -375,7 +385,26 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 			m.Close()
 			return nil, fmt.Errorf("loading %s: %w", g, err)
 		}
-		m.info.Modalities = append(m.info.Modalities, assets.Image, assets.Video)
+		switch visionKind {
+		case "":
+			m.info.Modalities = append(m.info.Modalities, assets.Image, assets.Video)
+		case "lfm2_vl":
+			raw, err := model.Bytes("processor_config.json")
+			if err != nil {
+				m.Close()
+				return nil, err
+			}
+			c, err := vision.ParseLFM2(raw)
+			if err != nil {
+				m.Close()
+				return nil, fmt.Errorf("processor_config.json: %w", err)
+			}
+			m.lfm2 = &c
+			m.info.Modalities = append(m.info.Modalities, assets.Image)
+		default:
+			m.Close()
+			return nil, fmt.Errorf("%s reads pictures as %s, which this dcide cannot", model.Name, visionKind)
+		}
 	}
 	if g := model.Audio(); g != "" {
 		if m.aud, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
@@ -397,6 +426,10 @@ func configFrom(raw []byte, cfg prompt.Config) prompt.Config {
 		MaxPixels *int    `json:"d1_vision_max_pixels"`
 		BoxEdges  *string `json:"d1_box_edges"`
 		Prompt    *int    `json:"d1_prompt"`
+		Layout    *string `json:"d1_layout"`
+		Lead      *string `json:"d1_lead"`
+		Score     *string `json:"d1_score_readout"`
+		Image     *string `json:"d1_image_token"`
 	}
 	if json.Unmarshal(raw, &c) != nil {
 		return cfg
@@ -418,6 +451,18 @@ func configFrom(raw []byte, cfg prompt.Config) prompt.Config {
 	}
 	if c.Prompt != nil {
 		cfg.Version = *c.Prompt
+	}
+	if c.Layout != nil {
+		cfg.Tree = *c.Layout == "tree"
+	}
+	if c.Score != nil {
+		cfg.ScoreReadout = *c.Score
+	}
+	if c.Lead != nil {
+		cfg.Lead = *c.Lead
+	}
+	if c.Image != nil {
+		cfg.ImageToken = *c.Image
 	}
 	return cfg
 }

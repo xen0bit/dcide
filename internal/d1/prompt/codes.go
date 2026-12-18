@@ -16,17 +16,23 @@ import (
 // Config is what a checkpoint records about how it reads (config.json's d1_
 // keys) and how its prompt is written. Default is d1-2B's.
 type Config struct {
-	Codes      int    // option code scheme: 1 (00..) or 2 (A..Z, AA..) past 26 options
-	Numbers    bool   // grids read as the tokenizer's own number tokens
-	BoxEdges   string // "median" or "interp"
-	Version    int    // prompt version
-	SetSize    int    // questions packed after one state
-	Lead       string // what the template writes after the assistant header
-	BOS        string
-	System     string // a system turn's text, "" for none
-	VisionMax  int    // pixels a picture is capped at
-	ImageToken string
-	VideoToken string
+	Codes    int    // option code scheme: 1 (00..) or 2 (A..Z, AA..) past 26 options
+	Numbers  bool   // grids read as the tokenizer's own number tokens
+	BoxEdges string // "median" or "interp"
+	Version  int    // prompt version
+	SetSize  int    // questions packed after one state
+	// Tree packs further questions as their suffixes alone, each read as a
+	// branch of the state (d1-3B's graph), not after a repeated header.
+	Tree bool
+	// ScoreReadout is how a score answers when a request does not say:
+	// d1-2B's median, or d1-3B's own API's mean.
+	ScoreReadout string
+	Lead         string // what the template writes after the assistant header
+	BOS          string
+	System       string // a system turn's text, "" for none
+	VisionMax    int    // pixels a picture is capped at
+	ImageToken   string
+	VideoToken   string
 }
 
 // Default is d1-2B's configuration.

@@ -24,6 +24,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/dlclark/regexp2"
 )
 
 // Tokenizer is safe for concurrent use.
@@ -34,6 +36,15 @@ type Tokenizer struct {
 	ranks        map[[2]string]int
 	added        [2][]addedToken // [0]: matched on the raw text; [1]: then on what is left
 	ignoreMerges bool
+	// The pipeline past d1's own (pipeline.go): normalizers, a Split
+	// pattern other than d1's (regexp2), SentencePiece's Metaspace, byte
+	// fallback and the unigram model. d1's tokenizer uses none of them.
+	norm         []normalizer
+	split        *regexp2.Regexp
+	byteLevel    bool
+	meta         *metaspace
+	byteFallback bool
+	uni          *unigram
 	byteChar     [256]string
 	charByte     map[rune]byte
 	cacheMu      sync.RWMutex
@@ -44,6 +55,8 @@ type addedToken struct {
 	content string
 	id      int32
 	special bool
+	// lstrip and rstrip: the token takes the whitespace beside it.
+	lstrip, rstrip bool
 }
 
 type tokenizerFile struct {
@@ -58,16 +71,91 @@ type tokenizerFile struct {
 	} `json:"added_tokens"`
 	Normalizer   json.RawMessage `json:"normalizer"`
 	PreTokenizer json.RawMessage `json:"pre_tokenizer"`
-	Model        struct {
-		Type         string            `json:"type"`
-		Vocab        map[string]int32  `json:"vocab"`
-		Merges       []json.RawMessage `json:"merges"`
-		ByteFallback bool              `json:"byte_fallback"`
-		IgnoreMerges bool              `json:"ignore_merges"`
-	} `json:"model"`
+	Model        json.RawMessage `json:"model"`
 }
 
-// The pre-tokenizer this implementation reproduces; any other is refused.
+type bpeModel struct {
+	Type         string            `json:"type"`
+	Vocab        map[string]int32  `json:"vocab"`
+	Merges       []json.RawMessage `json:"merges"`
+	ByteFallback bool              `json:"byte_fallback"`
+	IgnoreMerges bool              `json:"ignore_merges"`
+}
+
+// preTokenizer is a pre_tokenizer, or one of a Sequence.
+type preTokenizer struct {
+	Type          string         `json:"type"`
+	Pretokenizers []preTokenizer `json:"pretokenizers"`
+	Pattern       struct {
+		Regex  *string `json:"Regex"`
+		String *string `json:"String"`
+	} `json:"pattern"`
+	Behavior       string `json:"behavior"`
+	Invert         bool   `json:"invert"`
+	AddPrefixSpace bool   `json:"add_prefix_space"`
+	UseRegex       bool   `json:"use_regex"`
+	Replacement    string `json:"replacement"`
+	PrependScheme  string `json:"prepend_scheme"`
+	Split          *bool  `json:"split"`
+}
+
+// gpt2Split is ByteLevel's own pattern, when it splits (use_regex).
+const gpt2Split = `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
+
+// pipeline reads the pre-tokenizer into t: d1's pattern by hand, any other
+// Split pattern with regexp2, ByteLevel, or Metaspace.
+func (t *Tokenizer) pipeline(raw json.RawMessage) error {
+	if s := strings.TrimSpace(string(raw)); s == "" || s == "null" {
+		return nil
+	}
+	var pre preTokenizer
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		return err
+	}
+	steps := []preTokenizer{pre}
+	if pre.Type == "Sequence" {
+		steps = pre.Pretokenizers
+	}
+	for _, p := range steps {
+		switch p.Type {
+		case "Split":
+			if p.Pattern.Regex == nil || p.Behavior != "Isolated" || p.Invert || t.split != nil || t.byteLevel {
+				return fmt.Errorf("unsupported pre-tokenizer")
+			}
+			if *p.Pattern.Regex == supportedSplit {
+				continue // matched by hand (splitPieces)
+			}
+			re, err := regexp2.Compile(*p.Pattern.Regex, regexp2.Unicode)
+			if err != nil {
+				return fmt.Errorf("pre-tokenizer pattern: %w", err)
+			}
+			t.split = re
+		case "ByteLevel":
+			if p.AddPrefixSpace {
+				return fmt.Errorf("unsupported pre-tokenizer (ByteLevel adding a prefix space)")
+			}
+			if p.UseRegex {
+				t.split = regexp2.MustCompile(strings.ReplaceAll(gpt2Split, `\`, `\`), regexp2.Unicode)
+			}
+			t.byteLevel = true
+		case "Metaspace":
+			split := p.Split == nil || *p.Split
+			scheme := p.PrependScheme
+			if scheme == "" {
+				scheme = "always"
+			}
+			t.meta = &metaspace{replacement: p.Replacement, prepend: scheme, split: split}
+		default:
+			return fmt.Errorf("unsupported pre-tokenizer %s", p.Type)
+		}
+	}
+	if t.byteLevel == (t.meta != nil) {
+		return fmt.Errorf("unsupported pre-tokenizer (want ByteLevel or Metaspace)")
+	}
+	return nil
+}
+
+// d1's pre-tokenizer pattern, matched by hand; any other goes through regexp2.
 const supportedSplit = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
 
 // Parse reads a tokenizer.json. It refuses a file whose pipeline differs from
@@ -78,69 +166,75 @@ func Parse(raw []byte) (*Tokenizer, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, err
 	}
-	if f.Model.Type != "BPE" || f.Model.ByteFallback {
-		return nil, fmt.Errorf("unsupported model (want byte-level BPE without byte fallback)")
+	var kind struct {
+		Type string `json:"type"`
 	}
-	if n := strings.TrimSpace(string(f.Normalizer)); n != "" && n != "null" {
-		return nil, fmt.Errorf("unsupported normalizer %s", n)
-	}
-	var pre struct {
-		Type          string `json:"type"`
-		Pretokenizers []struct {
-			Type    string `json:"type"`
-			Pattern struct {
-				Regex string `json:"Regex"`
-			} `json:"pattern"`
-			Behavior       string `json:"behavior"`
-			Invert         bool   `json:"invert"`
-			AddPrefixSpace bool   `json:"add_prefix_space"`
-			UseRegex       bool   `json:"use_regex"`
-		} `json:"pretokenizers"`
-	}
-	if err := json.Unmarshal(f.PreTokenizer, &pre); err != nil || len(pre.Pretokenizers) != 2 ||
-		pre.Pretokenizers[0].Type != "Split" || pre.Pretokenizers[0].Pattern.Regex != supportedSplit ||
-		pre.Pretokenizers[0].Behavior != "Isolated" || pre.Pretokenizers[0].Invert ||
-		pre.Pretokenizers[1].Type != "ByteLevel" || pre.Pretokenizers[1].AddPrefixSpace || pre.Pretokenizers[1].UseRegex {
-		return nil, fmt.Errorf("unsupported pre-tokenizer")
+	if err := json.Unmarshal(f.Model, &kind); err != nil {
+		return nil, err
 	}
 	t := &Tokenizer{
-		vocab:        f.Model.Vocab,
-		special:      map[int32]bool{},
-		ranks:        make(map[[2]string]int, len(f.Model.Merges)),
-		ignoreMerges: f.Model.IgnoreMerges,
-		cache:        map[string][]int32{},
-		charByte:     map[rune]byte{},
+		special:  map[int32]bool{},
+		cache:    map[string][]int32{},
+		charByte: map[rune]byte{},
 	}
-	for i, m := range f.Model.Merges {
-		var pair []string
-		if err := json.Unmarshal(m, &pair); err != nil {
-			var s string
-			if err := json.Unmarshal(m, &s); err != nil {
-				return nil, fmt.Errorf("merge %d: %w", i, err)
+	var err error
+	if t.norm, err = parseNormalizer(f.Normalizer); err != nil {
+		return nil, err
+	}
+	if err := t.pipeline(f.PreTokenizer); err != nil {
+		return nil, err
+	}
+	switch kind.Type {
+	case "BPE":
+		var m bpeModel
+		if err := json.Unmarshal(f.Model, &m); err != nil {
+			return nil, err
+		}
+		if m.ByteFallback && t.byteLevel {
+			return nil, fmt.Errorf("unsupported model (byte-level BPE with byte fallback)")
+		}
+		t.vocab, t.ignoreMerges, t.byteFallback = m.Vocab, m.IgnoreMerges, m.ByteFallback
+		t.ranks = make(map[[2]string]int, len(m.Merges))
+		for i, mg := range m.Merges {
+			var pair []string
+			if err := json.Unmarshal(mg, &pair); err != nil {
+				var s string
+				if err := json.Unmarshal(mg, &s); err != nil {
+					return nil, fmt.Errorf("merge %d: %w", i, err)
+				}
+				pair = strings.SplitN(s, " ", 2)
 			}
-			pair = strings.SplitN(s, " ", 2)
+			if len(pair) != 2 {
+				return nil, fmt.Errorf("merge %d is not a pair", i)
+			}
+			k := [2]string{pair[0], pair[1]}
+			if _, dup := t.ranks[k]; !dup {
+				t.ranks[k] = i
+			}
 		}
-		if len(pair) != 2 {
-			return nil, fmt.Errorf("merge %d is not a pair", i)
+	case "Unigram":
+		if t.byteLevel {
+			return nil, fmt.Errorf("unsupported model (byte-level unigram)")
 		}
-		k := [2]string{pair[0], pair[1]}
-		if _, dup := t.ranks[k]; !dup {
-			t.ranks[k] = i
+		if t.uni, t.vocab, err = parseUnigram(f.Model); err != nil {
+			return nil, err
 		}
+	default:
+		return nil, fmt.Errorf("unsupported model %s (want BPE or Unigram)", kind.Type)
 	}
 	maxID := int32(0)
 	for _, id := range t.vocab {
 		maxID = max(maxID, id)
 	}
 	for _, a := range f.AddedTokens {
-		if a.Lstrip || a.Rstrip || a.SingleWord {
-			return nil, fmt.Errorf("added token %q: lstrip/rstrip/single_word not supported", a.Content)
+		if a.SingleWord {
+			return nil, fmt.Errorf("added token %q: single_word not supported", a.Content)
 		}
 		g := 0
 		if a.Normalized {
 			g = 1
 		}
-		t.added[g] = append(t.added[g], addedToken{a.Content, a.ID, a.Special})
+		t.added[g] = append(t.added[g], addedToken{a.Content, a.ID, a.Special, a.Lstrip, a.Rstrip})
 		if a.Special {
 			t.special[a.ID] = true
 		}
@@ -233,8 +327,26 @@ func (t *Tokenizer) encode(text string, offsets bool) ([]int32, []Offset) {
 			continue
 		}
 		at := seg.start
-		for _, piece := range splitPieces(seg.text) {
-			toks := t.bpe(piece)
+		text := seg.text
+		if t.norm != nil {
+			text = normalize(t.norm, text)
+		}
+		var pieces []string
+		switch {
+		case t.meta != nil:
+			pieces = t.meta.pieces(text, seg.start == 0)
+		case t.split != nil:
+			pieces = splitRegex(t.split, text)
+		default:
+			pieces = splitPieces(text)
+		}
+		for _, piece := range pieces {
+			var toks []int32
+			if t.uni != nil {
+				toks = t.unigramEncode(piece)
+			} else {
+				toks = t.bpe(piece)
+			}
 			ids = append(ids, toks...)
 			if offsets {
 				// Each byte maps to one byte-level character, so a token's
@@ -312,6 +424,20 @@ func (t *Tokenizer) Decode(ids []int32) string {
 			b.WriteString(s)
 			continue
 		}
+		if !t.byteLevel {
+			if len(s) == 6 && strings.HasPrefix(s, "<0x") && s[5] == '>' {
+				var by byte
+				if _, err := fmt.Sscanf(s[3:5], "%02X", &by); err == nil {
+					pending = append(pending, by)
+					continue
+				}
+			}
+			if t.meta != nil {
+				s = strings.ReplaceAll(s, t.meta.replacement, " ")
+			}
+			pending = append(pending, s...)
+			continue
+		}
 		for _, r := range s {
 			if by, ok := t.charByte[r]; ok {
 				pending = append(pending, by)
@@ -319,6 +445,9 @@ func (t *Tokenizer) Decode(ids []int32) string {
 		}
 	}
 	flush()
+	if t.meta != nil && t.meta.prepend != "never" {
+		return strings.TrimPrefix(b.String(), " ")
+	}
 	return b.String()
 }
 
@@ -380,12 +509,19 @@ func splitOn(s segment, toks []addedToken) []segment {
 		}
 		for _, a := range toks {
 			if strings.HasPrefix(text[i:], a.content) {
-				if i > last {
-					out = append(out, segment{text[last:i], s.start + last, -1})
+				from, to := i, i+len(a.content)
+				if a.lstrip {
+					from = last + len(strings.TrimRightFunc(text[last:i], unicode.IsSpace))
 				}
-				out = append(out, segment{a.content, s.start + i, a.id})
-				i += len(a.content) - 1
-				last = i + 1
+				if a.rstrip {
+					to += len(text[to:]) - len(strings.TrimLeftFunc(text[to:], unicode.IsSpace))
+				}
+				if from > last {
+					out = append(out, segment{text[last:from], s.start + last, -1})
+				}
+				out = append(out, segment{text[from:to], s.start + from, a.id})
+				i = to - 1
+				last = to
 				break
 			}
 		}
@@ -536,17 +672,27 @@ func (t *Tokenizer) bpe(piece string) []int32 {
 	if ok {
 		return ids
 	}
-	var b strings.Builder
-	for i := 0; i < len(piece); i++ {
-		b.WriteString(t.byteChar[piece[i]])
+	mapped := piece
+	if t.byteLevel {
+		var b strings.Builder
+		for i := 0; i < len(piece); i++ {
+			b.WriteString(t.byteChar[piece[i]])
+		}
+		mapped = b.String()
 	}
-	mapped := b.String()
 	if id, ok := t.vocab[mapped]; ok && (t.ignoreMerges || utf8.RuneCountInString(mapped) == 1) {
 		ids = []int32{id}
 	} else {
 		parts := make([]string, 0, len(mapped))
 		for _, r := range mapped {
-			parts = append(parts, string(r))
+			c := string(r)
+			if _, ok := t.vocab[c]; !ok && t.byteFallback {
+				for k := 0; k < len(c); k++ {
+					parts = append(parts, byteToken(c[k]))
+				}
+				continue
+			}
+			parts = append(parts, c)
 		}
 		for len(parts) > 1 {
 			best, at := -1, -1
