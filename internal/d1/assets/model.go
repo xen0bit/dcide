@@ -7,30 +7,36 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// Model is d1-2B's files, resolved, on disk.
+// Model is a decision model's files, resolved, on disk.
 type Model struct {
+	Name     string // the variant's name in the lock
 	Source   string // "dir", "cache", "download"
 	Dir      string // the folder holding the files, when they are on disk
 	Revision string
 	Variant  string // "q4" (CPU) or "q4f16" (CUDA)
+	Pin      DecisionVariant
 	// Files holds small files already read, by name.
 	Files map[string][]byte
 }
 
-// Decoder and Vision name the graphs a variant runs.
+// Decoder is the decoder graph the variant runs.
 func (m *Model) Decoder() string {
-	if m.Variant == "q4f16" {
-		return "onnx/decoder_q4f16.onnx"
+	if m.Variant == "q4f16" && m.Pin.Graphs.DecoderGPU != "" {
+		return m.Pin.Graphs.DecoderGPU
 	}
-	return "onnx/decoder_q4.onnx"
+	return m.Pin.Graphs.Decoder
 }
 
-// Vision is the vision encoder's graph; both variants use the q8 one, which
-// has no GroupQueryAttention, so it runs on CUDA as it is.
-func (m *Model) Vision() string { return "onnx/vision_encoder_q8.onnx" }
+// Vision is the vision encoder's graph, "" when the model has none. d1's
+// q8 one has no GroupQueryAttention, so it runs on CUDA as it is.
+func (m *Model) Vision() string { return m.Pin.Graphs.Vision }
+
+// Audio is the audio encoder's graph, "" when the model has none.
+func (m *Model) Audio() string { return m.Pin.Graphs.Audio }
 
 // Path is a file's path on disk.
 func (m *Model) Path(name string) string {
@@ -51,8 +57,9 @@ func (m *Model) Bytes(name string) ([]byte, error) {
 // ModelOptions say which model to use and whether it may be fetched.
 type ModelOptions struct {
 	Options
-	Dir   string // a folder the user named: used as is
-	GPU   bool   // the q4f16 decoder, for CUDA
+	Name  string // a decision model's name in the lock; "": the default
+	Dir   string // a folder the user named: used as is, read as Name's layout
+	GPU   bool   // the GPU decoder, for CUDA
 	Fetch bool   // download what is missing
 }
 
@@ -64,90 +71,87 @@ func HFEndpoint() string {
 	return "https://huggingface.co"
 }
 
-// ModelCacheDir is where the pinned model is kept.
-func ModelCacheDir(o *Options) (string, error) {
-	l, err := Locked()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(o.Cache(), "models", safeName(l.Model.Repo), l.Model.Revision), nil
-}
+// ModelCacheDir is where the default decision model is kept.
+func ModelCacheDir(o *Options) (string, error) { return DecisionCacheDir(o, "") }
 
-// wanted lists the files a variant needs.
-func wanted(l *Lock, gpu bool) []string {
-	if !gpu {
-		return l.Model.CPU
+// wanted lists the files a variant needs: on CUDA, its GPU files in place of
+// the CPU decoder's.
+func wanted(v DecisionVariant, gpu bool) []string {
+	if !gpu || len(v.GPU) == 0 {
+		return v.CPU
 	}
+	cpuDecoder := v.Graphs.Decoder
 	var out []string
-	for _, f := range l.Model.CPU {
-		if !strings.HasPrefix(f, "onnx/decoder_q4.") {
+	for _, f := range v.CPU {
+		if f != cpuDecoder && !strings.HasPrefix(f, cpuDecoder+"_data") && !strings.HasPrefix(f, cpuDecoder+".data") {
 			out = append(out, f)
 		}
 	}
-	return append(out, l.Model.GPU...)
+	return append(out, v.GPU...)
 }
 
-// ResolveModel finds the model.
+// ResolveModel finds a decision model.
 func ResolveModel(ctx context.Context, o ModelOptions) (*Model, error) {
-	l, err := Locked()
+	if o.Name == "" {
+		o.Name = o.Model
+	}
+	name, v, err := DecisionVariantOf(o.Name)
 	if err != nil {
 		return nil, err
 	}
 	variant := "q4"
-	if o.GPU {
+	if o.GPU && len(v.GPU) > 0 {
 		variant = "q4f16"
 	}
 	if o.Dir != "" {
-		m := &Model{Source: "dir", Dir: o.Dir, Revision: "local", Variant: variant, Files: map[string][]byte{}}
-		for _, f := range []string{m.Decoder(), m.Vision(), "tokenizer.json"} {
+		m := &Model{Name: name, Source: "dir", Dir: o.Dir, Revision: "local", Variant: variant, Pin: v, Files: map[string][]byte{}}
+		for _, f := range []string{m.Decoder(), m.Vision(), m.Audio(), "tokenizer.json"} {
+			if f == "" {
+				continue
+			}
 			if _, err := os.Stat(m.Path(f)); err != nil {
 				return nil, fmt.Errorf("model folder %s: %w", o.Dir, err)
 			}
 		}
 		return m, nil
 	}
-	dir, err := ModelCacheDir(&o.Options)
+	dir, err := DecisionCacheDir(&o.Options, name)
 	if err != nil {
 		return nil, err
 	}
-	m := &Model{Source: "cache", Dir: dir, Revision: l.Model.Revision, Variant: variant, Files: map[string][]byte{}}
+	m := &Model{Name: name, Source: "cache", Dir: dir, Revision: v.Revision, Variant: variant, Pin: v, Files: map[string][]byte{}}
+	files := wanted(v, variant == "q4f16")
 	var missing []string
-	for _, name := range wanted(l, o.GPU) {
-		f := l.Model.Files[name]
-		if ok, _ := verified(m.Path(name), f.SHA256, f.Size); !ok {
-			missing = append(missing, name)
+	for _, f := range files {
+		p := v.Files[f]
+		if ok, _ := verified(m.Path(f), p.SHA256, p.Size); !ok {
+			missing = append(missing, f)
 		}
 	}
 	if len(missing) == 0 {
 		return m, nil
 	}
 	if lo := o.legacy(); lo != nil {
-		if ld, err := ModelCacheDir(lo); err == nil {
-			all := true
-			for _, name := range wanted(l, o.GPU) {
-				f := l.Model.Files[name]
-				if ok, _ := verified(filepath.Join(ld, filepath.FromSlash(name)), f.SHA256, f.Size); !ok {
-					all = false
-					break
-				}
-			}
-			if all {
-				return &Model{Source: "pwrq-cache", Dir: ld, Revision: l.Model.Revision, Variant: variant, Files: map[string][]byte{}}, nil
-			}
+		if ld, err := DecisionCacheDir(lo, name); err == nil && !slices.ContainsFunc(files, func(f string) bool {
+			p := v.Files[f]
+			ok, _ := verified(filepath.Join(ld, filepath.FromSlash(f)), p.SHA256, p.Size)
+			return !ok
+		}) {
+			return &Model{Name: name, Source: "pwrq-cache", Dir: ld, Revision: v.Revision, Variant: variant, Pin: v, Files: map[string][]byte{}}, nil
 		}
 	}
 	if !o.Fetch {
-		return nil, fmt.Errorf("d1-2B is not in the cache (%s): %w", strings.Join(missing, ", "), ErrNotFetched)
+		return nil, fmt.Errorf("%s is not in the cache (%s): %w", name, strings.Join(missing, ", "), ErrNotFetched)
 	}
 	header := http.Header{}
 	if tok := os.Getenv("HF_TOKEN"); tok != "" {
 		header.Set("Authorization", "Bearer "+tok)
 	}
-	for _, name := range missing {
-		f := l.Model.Files[name]
-		url := fmt.Sprintf("%s/%s/resolve/%s/%s", HFEndpoint(), l.Model.Repo, l.Model.Revision, path.Clean(name))
-		o.logf("downloading %s (%s)", name, HumanBytes(f.Size))
-		if err := fetch(ctx, &o.Options, url, m.Path(name), f.SHA256, f.Size, header); err != nil {
+	for _, f := range missing {
+		p := v.Files[f]
+		url := fmt.Sprintf("%s/%s/resolve/%s/%s", HFEndpoint(), v.Repo, v.Revision, path.Clean(f))
+		o.logf("downloading %s (%s)", f, HumanBytes(p.Size))
+		if err := fetch(ctx, &o.Options, url, m.Path(f), p.SHA256, p.Size, header); err != nil {
 			return nil, err
 		}
 	}

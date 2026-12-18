@@ -1,13 +1,14 @@
 # dcide
 
 dcide asks typed questions about text, pictures, video and sound, and prints
-calibrated answers. The answers come from
-[LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) decision model,
-which runs on your own machine: on the CPU, on an NVIDIA GPU through CUDA,
-or on any other GPU (AMD, Intel, integrated) through WebGPU. Sound is first
-written down by Cohere's
+calibrated answers. The answers come from a decision model,
+[LiquidAI's d1-2B](https://huggingface.co/LiquidAI/d1-2B-ONNX) unless you
+pick another (see [Models](#models)), which runs on your own machine: on the
+CPU, on an NVIDIA GPU through CUDA, or on any other GPU (AMD, Intel,
+integrated) through WebGPU. For d1-2B, sound is first written down by
+Cohere's
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
-speech model, on the same machine.
+speech model, on the same machine; d1-Omni-2B hears it directly.
 
 ```console
 $ echo "I was charged twice for my order" | dcide "Is this a billing issue?"
@@ -82,6 +83,30 @@ gives the text inline. Each call reads one text or JSON state, any number of
 sounds, and any number of pictures and videos. `--start`/`--end` choose the
 seconds of video and sound to read. `-t` forces what stdin is: `text`,
 `json`, `image`, `video` or `audio`.
+
+## Models
+
+dcide runs one decision model at a time. `dcide models` lists those it can
+run, what each reads, its size and whether it is downloaded:
+
+| model | reads | download | |
+|---|---|---|---|
+| `d1-2B` (default) | text, pictures, video | 1.8 GB | [LiquidAI/d1-2B-ONNX](https://huggingface.co/LiquidAI/d1-2B-ONNX), lfm1.0 |
+| `d1-omni-2B` | text, pictures, video, sound | 2.3 GB | [LiquidAI/d1-Omni-2B-ONNX](https://huggingface.co/LiquidAI/d1-Omni-2B-ONNX), lfm1.0 |
+
+```bash
+dcide -m d1-omni-2B -f call.wav "Is the caller asking for a refund?"   # one call
+dcide models use d1-omni-2B          # from now on, here, in the window and in a daemon loaded after
+dcide models use --reset decision    # back to d1-2B
+DCIDE_MODEL=d1-omni-2B dcide ...     # the environment beats the saved choice; --model beats both
+```
+
+A model that hears sound (`d1-omni-2B`) is given sound files and videos'
+sound tracks as they are, with no speech model and no transcript in
+between. A model that reads text only refuses pictures, and reads a video as
+its sound track; a question type a model does not answer is refused. `dcide load --model NAME` keeps
+another model loaded; a call that asks for another `--model` than the
+loaded one is refused rather than answered by the wrong model.
 
 ## Sound
 
@@ -267,6 +292,13 @@ curl -s localhost:8080/v1/systemone -H 'Content-Type: application/json' -d '{
 # {"model":"d1-2B","answers":{"billing":{"noul":0.96,"type":"noul"}},"usage":{"input_tokens":35,"output_tokens":0}}
 ```
 
+`GET /v1/models` names the loaded model and what it reads, and lists under
+`available` every model this dcide could load. A request's `model` may name
+the loaded one or anything that is not one of dcide's models (an SDK's
+default is served by what is loaded); naming another of dcide's models is
+`409 Conflict`, and a picture sent to a model that reads text only is
+`400`.
+
 ```python
 from typesafe_sdk import Noul, TypeSafeClient   # pip install typesafe-sdk
 
@@ -372,6 +404,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 
 | flag | environment | default |
 |---|---|---|
+| `--model`, `-m` | `DCIDE_MODEL` | `dcide models use`'s choice, else `d1-2B`. See [Models](#models) |
 | `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else WebGPU when there is a GPU and the WebGPU build is downloaded (Linux and Windows), else CPU. Also `cpu`, `gpu` (the best GPU), `cuda`, `webgpu`, `coreml` (macOS) |
 | `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
 | `--gpu-id` | `DCIDE_GPU_ID` | 0 (CUDA) |

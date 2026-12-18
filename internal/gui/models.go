@@ -26,6 +26,8 @@ type modelsView struct {
 	probeBtn *tk.TButtonWidget
 
 	fetchAudio *tk.TCheckbuttonWidget
+	model      *tk.TComboboxWidget
+	modelNote  *tk.TLabelWidget
 	asrModel   *tk.TComboboxWidget
 	asrNote    *tk.TLabelWidget
 	fetchGPU   *tk.TCheckbuttonWidget
@@ -72,7 +74,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	tk.GridColumnConfigure(head, 1, tk.Weight(1))
 	refresh := head.TButton(tk.Txt("Refresh"), tk.Command(func() { m.refresh(false) }))
 	m.probeBtn = head.TButton(tk.Txt("Try loading here"), tk.Command(func() { m.refresh(true) }))
-	tip(m.probeBtn, "Load d1-2B for a moment to see where it would run, as dcide status does (seconds, and memory)")
+	tip(m.probeBtn, "Load the decision model for a moment to see where it would run, as dcide status does (seconds, and memory)")
 	openCache := head.TButton(tk.Txt("Open cache folder"), tk.Command(func() {
 		if m.report != nil {
 			if err := openFolder(m.report.Cache); err != nil {
@@ -100,7 +102,22 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 
 	dl := l.TLabelframe(tk.Txt(" Downloads "), tk.Padding("1m"))
 	d := dl.Window
-	tk.Grid(label(d, "d1-2B and ONNX Runtime are always fetched; once cached, everything runs offline.", "Muted", tk.Wraplength("100m")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	tk.Grid(label(d, "The decision model and ONNX Runtime are always fetched; once cached, everything runs offline.", "Muted", tk.Wraplength("100m")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	dp := d.TFrame()
+	m.model = combo(dp.Window, m.w.prefs.settings().D1.Model, 24, assets.DecisionVariants()...)
+	if name, _, err := assets.DecisionVariantOf(m.model.Textvariable()); err == nil {
+		m.model.Configure(tk.Textvariable(name))
+	}
+	tk.Bind(m.model, "<<ComboboxSelected>>", tk.Command(func() { m.modelChanged() }))
+	useModel := dp.TButton(tk.Txt("Set as default"), tk.Command(func() { m.useModel() }))
+	tip(useModel, "Answer questions with this model from now on, here, on the command line and in a daemon loaded after (dcide models use)")
+	tk.Grid(label(dp.Window, "The decision model:", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(m.model, tk.Row(0), tk.Column(1), tk.Padx("1m"))
+	tk.Grid(useModel, tk.Row(0), tk.Column(2))
+	m.modelNote = label(d, "", "Muted", tk.Wraplength("100m"))
+	tk.Grid(dp, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	tk.Grid(m.modelNote, tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"), tk.Padx("6m"))
+	m.modelChanged()
 	sp := d.TFrame()
 	m.fetchAudio = sp.TCheckbutton(tk.Txt("The speech model, for sound:"), tk.Variable(false))
 	m.asrModel = combo(sp.Window, m.w.prefs.settings().ASR.Model, 24, assets.ASRVariants()...)
@@ -115,9 +132,9 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	tk.Grid(useBtn, tk.Row(0), tk.Column(2))
 	m.asrNote = label(d, "", "Muted", tk.Wraplength("100m"))
 	m.fetchGPU = d.TCheckbutton(tk.Txt("GPU support: CUDA on an NVIDIA GPU, else WebGPU for any GPU (AMD, Intel, integrated)"), tk.Variable(false))
-	tk.Grid(sp, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
-	tk.Grid(m.asrNote, tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"), tk.Padx("6m"))
-	tk.Grid(m.fetchGPU, tk.Row(3), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	tk.Grid(sp, tk.Row(3), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
+	tk.Grid(m.asrNote, tk.Row(4), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"), tk.Padx("6m"))
+	tk.Grid(m.fetchGPU, tk.Row(5), tk.Column(0), tk.Columnspan(3), tk.Sticky("w"))
 	m.asrChanged()
 	m.fetchBtn = d.TButton(tk.Txt("Download"), tk.Style("Accent.TButton"), tk.Command(func() { m.fetch() }))
 	cancel := d.TButton(tk.Txt("Cancel"), tk.Command(func() {
@@ -127,10 +144,10 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	}))
 	m.fetchBar = d.TProgressbar(tk.Mode("determinate"), tk.Maximum(1))
 	m.fetchNote = label(d, "", "Muted", tk.Wraplength("100m"))
-	tk.Grid(m.fetchBtn, tk.Row(4), tk.Column(0), tk.Pady("0.5m"))
-	tk.Grid(cancel, tk.Row(4), tk.Column(1), tk.Padx("1m"))
-	tk.Grid(m.fetchBar, tk.Row(4), tk.Column(2), tk.Sticky("we"))
-	tk.Grid(m.fetchNote, tk.Row(5), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
+	tk.Grid(m.fetchBtn, tk.Row(6), tk.Column(0), tk.Pady("0.5m"))
+	tk.Grid(cancel, tk.Row(6), tk.Column(1), tk.Padx("1m"))
+	tk.Grid(m.fetchBar, tk.Row(6), tk.Column(2), tk.Sticky("we"))
+	tk.Grid(m.fetchNote, tk.Row(7), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
 	tk.GridColumnConfigure(d, 2, tk.Weight(1))
 	tk.Grid(dl, tk.Row(2), tk.Column(0), tk.Sticky("we"), tk.Pady("1m"))
 	tk.GridRowConfigure(l, 1, tk.Weight(1))
@@ -139,7 +156,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	// The loaded model.
 	r := right.Window
 	tk.Grid(label(r, "Loaded model (daemon)", "Heading"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
-	tk.Grid(label(r, "Load d1-2B once, in the background, and every dcide — this window, the command line, scripts — asks it without loading its own.", "Muted", tk.Wraplength("110m")), tk.Row(1), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(label(r, "Load the decision model picked under Downloads once, in the background, and every dcide — this window, the command line, scripts — asks it without loading its own.", "Muted", tk.Wraplength("110m")), tk.Row(1), tk.Column(0), tk.Sticky("w"))
 	m.loaded = newTextBox(r, 9, tk.Font("TkFixedFont")).readOnly()
 	tk.Grid(m.loaded.frame, tk.Row(2), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
 
@@ -243,7 +260,7 @@ func (m *modelsView) refresh(probe bool) {
 	s := m.w.prefs.settings()
 	if probe {
 		m.probeBtn.Configure(tk.State("disabled"))
-		m.sys.appendLine("\nLoading d1-2B to see where it runs…", "key")
+		m.sys.appendLine("\nLoading "+m.w.modelName()+" to see where it runs…", "key")
 	}
 	app := m.w.app
 	go func() {
@@ -280,7 +297,7 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	}
 	kv("dcide", r.Version)
 	kv("platform", r.Platform)
-	kv("d1-2B", r.Model.Repo+" @ "+short7(r.Model.Revision))
+	kv("model", r.Model.Name+": "+r.Model.Repo+" @ "+short7(r.Model.Revision))
 	kv("speech", r.ASR.Name+": "+r.ASR.Repo+" @ "+short7(r.ASR.Revision))
 	kv("ONNX Runtime", r.ONNXRuntime)
 	kv("cache", r.Cache)
@@ -336,13 +353,60 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	}
 	t.t.Configure(tk.State("disabled"))
 	if !r.Cached.CPU && !r.Cached.GPU {
-		m.fetchNote.Configure(tk.Txt("d1-2B is not downloaded yet: the first question downloads it (about 2 GB), or download it here first."), tk.Style("Warn.TLabel"))
+		m.fetchNote.Configure(tk.Txt(r.Model.Name+" is not downloaded yet: the first question downloads it, or download it here first."), tk.Style("Warn.TLabel"))
 	}
 	if r.GPU.Driver == "" && !r.WebGPU.Candidate {
 		m.fetchGPU.Configure(tk.State("disabled"))
 	} else {
 		m.fetchGPU.Configure(tk.State("normal"))
 	}
+}
+
+// modelChanged describes the decision model picked: what it reads, its
+// size, whether it is downloaded, and whether it is the one in use.
+func (m *modelsView) modelChanged() {
+	name := m.model.Textvariable()
+	s := m.w.prefs.settings()
+	ao := assets.Options{CacheDir: s.D1.CacheDir}
+	for _, r := range session.DecisionModels(ao, s.D1.Model) {
+		if r.Name != name {
+			continue
+		}
+		notes := []string{"reads " + strings.Join(r.Modalities, ", ")}
+		if r.Selected {
+			notes = append(notes, "in use")
+		}
+		if r.Cached {
+			notes = append(notes, "downloaded")
+		} else {
+			notes = append(notes, humanBytes(r.Size)+" to download")
+		}
+		m.modelNote.Configure(tk.Txt(r.Label + " (" + strings.Join(notes, "; ") + ")"))
+	}
+}
+
+// useModel saves the decision model picked as the default, for every dcide.
+func (m *modelsView) useModel() {
+	name := m.model.Textvariable()
+	c, err := config.Load()
+	if err == nil {
+		c.Model = name
+		if name == assets.DefaultDecision() {
+			c.Model = ""
+		}
+		err = config.Save(c)
+	}
+	if err != nil {
+		m.w.errorf("%v", err)
+		return
+	}
+	m.w.infof("questions are answered by %s from now on (%s)", name, config.Path())
+	if m.w.prefs.Model != "" && m.w.prefs.Model != name {
+		m.w.infof("Settings names %s, which this window still uses", m.w.prefs.Model)
+	}
+	m.w.closeAsker() // the next question opens the model chosen
+	m.modelChanged()
+	m.refresh(false)
 }
 
 // asrChanged describes the speech model picked: its size, whether it is
@@ -507,12 +571,13 @@ func (m *modelsView) fetch() {
 	}
 	spec := session.FetchSpec{Audio: checked(m.fetchAudio.Variable()), GPU: checked(m.fetchGPU.Variable())}
 	s.ASR.Model = m.asrModel.Textvariable()
+	s.D1.Model = m.model.Textvariable()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelFetch = cancel
 	m.fetchBtn.Configure(tk.State("disabled"))
 	m.fetchNote.Configure(tk.Txt("Starting…"), tk.Style("Muted.TLabel"))
 	th := &throttle{}
-	ao := assets.Options{CacheDir: s.D1.CacheDir, Progress: func(e assets.Event) {
+	ao := assets.Options{Model: s.D1.Model, CacheDir: s.D1.CacheDir, Progress: func(e assets.Event) {
 		th.do(func() {
 			frac := 0.0
 			if e.Total > 0 {
@@ -525,7 +590,7 @@ func (m *modelsView) fetch() {
 	w := m.w
 	go func() {
 		err := session.Fetch(ctx, s.D1, s.ASR, ao, spec, func(stage string) {
-			msg := map[string]string{session.FetchedModel: "d1-2B and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the CUDA libraries are ready", session.FetchedWebGPU: "the WebGPU build is ready"}[stage]
+			msg := map[string]string{session.FetchedModel: s.D1.Model + " and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the CUDA libraries are ready", session.FetchedWebGPU: "the WebGPU build is ready"}[stage]
 			post(func() { w.infof("fetch: %s", msg) })
 		})
 		th.flush()
@@ -551,6 +616,9 @@ func (m *modelsView) fetch() {
 // serveArgs are `dcide load`'s flags for the form.
 func (m *modelsView) serveArgs() ([]string, error) {
 	var args []string
+	if name := m.model.Textvariable(); name != "" {
+		args = append(args, "--model", name)
+	}
 	if d := m.loadDevice.Textvariable(); d != "" {
 		args = append(args, "--device", d)
 	}
@@ -615,6 +683,7 @@ func (m *modelsView) load() {
 	}
 	s := m.w.prefs.settings()
 	want := s.D1
+	want.Model = m.model.Textvariable()
 	want.Device = m.loadDevice.Textvariable()
 	if n := atoi(m.loadThreads.Textvariable()); n > 0 {
 		want.Threads = n
@@ -643,7 +712,7 @@ func (m *modelsView) load() {
 				st = ls.Ready
 			} else {
 				st, err = session.WaitLoaded(ctx, ls.Client, ls.Exited, func(st *daemon.Status) {
-					msg := "Loading d1-2B…"
+					msg := "Loading " + want.Model + "…"
 					if st.Fetch != nil {
 						msg = fmt.Sprintf("Downloading %s: %s", st.Fetch.File, progressText(st.Fetch.Done, st.Fetch.Total))
 					}
@@ -668,7 +737,7 @@ func (m *modelsView) load() {
 				if st.Info != nil {
 					dev = st.Info.Device
 				}
-				m.loadNote.Configure(tk.Txt(fmt.Sprintf("d1-2B loaded on %s (pid %d). Every dcide on this machine now asks it.", dev, st.PID)), tk.Style("OK.TLabel"))
+				m.loadNote.Configure(tk.Txt(fmt.Sprintf("%s loaded on %s (pid %d). Every dcide on this machine now asks it.", want.Model, dev, st.PID)), tk.Style("OK.TLabel"))
 				m.drawLoaded(st, "")
 			}
 			m.w.refreshStatus()

@@ -54,8 +54,9 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 
 const loadUsage = `Usage: dcide load [flags]
 
-Loads d1-2B into a background process that keeps it, so later dcide calls
-skip loading it. They use it on their own; --no-daemon opts a call out.
+Loads the decision model (d1-2B unless --model names another) into a
+background process that keeps it, so later dcide calls skip loading it.
+They use it on their own; --no-daemon opts a call out.
 'dcide unload' frees it. The model stays loaded until then, unless
 --idle-timeout says otherwise. --http 127.0.0.1:8080 also serves it as a
 System One API, POST /v1/systemone (see dcide serve --help).
@@ -211,7 +212,14 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 	if err := sameHTTP(st, hc); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B loaded on %s (pid %d); `dcide unload` frees it\n", dev, st.PID)
+	name := st.Options.Model
+	if st.Info != nil && st.Info.Model != "" {
+		name = st.Info.Model
+	}
+	if name == "" {
+		name = assets.DefaultDecision()
+	}
+	_, _ = fmt.Fprintf(env.Stderr, "dcide: %s loaded on %s (pid %d); `dcide unload` frees it\n", name, dev, st.PID)
 	if st.HTTP != "" {
 		_, _ = fmt.Fprintf(env.Stderr, "dcide: the System One API is served on http://%s/v1/systemone\n", st.HTTP)
 	}

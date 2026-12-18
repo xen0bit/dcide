@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,14 +22,33 @@ func TestLockPinsEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Model.Repo != "LiquidAI/d1-2B-ONNX" || len(l.Model.Revision) != 40 {
-		t.Fatalf("model %s@%s", l.Model.Repo, l.Model.Revision)
+	if l.Decision.Default != "d1-2B" {
+		t.Fatalf("default decision model %q", l.Decision.Default)
 	}
-	for _, name := range append(append([]string{}, l.Model.CPU...), l.Model.GPU...) {
-		f, ok := l.Model.Files[name]
-		if !ok || len(f.SHA256) != 64 || f.Size <= 0 {
-			t.Errorf("%s is not pinned: %+v", name, f)
+	for name, v := range l.Decision.Variants {
+		if v.Repo == "" || len(v.Revision) != 40 || v.Graphs.Decoder == "" || v.Family == "" || v.Label == "" {
+			t.Errorf("%s: %+v", name, v)
 		}
+		for _, f := range append(append([]string{}, v.CPU...), v.GPU...) {
+			p, ok := v.Files[f]
+			if !ok || len(p.SHA256) != 64 || p.Size <= 0 {
+				t.Errorf("%s: %s is not pinned: %+v", name, f, p)
+			}
+		}
+		for _, g := range []string{v.Graphs.Decoder, v.Graphs.Vision, v.Graphs.Audio} {
+			if g != "" && !slices.Contains(v.CPU, g) {
+				t.Errorf("%s: graph %s is not among the CPU files", name, g)
+			}
+		}
+		if v.Graphs.DecoderGPU != "" && !slices.Contains(v.GPU, v.Graphs.DecoderGPU) {
+			t.Errorf("%s: GPU decoder %s is not among the GPU files", name, v.Graphs.DecoderGPU)
+		}
+		if (v.Graphs.Vision != "") != v.Reads(Image) || (v.Graphs.Audio != "") != v.Reads(Audio) {
+			t.Errorf("%s: modalities %v do not match graphs %+v", name, v.Modalities, v.Graphs)
+		}
+	}
+	if v := l.Decision.Variants["d1-2B"]; v.Repo != "LiquidAI/d1-2B-ONNX" {
+		t.Fatalf("d1-2B is %s", v.Repo)
 	}
 	for _, plat := range []string{"linux/amd64", "linux/arm64", "darwin/arm64", "windows/amd64", "windows/arm64"} {
 		w, ok := l.ONNXRuntime.CPU[plat]
@@ -147,5 +167,40 @@ func TestModelNotFetchedIsAnError(t *testing.T) {
 	_, err := ResolveModel(context.Background(), ModelOptions{Options: Options{CacheDir: t.TempDir()}})
 	if !errors.Is(err, ErrNotFetched) {
 		t.Fatalf("got %v, want ErrNotFetched", err)
+	}
+}
+
+func TestDecisionVariants(t *testing.T) {
+	names := DecisionVariants()
+	if len(names) < 2 || names[0] != "d1-2B" {
+		t.Fatalf("variants %v", names)
+	}
+	if name, _, err := DecisionVariantOf(""); err != nil || name != "d1-2B" {
+		t.Fatalf("default: %q %v", name, err)
+	}
+	if name, _, err := DecisionVariantOf("D1-OMNI-2b"); err != nil || name != "d1-omni-2B" {
+		t.Fatalf("case-insensitive: %q %v", name, err)
+	}
+	if _, _, err := DecisionVariantOf("gpt"); err == nil || !strings.Contains(err.Error(), "d1-2B") {
+		t.Fatalf("unknown: %v", err)
+	}
+	if IsDecisionVariant("cohere-transcribe-2") || !IsDecisionVariant("d1-2B") {
+		t.Fatal("IsDecisionVariant")
+	}
+	for _, d := range DecisionVariants() {
+		for _, a := range ASRVariants() {
+			if strings.EqualFold(d, a) {
+				t.Fatalf("%s is both a decision and a speech model", d)
+			}
+		}
+	}
+}
+
+func TestWantedSwapsTheDecoderOnCUDA(t *testing.T) {
+	_, v, _ := DecisionVariantOf("d1-omni-2B")
+	got := wanted(v, true)
+	if slices.Contains(got, "onnx/decoder_q4.onnx") || slices.Contains(got, "onnx/decoder_q4.onnx_data") ||
+		!slices.Contains(got, "onnx/decoder_q4f16.onnx") || !slices.Contains(got, "onnx/audio_encoder.onnx_data") {
+		t.Fatalf("wanted %v", got)
 	}
 }

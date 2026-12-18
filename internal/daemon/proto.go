@@ -7,6 +7,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
 )
 
@@ -26,6 +27,9 @@ const (
 // ModelOptions are what the daemon was loaded with: what decides whether it
 // can serve a client that asks for a particular device or model.
 type ModelOptions struct {
+	// Model is the decision model's name in the lock; "" from an older
+	// daemon, which held d1-2B.
+	Model     string `json:"model,omitempty"`
 	Device    string `json:"device"`
 	ModelDir  string `json:"model_dir,omitempty"`
 	ORTLib    string `json:"ort_lib,omitempty"`
@@ -43,7 +47,11 @@ func OptionsOf(o d1.Options) ModelOptions {
 	if dev == "" {
 		dev = d1.Auto
 	}
-	return ModelOptions{Device: dev, ModelDir: o.ModelDir, ORTLib: o.ORTLib, Threads: o.Threads, GPUID: o.GPUID, MaxTokens: o.MaxTokens}
+	model, _, err := assets.DecisionVariantOf(o.Model)
+	if err != nil {
+		model = o.Model
+	}
+	return ModelOptions{Model: model, Device: dev, ModelDir: o.ModelDir, ORTLib: o.ORTLib, Threads: o.Threads, GPUID: o.GPUID, MaxTokens: o.MaxTokens}
 }
 
 // Fetch is a download in progress while the daemon loads.

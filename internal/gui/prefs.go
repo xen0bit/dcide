@@ -15,6 +15,7 @@ import (
 // field left empty (or zero) takes the environment's value, as a flag left
 // out does; the GUI never writes the environment or the CLI's state.
 type Prefs struct {
+	Model     string `json:"model,omitempty"` // the decision model; "" is $DCIDE_MODEL, else dcide's config
 	Device    string `json:"device,omitempty"`
 	Threads   int    `json:"threads,omitempty"`
 	GPUID     int    `json:"gpu_id,omitempty"`
@@ -98,6 +99,7 @@ func (p Prefs) settings() session.Settings {
 			*dst, explicit[name] = v, true
 		}
 	}
+	str("model", p.Model, &o.Model)
 	str("device", p.Device, &o.Device)
 	str("model-dir", p.ModelDir, &o.ModelDir)
 	str("cache-dir", p.CacheDir, &o.CacheDir)

@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,8 +25,24 @@ import (
 // port too.
 func startHTTP(t *testing.T, c HTTPConfig) (*running, string) {
 	t.Helper()
+	return startHTTPFake(t, c, nil)
+}
+
+// startHTTPWith is startHTTP with the fake model set up by edit first.
+func startHTTPWith(t *testing.T, edit func(*fakemodel.Model)) (*running, string) {
+	t.Helper()
+	return startHTTPFake(t, HTTPConfig{}, edit)
+}
+
+func startHTTPFake(t *testing.T, c HTTPConfig, edit func(*fakemodel.Model)) (*running, string) {
+	t.Helper()
 	c.Addr = "127.0.0.1:0"
-	r := start(t, func(cfg *Config, _ *fakemodel.Model) { cfg.HTTP = &c })
+	r := start(t, func(cfg *Config, f *fakemodel.Model) {
+		cfg.HTTP = &c
+		if edit != nil {
+			edit(f)
+		}
+	})
 	st := r.waitReady(t)
 	if st.HTTP == "" || strings.HasSuffix(st.HTTP, ":0") {
 		t.Fatalf("status http %q", st.HTTP)
@@ -330,5 +347,46 @@ func TestHTTPCheck(t *testing.T) {
 		if err := c.cfg.Check(); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c.cfg, err)
 		}
+	}
+}
+
+func TestSystemOneModelChoice(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{})
+	got := call(t, "GET", base+"/v1/models", nil, nil)
+	avail, _ := got.body["available"].([]any)
+	if len(avail) < 2 {
+		t.Fatalf("available: %s", got.raw)
+	}
+	first := avail[0].(map[string]any)
+	if first["id"] != "d1-2B" || first["loaded"] != true {
+		t.Errorf("the loaded model: %v", first)
+	}
+	// The loaded model's name, case aside, and a client's own name are
+	// served; another pinned model is a conflict.
+	for _, m := range []string{"d1-2B", "D1-2b", "jev-latest", ""} {
+		body := strings.Replace(billing, `"jev-latest"`, strconv.Quote(m), 1)
+		if got := systemone(t, base, body, nil); got.code != http.StatusOK {
+			t.Errorf("model %q: %d %s", m, got.code, got.raw)
+		}
+	}
+	body := strings.Replace(billing, `"jev-latest"`, `"d1-omni-2B"`, 1)
+	if got := systemone(t, base, body, nil); got.code != http.StatusConflict || !strings.Contains(got.raw, "dcide load --model d1-omni-2B") {
+		t.Errorf("another model: %d %s", got.code, got.raw)
+	}
+}
+
+func TestSystemOneTextOnlyModel(t *testing.T) {
+	// A model that reads text only: a picture is a bad request, not a fault.
+	_, base := startHTTPWith(t, func(f *fakemodel.Model) { f.Name, f.Modalities = "gliner", []string{"text"} })
+	pic := `{"state": "a cat", "images": ["data:image/png;base64,` + pngBase64(t) + `"], "questions": {"cat": {"type": "noul", "instructions": "A cat?"}}}`
+	if got := systemone(t, base, pic, nil); got.code != http.StatusBadRequest || !strings.Contains(got.raw, "gliner reads text only") {
+		t.Errorf("a picture for a text-only model: %d %s", got.code, got.raw)
+	}
+	got := call(t, "GET", base+"/v1/models", nil, nil)
+	if !strings.Contains(fmt.Sprint(got.body["data"]), "input_modalities:[text]") || !strings.Contains(fmt.Sprint(got.body["data"]), "id:gliner") {
+		t.Errorf("a text-only model: %s", got.raw)
+	}
+	if got := systemone(t, base, billing, nil); got.code != http.StatusOK || !strings.Contains(got.raw, `"model":"gliner"`) {
+		t.Errorf("text: %d %s", got.code, got.raw)
 	}
 }

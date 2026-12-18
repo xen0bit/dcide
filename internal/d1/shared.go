@@ -3,6 +3,8 @@ package d1
 import (
 	"context"
 	"sync"
+
+	"github.com/xen0bit/dcide/internal/d1/assets"
 )
 
 // The shared model: one per process, opened on first use and kept. Two
@@ -20,13 +22,14 @@ var shared struct {
 // sharedKey is Options without its logger, which cannot be compared, and
 // without MaxTokens, which is set on the open model instead.
 type sharedKey struct {
-	device, modelDir, cacheDir, ortLib string
-	offline, fetchGPU, verbose         bool
-	threads, gpuID                     int
+	model, device, modelDir, cacheDir string
+	ortLib                            string
+	offline, fetchGPU, verbose        bool
+	threads, gpuID                    int
 }
 
 func keyOf(o Options) sharedKey {
-	return sharedKey{o.Device, o.ModelDir, o.CacheDir, o.ORTLib, o.Offline, o.FetchGPU, o.Verbose, o.Threads, o.GPUID}
+	return sharedKey{canonical(o.Model), o.Device, o.ModelDir, o.CacheDir, o.ORTLib, o.Offline, o.FetchGPU, o.Verbose, o.Threads, o.GPUID}
 }
 
 // Shared returns the process's model, opening it with o on first use (or
@@ -56,4 +59,13 @@ func Loaded() (*Model, bool) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
 	return shared.model, shared.model != nil
+}
+
+// canonical is a decision model's name as the lock spells it: "" and the
+// default's name are one model.
+func canonical(name string) string {
+	if n, _, err := assets.DecisionVariantOf(name); err == nil {
+		return n
+	}
+	return name
 }

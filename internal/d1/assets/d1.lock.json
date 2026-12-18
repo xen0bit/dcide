@@ -1,66 +1,174 @@
 {
-  "model": {
-    "repo": "LiquidAI/d1-2B-ONNX",
-    "revision": "2fd61486312020c30a1e3aa5aa677424672b2b37",
-    "cpu": [
-      "onnx/decoder_q4.onnx",
-      "onnx/decoder_q4.onnx_data",
-      "onnx/vision_encoder_q8.onnx",
-      "onnx/vision_encoder_q8.onnx_data",
-      "tokenizer.json",
-      "calibration.json",
-      "config.json",
-      "processor_config.json",
-      "LICENSE"
-    ],
-    "gpu": [
-      "onnx/decoder_q4f16.onnx",
-      "onnx/decoder_q4f16.onnx_data"
-    ],
-    "files": {
-      "LICENSE": {
-        "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c",
-        "size": 10574
+  "decision": {
+    "default": "d1-2B",
+    "variants": {
+      "d1-2B": {
+        "label": "d1-2B: LiquidAI, 2B, text, pictures and video (the default)",
+        "family": "d1",
+        "repo": "LiquidAI/d1-2B-ONNX",
+        "revision": "2fd61486312020c30a1e3aa5aa677424672b2b37",
+        "license": "lfm1.0",
+        "modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "graphs": {
+          "decoder": "onnx/decoder_q4.onnx",
+          "decoder_gpu": "onnx/decoder_q4f16.onnx",
+          "vision": "onnx/vision_encoder_q8.onnx"
+        },
+        "cpu": [
+          "onnx/decoder_q4.onnx",
+          "onnx/decoder_q4.onnx_data",
+          "onnx/vision_encoder_q8.onnx",
+          "onnx/vision_encoder_q8.onnx_data",
+          "tokenizer.json",
+          "calibration.json",
+          "config.json",
+          "processor_config.json",
+          "LICENSE"
+        ],
+        "gpu": [
+          "onnx/decoder_q4f16.onnx",
+          "onnx/decoder_q4f16.onnx_data"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c",
+            "size": 10574
+          },
+          "calibration.json": {
+            "sha256": "e534464458f485d800fe6cc896ac241590bbc8cd54f5af08f7b3064b0d884d69",
+            "size": 4924
+          },
+          "config.json": {
+            "sha256": "ffdc4c996152d23dbe8a2659a8c6aabe2992aa3fa3a41601dd0fca8771d6f332",
+            "size": 2903
+          },
+          "onnx/decoder_q4.onnx": {
+            "sha256": "00b77894a36d92c0d455db07f39743c0fa814f5855aa060b75b8dace1654065f",
+            "size": 358945
+          },
+          "onnx/decoder_q4.onnx_data": {
+            "sha256": "e72031f1b00e3273e286b4125d1b58c20b59c7e031bd791796277e0fab65b14b",
+            "size": 1741806592
+          },
+          "onnx/decoder_q4f16.onnx": {
+            "sha256": "3ac6c50361b1f262b4bf1ac250459eee49bde2620f704b1785fa355cc68117ab",
+            "size": 274492
+          },
+          "onnx/decoder_q4f16.onnx_data": {
+            "sha256": "977616f1fcc543490a49c7e54aec98a6398566c7868e3adf0134688a9b701426",
+            "size": 1567474688
+          },
+          "onnx/vision_encoder_q8.onnx": {
+            "sha256": "ea9421f2a7fa8bc401bee96b1077be522b8d448e82e46c9117f2bc90eb01caac",
+            "size": 126353
+          },
+          "onnx/vision_encoder_q8.onnx_data": {
+            "sha256": "baff3c8cf1dd0b4d8dd3108850558a7f26fafb55367be7bcf98d02739c162d1d",
+            "size": 196153344
+          },
+          "processor_config.json": {
+            "sha256": "37396ef3370083a04381ef25f9e1b50dec184b8cdcf08cf718feb8944ad8f3bc",
+            "size": 1254
+          },
+          "tokenizer.json": {
+            "sha256": "a39eed58008cbcbc09e5b629b81338a654269c64cd13348aaa6090f4db75c7e7",
+            "size": 17908258
+          }
+        }
       },
-      "calibration.json": {
-        "sha256": "e534464458f485d800fe6cc896ac241590bbc8cd54f5af08f7b3064b0d884d69",
-        "size": 4924
-      },
-      "config.json": {
-        "sha256": "ffdc4c996152d23dbe8a2659a8c6aabe2992aa3fa3a41601dd0fca8771d6f332",
-        "size": 2903
-      },
-      "onnx/decoder_q4.onnx": {
-        "sha256": "00b77894a36d92c0d455db07f39743c0fa814f5855aa060b75b8dace1654065f",
-        "size": 358945
-      },
-      "onnx/decoder_q4.onnx_data": {
-        "sha256": "e72031f1b00e3273e286b4125d1b58c20b59c7e031bd791796277e0fab65b14b",
-        "size": 1741806592
-      },
-      "onnx/decoder_q4f16.onnx": {
-        "sha256": "3ac6c50361b1f262b4bf1ac250459eee49bde2620f704b1785fa355cc68117ab",
-        "size": 274492
-      },
-      "onnx/decoder_q4f16.onnx_data": {
-        "sha256": "977616f1fcc543490a49c7e54aec98a6398566c7868e3adf0134688a9b701426",
-        "size": 1567474688
-      },
-      "onnx/vision_encoder_q8.onnx": {
-        "sha256": "ea9421f2a7fa8bc401bee96b1077be522b8d448e82e46c9117f2bc90eb01caac",
-        "size": 126353
-      },
-      "onnx/vision_encoder_q8.onnx_data": {
-        "sha256": "baff3c8cf1dd0b4d8dd3108850558a7f26fafb55367be7bcf98d02739c162d1d",
-        "size": 196153344
-      },
-      "processor_config.json": {
-        "sha256": "37396ef3370083a04381ef25f9e1b50dec184b8cdcf08cf718feb8944ad8f3bc",
-        "size": 1254
-      },
-      "tokenizer.json": {
-        "sha256": "a39eed58008cbcbc09e5b629b81338a654269c64cd13348aaa6090f4db75c7e7",
-        "size": 17908258
+      "d1-omni-2B": {
+        "label": "d1-Omni-2B: LiquidAI, 2B, text, pictures, video and sound heard directly",
+        "family": "d1",
+        "repo": "LiquidAI/d1-Omni-2B-ONNX",
+        "revision": "1b702520237e41b5e9d8bbbb128c84e5becd0b19",
+        "license": "lfm1.0",
+        "modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "graphs": {
+          "decoder": "onnx/decoder_q4.onnx",
+          "decoder_gpu": "onnx/decoder_q4f16.onnx",
+          "vision": "onnx/vision_encoder_q8.onnx",
+          "audio": "onnx/audio_encoder.onnx"
+        },
+        "cpu": [
+          "onnx/decoder_q4.onnx",
+          "onnx/decoder_q4.onnx_data",
+          "onnx/vision_encoder_q8.onnx",
+          "onnx/vision_encoder_q8.onnx_data",
+          "onnx/audio_encoder.onnx",
+          "onnx/audio_encoder.onnx_data",
+          "tokenizer.json",
+          "calibration.json",
+          "config.json",
+          "processor_config.json",
+          "LICENSE"
+        ],
+        "gpu": [
+          "onnx/decoder_q4f16.onnx",
+          "onnx/decoder_q4f16.onnx_data"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c",
+            "size": 10574
+          },
+          "calibration.json": {
+            "sha256": "182270f679ee9b8ead5d2d3f37ea5f297839126baaced22e4cd57d48cfaf1772",
+            "size": 4819
+          },
+          "config.json": {
+            "sha256": "cebf53b6bb8835cefe9b415d9619c23398ab8326d6385ee80f98fef0caad7169",
+            "size": 5802
+          },
+          "onnx/audio_encoder.onnx": {
+            "sha256": "abde0cdde89473120a23a05c38ec3f2a2dc7bf27b48166d37919eabff7326a3e",
+            "size": 162507
+          },
+          "onnx/audio_encoder.onnx_data": {
+            "sha256": "90ca95f549eb840314d1a23b9f48f88ef02b11d614ed0662b75f9da5d1ac1da7",
+            "size": 510351360
+          },
+          "onnx/decoder_q4.onnx": {
+            "sha256": "d3d54dfb740c761e21ffc4eec0e3546c2f0b7453d4514f357191786585a67681",
+            "size": 360831
+          },
+          "onnx/decoder_q4.onnx_data": {
+            "sha256": "59df2ee2430b3973edab00ba14771e3da849f476251ada487949cd09e8314d10",
+            "size": 1741806592
+          },
+          "onnx/decoder_q4f16.onnx": {
+            "sha256": "59bed92a6ec5df6462aa02ad8ac5be342afecfa8525539852a9a5deb48d7f221",
+            "size": 276444
+          },
+          "onnx/decoder_q4f16.onnx_data": {
+            "sha256": "bf8a038340291e07e6864243016eae55e9c183523d446fca608b5d82acceed1f",
+            "size": 1567474688
+          },
+          "onnx/vision_encoder_q8.onnx": {
+            "sha256": "5447beba4d5c66315fc561372d71f7d56c6a201c966639c8f029e53f6c0dd483",
+            "size": 126353
+          },
+          "onnx/vision_encoder_q8.onnx_data": {
+            "sha256": "f55c525bd4502ad0f748836bc119e02e7126d6e7c698ca74365c2785d3cd2122",
+            "size": 196153344
+          },
+          "processor_config.json": {
+            "sha256": "2288d34b7c0579593258b1c083de4ab8328a842fdb0190977363e573dbdcd0e5",
+            "size": 1928
+          },
+          "tokenizer.json": {
+            "sha256": "41927bd314d17d7d7fadb44e10cd0919f7b71528d7741596d8cbd15c6945ec44",
+            "size": 17908634
+          }
+        }
       }
     }
   },

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"strings"
 
 	tk "modernc.org/tk9.0"
@@ -76,11 +77,12 @@ func newSettingsView(w *window, parent *tk.Window) *settingsView {
 		tk.Grid(label(f, "--"+flag, "Muted"), tk.Row(r), tk.Column(3), tk.Sticky("w"), tk.Padx("1m"))
 	}
 
-	m := section("d1-2B")
-	addCombo(m, 0, "device", "Runs on", "device", "DEVICE", orEnv(p.Device), "environment", "auto", "cpu", "gpu", "cuda", "webgpu")
+	m := section("Decision model")
+	addCombo(m, 0, "model", "Model", "model", "MODEL", orEnv(p.Model), append([]string{"environment"}, assets.DecisionVariants()...)...)
+	addCombo(m, 1, "device", "Runs on", "device", "DEVICE", orEnv(p.Device), "environment", "auto", "cpu", "gpu", "cuda", "webgpu")
 	addFields(m, nil)
 	mf := m.TFrame()
-	tk.Grid(mf, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
+	tk.Grid(mf, tk.Row(2), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
 	tk.GridColumnConfigure(mf, 1, tk.Weight(1))
 	addFields(mf.Window, []field{
 		{"threads", "Threads", "threads", "THREADS", itoaOrEmpty(p.Threads), ""},
@@ -164,6 +166,7 @@ func (s *settingsView) save() {
 		return v
 	}
 	p.Device, p.ASRDevice, p.Daemon = cmb("device"), cmb("asr-device"), cmb("daemon")
+	p.Model = cmb("model")
 	p.Language = cmb("language")
 	if p.Language == "detect" {
 		p.Language = ""

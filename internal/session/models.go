@@ -112,6 +112,8 @@ func Fetch(ctx context.Context, o d1.Options, a asr.Options, ao assets.Options, 
 type StatusReport struct {
 	Version string
 	Model   Pin
+	// Models is every pinned decision model; Model is the selected one's pin.
+	Models []DecisionModelReport
 	// ASR is the speech model selected; ASRModels is every pinned one.
 	ASR         Pin
 	ASRModels   []ASRModelReport
@@ -157,6 +159,47 @@ func ASRModels(ao assets.Options, selected string) []ASRModelReport {
 	return out
 }
 
+// DecisionModelReport is a pinned decision model: what it reads, whether it
+// is downloaded, the lock's default, or the one selected.
+type DecisionModelReport struct {
+	Name, Label, Family, Repo, License string
+	Modalities, Questions              []string
+	Size                               int64
+	Cached                             bool
+	Default, Selected                  bool
+}
+
+// DecisionModels reports every pinned decision model, selected naming the
+// one in use ("" is the default).
+func DecisionModels(ao assets.Options, selected string) []DecisionModelReport {
+	ao.Offline = true
+	sel, _, _ := assets.DecisionVariantOf(selected)
+	var out []DecisionModelReport
+	for i, name := range assets.DecisionVariants() {
+		_, v, _ := assets.DecisionVariantOf(name)
+		_, err := assets.ResolveModel(context.Background(), assets.ModelOptions{Options: ao, Name: name})
+		out = append(out, DecisionModelReport{
+			Name: name, Label: v.Label, Family: v.Family, Repo: v.Repo, License: v.License,
+			Modalities: v.Modalities, Questions: v.Questions, Size: v.Size(),
+			Cached: err == nil, Default: i == 0, Selected: name == sel,
+		})
+	}
+	return out
+}
+
+// JSON is the report as `dcide models --json` and the HTTP API print it.
+func (r DecisionModelReport) JSON() map[string]any {
+	qs := r.Questions
+	if qs == nil {
+		qs = []string{}
+	}
+	return map[string]any{
+		"name": r.Name, "label": r.Label, "family": r.Family, "repo": r.Repo, "license": r.License,
+		"modalities": r.Modalities, "questions": qs, "size": r.Size,
+		"cached": r.Cached, "default": r.Default, "selected": r.Selected,
+	}
+}
+
 // Cached says which downloads are present.
 type Cached struct{ CPU, GPU, ASR bool }
 
@@ -189,7 +232,7 @@ type LocalReport struct {
 // without it, Local is left empty.
 func Status(ctx context.Context, o d1.Options, a asr.Options, socket, version string, open Opener, probeLocal bool) (*StatusReport, error) {
 	o.Offline = true
-	ao := assets.Options{CacheDir: o.CacheDir, Offline: true}
+	ao := assets.Options{Model: o.Model, CacheDir: o.CacheDir, Offline: true}
 	l, err := assets.Locked()
 	if err != nil {
 		return nil, err
@@ -198,6 +241,10 @@ func Status(ctx context.Context, o d1.Options, a asr.Options, socket, version st
 	cached := func(gpu bool) bool {
 		_, err := assets.ResolveModel(ctx, assets.ModelOptions{Options: ao, GPU: gpu})
 		return err == nil
+	}
+	modelName, modelPin, err := assets.DecisionVariantOf(o.Model)
+	if err != nil {
+		return nil, err
 	}
 	asrName, asrPin, err := assets.ASRVariantOf(a.Model)
 	if err != nil {
@@ -208,8 +255,9 @@ func Status(ctx context.Context, o d1.Options, a asr.Options, socket, version st
 	slices.Sort(missing)
 	r := &StatusReport{
 		Version:     version,
-		Model:       Pin{"d1-2B", l.Model.Repo, l.Model.Revision},
+		Model:       Pin{modelName, modelPin.Repo, modelPin.Revision},
 		ASR:         Pin{asrName, asrPin.Repo, asrPin.Revision},
+		Models:      DecisionModels(ao, modelName),
 		ASRModels:   ASRModels(ao, asrName),
 		ONNXRuntime: l.ONNXRuntime.Version,
 		Platform:    assets.Platform(),
@@ -255,7 +303,8 @@ func Status(ctx context.Context, o d1.Options, a asr.Options, socket, version st
 func (r *StatusReport) JSON() map[string]any {
 	out := map[string]any{
 		"version":     r.Version,
-		"model":       map[string]any{"repo": r.Model.Repo, "revision": r.Model.Revision},
+		"model":       map[string]any{"name": r.Model.Name, "repo": r.Model.Repo, "revision": r.Model.Revision},
+		"models":      decisionModelsJSON(r.Models),
 		"asr":         map[string]any{"model": r.ASR.Name, "repo": r.ASR.Repo, "revision": r.ASR.Revision},
 		"asr_models":  asrModelsJSON(r.ASRModels),
 		"onnxruntime": r.ONNXRuntime,
@@ -290,6 +339,14 @@ func asrModelsJSON(ms []ASRModelReport) []map[string]any {
 	out := []map[string]any{}
 	for _, m := range ms {
 		out = append(out, map[string]any{"name": m.Name, "label": m.Label, "size": m.Size, "cached": m.Cached, "default": m.Default, "selected": m.Selected})
+	}
+	return out
+}
+
+func decisionModelsJSON(ms []DecisionModelReport) []map[string]any {
+	out := []map[string]any{}
+	for _, m := range ms {
+		out = append(out, m.JSON())
 	}
 	return out
 }

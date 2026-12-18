@@ -16,6 +16,8 @@ import (
 // Config is the file's contents. A field left empty means the lock's
 // default.
 type Config struct {
+	// Model is the decision model's name in the lock.
+	Model string `json:"model,omitempty"`
 	// ASRModel is the speech model's name in the lock.
 	ASRModel string `json:"asr_model,omitempty"`
 }

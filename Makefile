@@ -48,8 +48,10 @@ test-model:
 	done; \
 	test -n "$$dir" -a -n "$$lib" || { echo "no cached model: run dcide fetch"; exit 1; }; \
 	asr=$$(ls -d "$$DCIDE_CACHE_DIR"/models/onnx-community__cohere-transcribe-2.0-ONNX/* "$$ucache"/dcide/d1/models/onnx-community__cohere-transcribe-2.0-ONNX/* 2>/dev/null | head -1); \
+	omni=$$(ls -d "$$DCIDE_CACHE_DIR"/models/LiquidAI__d1-Omni-2B-ONNX/* "$$ucache"/dcide/d1/models/LiquidAI__d1-Omni-2B-ONNX/* 2>/dev/null | head -1); \
 	echo "model $$dir"; echo "runtime $$lib"; echo "speech model $${asr:-none (dcide fetch --audio)}"; \
-	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ASR_DIR=$$asr DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
+	echo "d1-omni-2B $${omni:-none (dcide fetch --model d1-omni-2B)}"; \
+	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ASR_DIR=$$asr DCIDE_TEST_OMNI_DIR=$$omni DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
 
 .PHONY: test-coverage
 test-coverage:

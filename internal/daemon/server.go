@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
@@ -264,7 +265,7 @@ func (s *server) load(ctx context.Context) error {
 	// Idle time counts from when the model could first be used, not from
 	// the start of a load that may have spent minutes downloading.
 	s.lastUsed.Store(time.Now().UnixNano())
-	s.logf("d1-2B %s loaded on %s in %.1fs", info.Variant, info.Device, info.LoadSeconds)
+	s.logf("%s %s loaded on %s in %.1fs", info.Model, info.Variant, info.Device, info.LoadSeconds)
 	if info.Fallback != "" {
 		s.logf("not on the GPU: %s", info.Fallback)
 	}
@@ -401,13 +402,15 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 	}()
 
 	job.Input.Transcribe = s.speech.Func(ctx)
+	info := m.Info()
+	job.Input.Model, job.Input.Hear, job.Input.Blind = info.Model, info.Reads(assets.Audio), !info.Reads(assets.Image)
 	res, err := engine.Run(ctx, m, job)
 	if err != nil {
 		var ie *engine.InputError
 		switch {
 		case ctx.Err() != nil:
 			return nil, 0, errorf(CodeCanceled, "canceled") // the client is gone
-		case errors.As(err, &ie):
+		case errors.As(err, &ie), errors.Is(err, d1.ErrUnsupported):
 			return nil, http.StatusUnprocessableEntity, errorf(CodeInput, "%v", err)
 		default:
 			return nil, http.StatusInternalServerError, errorf(CodeModel, "%v", err)

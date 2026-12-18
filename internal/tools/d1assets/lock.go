@@ -20,9 +20,7 @@ import (
 // The pins `lock` writes. Change these, run `make d1.lock`, and commit the
 // lock: every build and every download then agrees on the same bytes.
 const (
-	modelRepo     = "LiquidAI/d1-2B-ONNX"
-	modelRevision = "2fd61486312020c30a1e3aa5aa677424672b2b37"
-	ortVersion    = "1.30.0"
+	ortVersion = "1.30.0"
 	// webgpuVersion is onnxruntime-webgpu's, which trails onnxruntime's.
 	// dcide asks for C API 18, which every release since 1.18 serves.
 	webgpuVersion = "1.27.0"
@@ -31,15 +29,46 @@ const (
 	pyTag = "cp312"
 )
 
-// cpuFiles are what a CPU run needs; gpuFiles are fetched only for CUDA.
-var (
-	cpuFiles = []string{
-		"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
-		"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
-		"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE",
-	}
-	gpuFiles = []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"}
-)
+// decisionDefault is the decision model used unless another is chosen.
+const decisionDefault = "d1-2B"
+
+// d1Common are the small files every d1-family repo carries.
+var d1Common = []string{"tokenizer.json", "calibration.json", "config.json", "processor_config.json", "LICENSE"}
+
+// decisionVariants are the decision models questions may be asked of. cpu
+// is what a CPU run needs; gpu is fetched only for CUDA, in place of the
+// CPU decoder.
+var decisionVariants = map[string]assets.DecisionVariant{
+	// d1-2B (LFM3-VL, lfm1.0) as LiquidAI exports it.
+	"d1-2B": {
+		Label: "d1-2B: LiquidAI, 2B, text, pictures and video (the default)", Family: assets.FamilyD1,
+		Repo: "LiquidAI/d1-2B-ONNX", Revision: "2fd61486312020c30a1e3aa5aa677424672b2b37", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video},
+		Graphs:     assets.Graphs{Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx", Vision: "onnx/vision_encoder_q8.onnx"},
+		CPU: append([]string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+		}, d1Common...),
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
+	// d1-Omni-2B (LFM3-Omni, lfm1.0) as LiquidAI exports it: d1-2B's decoder
+	// inputs plus audio_features, and an audio encoder over 16 kHz log-mel.
+	"d1-omni-2B": {
+		Label: "d1-Omni-2B: LiquidAI, 2B, text, pictures, video and sound heard directly", Family: assets.FamilyD1,
+		Repo: "LiquidAI/d1-Omni-2B-ONNX", Revision: "1b702520237e41b5e9d8bbbb128c84e5becd0b19", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video, assets.Audio},
+		Graphs: assets.Graphs{
+			Decoder: "onnx/decoder_q4.onnx", DecoderGPU: "onnx/decoder_q4f16.onnx",
+			Vision: "onnx/vision_encoder_q8.onnx", Audio: "onnx/audio_encoder.onnx",
+		},
+		CPU: append([]string{
+			"onnx/decoder_q4.onnx", "onnx/decoder_q4.onnx_data",
+			"onnx/vision_encoder_q8.onnx", "onnx/vision_encoder_q8.onnx_data",
+			"onnx/audio_encoder.onnx", "onnx/audio_encoder.onnx_data",
+		}, d1Common...),
+		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
+	},
+}
 
 // asrDefault is the speech model used unless another is chosen.
 const asrDefault = "cohere-transcribe-2"
@@ -173,14 +202,14 @@ func pickWheel(r pypiRelease, name string, tags []string, needPy bool) (assets.W
 
 func lock(ctx context.Context, out string) error {
 	l := assets.Lock{}
-	l.Model.Repo, l.Model.Revision = modelRepo, modelRevision
-	l.Model.CPU, l.Model.GPU = cpuFiles, gpuFiles
-	l.Model.Files = map[string]assets.File{}
-
-	all := append(append([]string(nil), cpuFiles...), gpuFiles...)
-	var err error
-	if l.Model.Files, err = pinRepo(ctx, modelRepo, modelRevision, all); err != nil {
-		return err
+	l.Decision.Default, l.Decision.Variants = decisionDefault, map[string]assets.DecisionVariant{}
+	for name, v := range decisionVariants {
+		files, err := pinRepo(ctx, v.Repo, v.Revision, append(append([]string(nil), v.CPU...), v.GPU...))
+		if err != nil {
+			return err
+		}
+		v.Files = files
+		l.Decision.Variants[name] = v
 	}
 	l.ASR.Default, l.ASR.Variants = asrDefault, map[string]assets.ASRVariant{}
 	for name, v := range asrVariants {

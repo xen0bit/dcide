@@ -273,7 +273,7 @@ func (a *askView) run() {
 		if err == nil {
 			fromDaemon = asker.Daemon() != nil
 			if asker.Daemon() == nil && a.w.localDevice() == "" {
-				post(func() { a.w.statusModel.Configure(tk.Txt("Loading d1-2B in this window…")) })
+				post(func() { a.w.statusModel.Configure(tk.Txt("Loading " + a.w.modelName() + " in this window…")) })
 			}
 			res, err = asker.Ask(ctx, work)
 			if err == nil && asker.Daemon() == nil {

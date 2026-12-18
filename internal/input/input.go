@@ -67,6 +67,16 @@ type Options struct {
 	// refused before a speech model loads. Nil refuses sound files and
 	// leaves videos' sound tracks unread.
 	Transcribe func(audio.PCM) (string, error)
+	// Hear passes sound to the model as it is, for one that hears it
+	// itself (an omni model), instead of writing it down with Transcribe:
+	// a sound file becomes a sound in the media, and a video's sound track
+	// one right after its frames.
+	Hear bool
+	// Blind is a model that reads no pictures: a picture is refused, and a
+	// video is read as its sound track alone (refused if it has none).
+	Blind bool
+	// Model names the model in Blind's messages.
+	Model string
 	// Warn reports what is read with less than was asked: a video whose
 	// sound track cannot be read is still read for its frames.
 	Warn func(format string, args ...any)
@@ -141,13 +151,21 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 				kind = Audio
 			}
 			if kind == Video || kind == Auto && video.IsVideo(src.Path) {
+				if o.Blind {
+					p, err := blindVideo(src.Name, src.Path, o)
+					if err != nil {
+						return nil, nil, err
+					}
+					media, parts = o.addSound(media, parts, p)
+					continue
+				}
 				m, err := videoFile(src.Path, o)
 				if err != nil {
 					return nil, nil, err
 				}
 				media = append(media, m)
 				if p, ok := soundTrack(src.Name, src.Path, o); ok {
-					parts = append(parts, p)
+					media, parts = o.addSound(media, parts, p)
 				}
 				continue
 			}
@@ -156,7 +174,7 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 				if err != nil {
 					return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
 				}
-				parts = append(parts, part{name: src.Name, sound: &pcm})
+				media, parts = o.addSound(media, parts, part{name: src.Name, sound: &pcm})
 				continue
 			}
 			if data, err = os.ReadFile(src.Path); err != nil {
@@ -175,6 +193,9 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		}
 		switch kind {
 		case Image:
+			if o.Blind {
+				return nil, nil, fmt.Errorf("%s: %s reads text only, not pictures; pick a model that sees (`dcide models` lists them)", src.Name, o.modelName())
+			}
 			p, err := vision.Decode(data)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
@@ -185,16 +206,18 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 			if err != nil {
 				return nil, nil, err
 			}
-			media = append(media, m)
+			if !o.Blind {
+				media = append(media, m)
+			}
 			if sound != nil {
-				parts = append(parts, *sound)
+				media, parts = o.addSound(media, parts, *sound)
 			}
 		case Audio:
 			pcm, err := audio.DecodeBytes(data, o.Start, o.End)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
 			}
-			parts = append(parts, part{name: src.Name, sound: &pcm})
+			media, parts = o.addSound(media, parts, part{name: src.Name, sound: &pcm})
 		case Text, JSON:
 			for _, p := range parts {
 				if p.sound == nil {
@@ -228,6 +251,41 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		}
 	}
 	return state, media, nil
+}
+
+// addSound puts a sound where the model reads it: in the media for one
+// that hears it, else among the parts to be written down.
+func (o Options) addSound(media []d1.Media, parts []part, p part) ([]d1.Media, []part) {
+	if o.Hear {
+		if len(p.sound.Samples) == 0 {
+			return media, parts
+		}
+		return append(media, d1.Media{Sound: p.sound.Samples}), parts
+	}
+	return media, append(parts, p)
+}
+
+func (o Options) modelName() string {
+	if o.Model != "" {
+		return o.Model
+	}
+	return "the model"
+}
+
+// blindVideo is a video file read as its sound track alone, for a model
+// that reads no pictures.
+func blindVideo(name, path string, o Options) (part, error) {
+	if !o.NoAudio && (o.Transcribe != nil || o.Hear) {
+		pcm, err := audio.DecodeFile(path, o.Start, o.End)
+		if err == nil {
+			o.warn("%s: %s reads no pictures: the video is read as its sound track", name, o.modelName())
+			return part{name: name, sound: &pcm, track: true}, nil
+		}
+		if !errors.Is(err, audio.ErrNoAudio) {
+			return part{}, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return part{}, fmt.Errorf("%s: %s reads text only, not video, and the video has no sound track to read; pick a model that sees (`dcide models` lists them)", name, o.modelName())
 }
 
 // ErrNothingSaid is sound in which the speech model heard no words, with
@@ -289,7 +347,7 @@ func transcribe(parts []part, o Options) (any, error) {
 // soundTrack is a video file's sound track as a part of the state, when it
 // has one that is to be read.
 func soundTrack(name, path string, o Options) (part, bool) {
-	if o.NoAudio || o.Transcribe == nil {
+	if o.NoAudio || o.Transcribe == nil && !o.Hear {
 		return part{}, false
 	}
 	pcm, err := audio.DecodeFile(path, o.Start, o.End)
@@ -366,6 +424,13 @@ func videoBytes(name string, data []byte, o Options) (d1.Media, *part, error) {
 	}
 	if err != nil {
 		return d1.Media{}, nil, fmt.Errorf("%s: spooling the video: %w", name, err)
+	}
+	if o.Blind {
+		p, err := blindVideo(name, f.Name(), o)
+		if err != nil {
+			return d1.Media{}, nil, err
+		}
+		return d1.Media{}, &p, nil
 	}
 	m, err := videoFile(f.Name(), o)
 	if err != nil {

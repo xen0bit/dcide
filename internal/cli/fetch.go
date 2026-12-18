@@ -26,7 +26,7 @@ func subFlags(name string) (*pflag.FlagSet, *modelFlags) {
 
 func (m *modelFlags) assetOptions(o d1.Options, env Env) assets.Options {
 	p := &progress{w: env.Stderr, tty: env.StderrTTY}
-	ao := assets.Options{CacheDir: o.CacheDir, Offline: o.Offline, Progress: p.asset}
+	ao := assets.Options{Model: o.Model, CacheDir: o.CacheDir, Offline: o.Offline, Progress: p.asset}
 	if m.verbose {
 		ao.Log = func(format string, args ...any) {
 			p.done()
@@ -50,7 +50,7 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		return usageError{Err: err}
 	}
 	if *help {
-		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu [--gpu-backend cuda|webgpu]] [--audio] [--cache-dir DIR] [-v]\n\nDownloads d1-2B (about 2 GB) and ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
+		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide fetch [--gpu [--gpu-backend cuda|webgpu]] [--audio] [--cache-dir DIR] [-v]\n\nDownloads the decision model (d1-2B unless --model names another, about 2 GB)\nand ONNX Runtime ahead of the first question,\nand with --audio the speech model questions about sound need.\n\n%s", fs.FlagUsages())
 		return nil
 	}
 	if fs.NArg() > 0 {
@@ -75,7 +75,8 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		}
 		switch stage {
 		case session.FetchedModel:
-			_, _ = fmt.Fprintf(env.Stderr, "dcide: d1-2B and ONNX Runtime are ready (cache %s)\n", ao.Cache())
+			name, _, _ := assets.DecisionVariantOf(o.Model)
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: %s and ONNX Runtime are ready (cache %s)\n", name, ao.Cache())
 		case session.FetchedSpeech:
 			name, _, _ := assets.ASRVariantOf(a.Model)
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: the speech model %s is ready (cache %s)\n", name, ao.Cache())
@@ -97,7 +98,7 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 		return usageError{Err: err}
 	}
 	if *help {
-		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide status [--cache-dir DIR] [--device D]\n\nReports the loaded model, if any; what is cached; and where d1-2B would run,\nwithout downloading.\n\n%s", fs.FlagUsages())
+		_, _ = fmt.Fprintf(env.Stdout, "Usage: dcide status [--cache-dir DIR] [--device D]\n\nReports the loaded model, if any; what is cached; and where the decision model would run,\nwithout downloading.\n\n%s", fs.FlagUsages())
 		return nil
 	}
 	o := m.apply(fs, d1.OptionsFromEnv())
@@ -108,8 +109,9 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 	return writeJSON(env.Stdout, r.JSON(), true)
 }
 
-const usage = `dcide asks LiquidAI's d1-2B decision model typed questions about text,
-pictures, video and sound, on this machine, and prints calibrated answers.
+const usage = `dcide asks a decision model - LiquidAI's d1-2B unless another is chosen -
+typed questions about text, pictures, video and sound, on this machine, and
+prints calibrated answers.
 
 Usage:
   <input> | dcide [flags] [QUESTION...]
@@ -119,7 +121,8 @@ Usage:
   dcide unload             free it
   dcide fetch [--gpu] [--audio]  download the models ahead of the first question
                            (--gpu: CUDA on NVIDIA, else WebGPU for any GPU)
-  dcide models [use NAME]  the speech models to choose from; set the default
+  dcide models [use NAME]  the decision and speech models to choose from; set
+                           the default
   dcide transcribe [FILE...]     write down what a sound or a video says
   dcide status             the loaded model, the cache, where the model would run
   dcide version
@@ -138,9 +141,12 @@ Input (stdin is read when piped and no -f or --state is given):
                            cuda or webgpu
       --asr-model NAME     cohere-transcribe-2 (default) or
                            cohere-transcribe-2-nano; see dcide models
-  Sound, and a video's sound track, is written down by a speech model
-  (Cohere Transcribe 2: ar de el en es fr it ja ko nl pl pt vi zh; 2.3 GB,
-  or its 0.5 GB Nano; downloaded on first use) and asked about as text.
+  Sound, and a video's sound track, is heard directly by a model that reads
+  audio (d1-omni-2B); for one that does not, it is written down by a speech
+  model (Cohere Transcribe 2: ar de el en es fr it ja ko nl pl pt vi zh;
+  2.3 GB, or its 0.5 GB Nano; downloaded on first use) and asked about as
+  text. A model that reads text only refuses pictures, and reads a video as
+  its sound track.
 
 Batches (one model for every item; results stream out as items finish):
       --each MODE          paths: each stdin line is a file; lines: each line is
@@ -179,6 +185,8 @@ Output (default: {"answers": {...}, "input_tokens", "seconds", "device"}):
       --threshold P        the probability --exit-code counts as yes (0.5)
 
 Model:
+  -m, --model NAME         the decision model: d1-2B (default) or d1-omni-2B
+                           (hears sound itself); see dcide models
       --device D           auto (default), cpu, gpu (the best GPU), cuda
                            (NVIDIA), webgpu (AMD, Intel, any GPU) or coreml
       --threads N, --gpu-id N, --max-tokens N, --set-size N
@@ -196,9 +204,10 @@ The loaded model (dcide load [--device D] [--idle-timeout 30m], dcide unload):
   use it on their own and skip loading, so a call takes a fraction of a
   second. It stays until 'dcide unload' (or --idle-timeout). With
   --http 127.0.0.1:8080 it also serves POST /v1/systemone. A call that
-  asks for another --device or --model-dir than the loaded one is refused.
+  asks for another --model, --device or --model-dir than the loaded one is
+  refused.
 
-Environment: DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_MODEL,
+Environment: DCIDE_MODEL, DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_ASR_MODEL,
 DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR, DCIDE_CONFIG,
 DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
 DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,

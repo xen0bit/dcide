@@ -92,12 +92,12 @@ func (l *localAsker) model(ctx context.Context) (engine.Model, error) {
 		stop()
 	}
 	if l.err != nil {
-		l.err = fmt.Errorf("loading d1-2B: %w", l.err)
+		l.err = fmt.Errorf("loading %s: %w", modelName(l.opts.Model), l.err)
 		return nil, l.err
 	}
 	if l.verbose {
 		info := l.m.Info()
-		l.hooks.logf("d1-2B %s (%s) on %s, loaded in %.1fs", info.Variant, info.ModelSource, info.Device, info.LoadSeconds)
+		l.hooks.logf("%s %s (%s) on %s, loaded in %.1fs", modelName(l.opts.Model), info.Variant, info.ModelSource, info.Device, info.LoadSeconds)
 		if info.Fallback != "" {
 			l.hooks.logf("not on the GPU: %s", info.Fallback)
 		}
@@ -107,6 +107,7 @@ func (l *localAsker) model(ctx context.Context) (engine.Model, error) {
 
 func (l *localAsker) Ask(ctx context.Context, w Work) (*engine.Result, error) {
 	w.Job.Input.Transcribe = l.speech.Func(ctx)
+	ReadAs(&w.Job.Input, l.opts.Model)
 	req, err := engine.Prepare(w.Job)
 	if err != nil {
 		return nil, err
@@ -285,7 +286,7 @@ func NewAsker(ctx context.Context, s Settings, op Openers, h Hooks) (Asker, erro
 
 // LoadTimeSettings are the settings a loaded model was started with, which
 // a request to it cannot change.
-var LoadTimeSettings = []string{"threads", "max-tokens", "gpu-id", "cache-dir", "offline", "fetch-gpu"}
+var LoadTimeSettings = []string{"model", "threads", "max-tokens", "gpu-id", "cache-dir", "offline", "fetch-gpu"}
 
 // Compatible refuses a daemon that cannot answer as want asks: another
 // protocol, a failed or stopping daemon, or an explicitly chosen device,
@@ -303,6 +304,19 @@ func Compatible(st *daemon.Status, want d1.Options, explicit map[string]bool) er
 	}
 	if explicit["device"] && NormDevice(want.Device) != NormDevice(st.Options.Device) && !runsOn(st, want.Device) {
 		return fmt.Errorf("the loaded model runs with --device %s, not %s; %s", NormDevice(st.Options.Device), NormDevice(want.Device), hint)
+	}
+	if explicit["model"] {
+		want, _, err := assets.DecisionVariantOf(want.Model)
+		if err != nil {
+			return err
+		}
+		held := st.Options.Model
+		if held == "" {
+			held = assets.DefaultDecision() // an older daemon held d1-2B
+		}
+		if held != want {
+			return fmt.Errorf("the loaded model is %s, not %s; %s", held, want, hint)
+		}
 	}
 	if explicit["model-dir"] && SamePath(want.ModelDir) != SamePath(st.Options.ModelDir) {
 		return fmt.Errorf("the loaded model is from %q, not %q; %s", st.Options.ModelDir, want.ModelDir, hint)
@@ -379,4 +393,22 @@ func SamePath(p string) string {
 func SchemaJSON(o prompt.Object) ([]byte, error) {
 	s, err := prompt.PythonJSON(o, -1)
 	return []byte(s), err
+}
+
+// ReadAs sets how inputs are read for the decision model named: sound heard
+// by one that hears it, pictures refused by one that sees none.
+func ReadAs(o *input.Options, model string) {
+	name, v, err := assets.DecisionVariantOf(model)
+	if err != nil {
+		return // the load that follows says why
+	}
+	o.Model, o.Hear, o.Blind = name, v.Reads(assets.Audio), !v.Reads(assets.Image)
+}
+
+// modelName is a decision model's name for messages.
+func modelName(model string) string {
+	if name, _, err := assets.DecisionVariantOf(model); err == nil {
+		return name
+	}
+	return model
 }
