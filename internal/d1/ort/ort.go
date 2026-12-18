@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -81,6 +82,9 @@ type ElementType int
 const (
 	Float32 ElementType = 1
 	Bool    ElementType = 9
+	// Float16 outputs are read widened to float32, into F32; it cannot
+	// be fed.
+	Float16 ElementType = 10
 	Int32   ElementType = 6
 	Int64   ElementType = 7
 )
@@ -98,7 +102,7 @@ func (t ElementType) size() uintptr {
 }
 
 // Tensor is a dense tensor handed to or returned by a run. Exactly one of F32,
-// I32, I64 and B holds the data, matching Type.
+// I32, I64 and B holds the data, matching Type (F32 for Float16 outputs).
 type Tensor struct {
 	Type  ElementType
 	Shape []int64
@@ -648,6 +652,8 @@ func (l *Library) readTensor(v uintptr) (Tensor, error) {
 		t.I64 = append([]int64(nil), unsafe.Slice((*int64)(toPointer(data)), n)...)
 	case Bool:
 		t.B = append([]bool(nil), unsafe.Slice((*bool)(toPointer(data)), n)...)
+	case Float16:
+		t.F32 = widenHalf(unsafe.Slice((*uint16)(toPointer(data)), n))
 	default:
 		return Tensor{}, fmt.Errorf("unsupported element type %d", typ)
 	}
@@ -730,3 +736,34 @@ var (
 	escapeMu   sync.Mutex
 	escapeSink any //nolint:unused // written, never read: being reachable from a global is what moves p to the heap
 )
+
+// widenHalf converts IEEE 754 half-precision values to float32, exactly.
+func widenHalf(h []uint16) []float32 {
+	out := make([]float32, len(h))
+	for i, x := range h {
+		out[i] = halfToFloat(x)
+	}
+	return out
+}
+
+func halfToFloat(x uint16) float32 {
+	sign := uint32(x>>15) << 31
+	exp := uint32(x>>10) & 0x1f
+	frac := uint32(x) & 0x3ff
+	switch {
+	case exp == 0x1f: // infinity or NaN
+		return math.Float32frombits(sign | 0x7f800000 | frac<<13)
+	case exp == 0:
+		if frac == 0 {
+			return math.Float32frombits(sign)
+		}
+		// subnormal: normalize
+		e := uint32(127 - 15 + 1)
+		for frac&0x400 == 0 {
+			frac <<= 1
+			e--
+		}
+		return math.Float32frombits(sign | e<<23 | (frac&0x3ff)<<13)
+	}
+	return math.Float32frombits(sign | (exp+127-15)<<23 | frac<<13)
+}

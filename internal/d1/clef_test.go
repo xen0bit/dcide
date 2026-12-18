@@ -83,7 +83,11 @@ func TestClefAnswers(t *testing.T) {
 	if dir == "" || lib == "" {
 		t.Skip("set DCIDE_TEST_CLEF_DIR and DCIDE_TEST_ORT_LIB to run clef-flash")
 	}
-	m, err := Open(context.Background(), Options{Model: "clef-flash", Device: CPU, ModelDir: dir, ORTLib: lib, Offline: true})
+	device := os.Getenv("DCIDE_TEST_DEVICE") // cuda, with a CUDA DCIDE_TEST_ORT_LIB
+	if device == "" {
+		device = CPU
+	}
+	m, err := Open(context.Background(), Options{Model: "clef-flash", Device: device, ModelDir: dir, ORTLib: lib, Offline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +110,13 @@ func TestClefAnswers(t *testing.T) {
 					want[k], fp32[k] = w.Q4[at], w.FP32[at]
 				}
 			}
-			if d := worstDiff(got, want); d > 2e-3 {
+			// The reference is the q4 graph on the CPU; CUDA's kernels round
+			// otherwise, so there it is held to the fp32 graph.
+			if d := worstDiff(got, want); device == CPU && d > 2e-3 {
 				t.Errorf("%s/%s: %v, want %v", c.Name, q.Name, got, want)
+			}
+			if d := worstDiff(got, fp32); device != CPU && d > 0.05 {
+				t.Errorf("%s/%s on %s: %v, fp32 graph %v", c.Name, q.Name, device, got, fp32)
 			}
 			worst = math.Max(worst, worstDiff(got, fp32))
 		}

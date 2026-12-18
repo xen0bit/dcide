@@ -500,7 +500,8 @@
           "score"
         ],
         "graphs": {
-          "decoder": "onnx/model_q4.onnx"
+          "decoder": "onnx/model_q4.onnx",
+          "decoder_gpu": "onnx/model_q4f16.onnx"
         },
         "cpu": [
           "onnx/model_q4.onnx",
@@ -508,6 +509,10 @@
           "tokenizer.json",
           "tokenizer_config.json",
           "config.json"
+        ],
+        "gpu": [
+          "onnx/model_q4f16.onnx",
+          "onnx/model_q4f16.onnx_data"
         ],
         "files": {
           "config.json": {
@@ -521,6 +526,14 @@
           "onnx/model_q4.onnx_data": {
             "sha256": "20668ed757f5de294c254cab111910fbc37fb11addca8189e3f58b3c695f90f1",
             "size": 374822912
+          },
+          "onnx/model_q4f16.onnx": {
+            "sha256": "26e059ddd954efd9897772b098db10b9eeda9b873984dc1c73b32a9ce177c7c8",
+            "size": 3338522
+          },
+          "onnx/model_q4f16.onnx_data": {
+            "sha256": "777335dbc052e2e02ec7591f6eefcfb29e2c28caf52075e492d226fc27e0824b",
+            "size": 335357952
           },
           "tokenizer.json": {
             "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
@@ -547,7 +560,8 @@
           "score"
         ],
         "graphs": {
-          "decoder": "onnx/model_q4.onnx"
+          "decoder": "onnx/model_q4.onnx",
+          "decoder_gpu": "onnx/model_q4f16.onnx"
         },
         "cpu": [
           "onnx/model_q4.onnx",
@@ -557,6 +571,12 @@
           "tokenizer.json",
           "tokenizer_config.json",
           "config.json"
+        ],
+        "gpu": [
+          "onnx/model_q4f16.onnx",
+          "onnx/model_q4f16.onnx_data",
+          "onnx/model_q4f16.onnx_data_1",
+          "onnx/model_q4f16.onnx_data_2"
         ],
         "files": {
           "config.json": {
@@ -578,6 +598,22 @@
           "onnx/model_q4.onnx_data_2": {
             "sha256": "68611c88d1c358270bae47fe6909efb4cfedfd88895e59eb75887144357a05e7",
             "size": 378470400
+          },
+          "onnx/model_q4f16.onnx": {
+            "sha256": "3eb476cc348bb2ce05cc205f1c2bed38ba1ebfb2c079c87c52ab9f49b5ba90b8",
+            "size": 6835272
+          },
+          "onnx/model_q4f16.onnx_data": {
+            "sha256": "b137cbe0d276e474d0e3d072d1f06f3a99681d28ed0b827fc43595def267a2c3",
+            "size": 1070720000
+          },
+          "onnx/model_q4f16.onnx_data_1": {
+            "sha256": "bc35d27970c56ea5d7ea2838c6f662721813c1051f2b333b7aab2c58068f5069",
+            "size": 1064632320
+          },
+          "onnx/model_q4f16.onnx_data_2": {
+            "sha256": "ae014e677ba2a2b27fd205863335f6f09cc1f72076a4fc6f88f4a08926f80050",
+            "size": 127549440
           },
           "tokenizer.json": {
             "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",

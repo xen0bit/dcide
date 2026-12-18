@@ -86,7 +86,13 @@ func testKevAnswers(t *testing.T, name, env string, ref kevRef) {
 	if dir == "" || lib == "" {
 		t.Skipf("set %s and DCIDE_TEST_ORT_LIB to run %s", env, name)
 	}
-	m, err := Open(context.Background(), Options{Model: name, Device: CPU, ModelDir: dir, ORTLib: lib, Offline: true})
+	// DCIDE_TEST_DEVICE=cuda (and a CUDA DCIDE_TEST_ORT_LIB) runs the q4f16
+	// graph, which has no reference of its own: it is held to PyTorch's.
+	device := os.Getenv("DCIDE_TEST_DEVICE")
+	if device == "" {
+		device = CPU
+	}
+	m, err := Open(context.Background(), Options{Model: name, Device: device, ModelDir: dir, ORTLib: lib, Offline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,11 +106,31 @@ func testKevAnswers(t *testing.T, name, env string, ref kevRef) {
 		}
 		for i, q := range req.Questions {
 			got := markerProbs(t, m.marker, q.Question, resp.Answers[q.Name].(map[string]any))
-			if d := worstDiff(got, c.Rows[i].ONNX); d > 2e-3 {
-				t.Errorf("%s/%s: %v, want %v", c.Name, q.Name, got, c.Rows[i].ONNX)
+			if device == CPU {
+				if d := worstDiff(got, c.Rows[i].ONNX); d > 2e-3 {
+					t.Errorf("%s/%s: %v, want %v", c.Name, q.Name, got, c.Rows[i].ONNX)
+				}
+			} else {
+				if d := worstDiff(got, c.Rows[i].PyTorch); d > 0.2 {
+					t.Errorf("%s/%s on %s: %v, PyTorch %v", c.Name, q.Name, device, got, c.Rows[i].PyTorch)
+				}
+				if !slices.Equal(argmaxes(got), argmaxes(c.Rows[i].PyTorch)) {
+					t.Logf("%s/%s on %s picks otherwise: %v, PyTorch %v", c.Name, q.Name, device, got, c.Rows[i].PyTorch)
+				}
 			}
 			worst = math.Max(worst, worstDiff(got, c.Rows[i].PyTorch))
 		}
 	}
 	t.Logf("worst against PyTorch: %.4f", worst)
+}
+
+// argmaxes is the index of the largest value, as a one-element slice.
+func argmaxes(p []float64) []int {
+	best := 0
+	for i, v := range p {
+		if v > p[best] {
+			best = i
+		}
+	}
+	return []int{best}
 }

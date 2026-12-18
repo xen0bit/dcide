@@ -192,3 +192,20 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+func TestHalfToFloat(t *testing.T) {
+	for _, c := range []struct {
+		h uint16
+		f float32
+	}{
+		{0x0000, 0}, {0x3c00, 1}, {0xc000, -2}, {0x3555, 0.33325195}, {0x7bff, 65504},
+		{0x0001, 5.9604645e-08}, {0x03ff, 6.097555e-05}, {0x0400, 6.1035156e-05},
+	} {
+		if got := halfToFloat(c.h); got != c.f {
+			t.Errorf("%#04x: %g, want %g", c.h, got, c.f)
+		}
+	}
+	if !math.IsInf(float64(halfToFloat(0xfc00)), -1) || !math.IsNaN(float64(halfToFloat(0x7e00))) {
+		t.Error("infinity or NaN")
+	}
+}

@@ -97,8 +97,9 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		Label: "kev-0.6b: Jared Palmer, 0.6B, text only, quick (choice, score, noul)", Family: assets.FamilyKev,
 		Repo: "onnx-community/kev-0.6b-ONNX", Revision: "5a827091b3d58fe4fdfc02a5a5b2ce364047d678", License: "apache-2.0",
 		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
-		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4f16.onnx"},
 		CPU:    []string{"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json", "config.json"},
+		GPU:    []string{"onnx/model_q4f16.onnx", "onnx/model_q4f16.onnx_data"},
 	},
 	// clef-flash (Apache-2.0): Cloudflare's 9B joint schema model, from
 	// Ollaya's fp32 graph quantized to 4 and 8 bits by
@@ -133,10 +134,13 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		Label: "kev-4b: Jared Palmer, 4B, text only (choice, score, noul)", Family: assets.FamilyKev,
 		Repo: "onnx-community/kev-4b-ONNX", Revision: "195bdf73096df2bca7150223c9279af7893163c4", License: "apache-2.0",
 		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
-		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4f16.onnx"},
 		CPU: []string{
 			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "onnx/model_q4.onnx_data_1", "onnx/model_q4.onnx_data_2",
 			"tokenizer.json", "tokenizer_config.json", "config.json",
+		},
+		GPU: []string{
+			"onnx/model_q4f16.onnx", "onnx/model_q4f16.onnx_data", "onnx/model_q4f16.onnx_data_1", "onnx/model_q4f16.onnx_data_2",
 		},
 	},
 	// Julia-1 (Apache-2.0) as SupersonicLabs exports it: an mmBERT encoder
