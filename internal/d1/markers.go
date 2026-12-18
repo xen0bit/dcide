@@ -134,7 +134,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	}
 	answers := map[string]any{}
 	for i, q := range req.Questions {
-		answers[q.Name] = m.markerAnswer(q.Question, probs[i], req.Answer)
+		answers[q.Name] = markerAnswer(q.Question, probs[i], m.marker.noulTrue(), req.Answer)
 	}
 	return &Response{Answers: answers, InputTokens: tokens, Seconds: time.Since(start).Seconds()}, nil
 }
@@ -156,8 +156,9 @@ func softmax32(z []float32) []float64 {
 	return out
 }
 
-// markerAnswer shapes probabilities as d1's answers are shaped.
-func (m *Model) markerAnswer(q prompt.Question, p []float64, opts prompt.AnswerOptions) map[string]any {
+// markerAnswer shapes option probabilities as d1's answers are shaped; a
+// noul's "true" is option noulTrue.
+func markerAnswer(q prompt.Question, p []float64, noulTrue int, opts prompt.AnswerOptions) map[string]any {
 	best := 0
 	for i, x := range p {
 		if x > p[best] {
@@ -166,7 +167,7 @@ func (m *Model) markerAnswer(q prompt.Question, p []float64, opts prompt.AnswerO
 	}
 	switch q.Type {
 	case prompt.Noul:
-		return map[string]any{"type": prompt.Noul, "noul": p[m.marker.noulTrue()]}
+		return map[string]any{"type": prompt.Noul, "noul": p[noulTrue]}
 	case prompt.Choice:
 		ps := map[string]any{}
 		for i, o := range q.Options {

@@ -111,6 +111,9 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	if m.marker != nil {
 		return m.askMarkers(ctx, req, start)
 	}
+	if m.omni != nil {
+		return m.askOmni(ctx, req, start)
+	}
 	if prompt.NeedsOneImage(req.Questions) && images != 1 {
 		return nil, fmt.Errorf("a box or boxes question reads exactly one picture in Media; this request has %d", images)
 	}
@@ -222,7 +225,7 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 // features runs the vision encoder over each input, concatenating rows.
 func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor, error) {
 	var all []float32
-	n := 0
+	n, width := 0, int64(hiddenSize)
 	for _, in := range inputs {
 		var feeds map[string]ort.Tensor
 		if in.PatchRows == 0 {
@@ -249,13 +252,14 @@ func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor
 		if len(f.Shape) != 2 || f.Shape[0] != int64(in.Tokens()) {
 			return ort.Tensor{}, fmt.Errorf("vision encoder returned %v for %d tokens", f.Shape, in.Tokens())
 		}
+		width = f.Shape[1]
 		all = append(all, f.F32...)
 		n += int(f.Shape[0])
 	}
 	if all == nil {
 		all = []float32{}
 	}
-	return ort.F32Tensor(all, int64(n), hiddenSize), nil
+	return ort.F32Tensor(all, int64(n), width), nil
 }
 
 const hiddenSize = 2048

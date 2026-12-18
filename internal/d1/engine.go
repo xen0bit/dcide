@@ -182,6 +182,10 @@ type Model struct {
 	// marker is set for a model that scores option markers (Julia-1,
 	// GLiNER2) rather than d1's packed rows.
 	marker markerFamily
+	// omni is set for d1-omni, whose decoder takes embeddings: embed is
+	// its token embedding.
+	omni  *omni
+	embed *ort.Session
 	// audioInput says the decoder takes audio_features, which must then be
 	// given even when there is no sound.
 	audioInput bool
@@ -364,7 +368,16 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		}
 	}
 	var marker markerFamily
-	if model.Pin.Family != assets.FamilyD1 {
+	var om *omni
+	switch model.Pin.Family {
+	case assets.FamilyD1:
+	case assets.FamilyOmni:
+		raw, _ := model.Bytes("config.json")
+		if om, err = newOmni(tok, raw); err != nil {
+			return nil, fmt.Errorf("%s: %w", model.Name, err)
+		}
+		visionKind = "lfm2_vl_bilinear"
+	default:
 		if marker, err = newMarkerFamily(model.Pin.Family, tok); err != nil {
 			return nil, fmt.Errorf("%s: %w", model.Name, err)
 		}
@@ -381,6 +394,7 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		cal:        cal,
 		dec:        dec,
 		marker:     marker,
+		omni:       om,
 		audioInput: model.Audio() != "",
 		info: Info{
 			Model: model.Name, Label: model.Pin.Label,
@@ -398,8 +412,12 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		switch visionKind {
 		case "":
 			m.info.Modalities = append(m.info.Modalities, assets.Image, assets.Video)
-		case "lfm2_vl":
-			raw, err := model.Bytes("processor_config.json")
+		case "lfm2_vl", "lfm2_vl_bilinear":
+			name := "processor_config.json"
+			if om != nil {
+				name = "preprocessor_config.json"
+			}
+			raw, err := model.Bytes(name)
 			if err != nil {
 				m.Close()
 				return nil, err
@@ -407,14 +425,24 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 			c, err := vision.ParseLFM2(raw)
 			if err != nil {
 				m.Close()
-				return nil, fmt.Errorf("processor_config.json: %w", err)
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
+			c.Bilinear = visionKind == "lfm2_vl_bilinear"
 			m.lfm2 = &c
 			m.info.Modalities = append(m.info.Modalities, assets.Image)
 		default:
 			m.Close()
 			return nil, fmt.Errorf("%s reads pictures as %s, which this dcide cannot", model.Name, visionKind)
 		}
+	}
+	if g := model.Embed(); g != "" {
+		if m.embed, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("loading %s: %w", g, err)
+		}
+	}
+	if om != nil {
+		m.info.Calibrated = len(om.temps) > 0
 	}
 	if g := model.Audio(); g != "" {
 		if m.aud, err = lib.NewSession(ort.ModelSource{Path: model.Path(g)}, so); err != nil {
@@ -492,6 +520,10 @@ func (m *Model) Close() {
 	if m.aud != nil {
 		m.aud.Close()
 		m.aud = nil
+	}
+	if m.embed != nil {
+		m.embed.Close()
+		m.embed = nil
 	}
 }
 

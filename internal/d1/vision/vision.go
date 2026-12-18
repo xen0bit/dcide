@@ -110,6 +110,17 @@ func bicubic(x float64) float64 {
 	return 0
 }
 
+// triangle is the bilinear filter.
+func triangle(x float64) float64 {
+	if x < 0 {
+		x = -x
+	}
+	if x < 1 {
+		return 1 - x
+	}
+	return 0
+}
+
 type coeffs struct {
 	bounds    []int // per output: xmin, count
 	kk        []int32
@@ -123,10 +134,13 @@ type coeffs struct {
 // precision the axis's biggest weight fits, as Pillow-SIMD does). The two
 // round a few upscaled pixels apart; the processor uses torchvision's and
 // media.py's picture cap PIL's.
-func precompute(inSize, outSize int, int16Weights bool) coeffs {
+func precompute(inSize, outSize int, int16Weights, bilinear bool) coeffs {
 	scale := float64(inSize) / float64(outSize)
 	filterscale := math.Max(scale, 1)
-	support := 2 * filterscale
+	filter, support := bicubic, 2*filterscale
+	if bilinear {
+		filter, support = triangle, filterscale
+	}
 	ksize := int(math.Ceil(support))*2 + 1
 	c := coeffs{bounds: make([]int, outSize*2), kk: make([]int32, outSize*ksize), ksize: ksize}
 	k := make([]float64, ksize)
@@ -145,7 +159,7 @@ func precompute(inSize, outSize int, int16Weights bool) coeffs {
 		}
 		xmax -= xmin
 		for x := 0; x < xmax; x++ {
-			w := bicubic((float64(x+xmin) - center + 0.5) * ss)
+			w := filter((float64(x+xmin) - center + 0.5) * ss)
 			k[x] = w
 			ww += w
 		}
@@ -196,19 +210,23 @@ func clip8(v int64, precision int) uint8 {
 
 // Resize resamples a picture to w x h as PIL's Image.resize with BICUBIC
 // does.
-func (p *Picture) Resize(w, h int) *Picture { return p.resize(w, h, false) }
+func (p *Picture) Resize(w, h int) *Picture { return p.resize(w, h, false, false) }
 
 // ResizeTorch resamples as torchvision's resize of a uint8 tensor with
 // bicubic antialiasing does: the processor's resize.
-func (p *Picture) ResizeTorch(w, h int) *Picture { return p.resize(w, h, true) }
+func (p *Picture) ResizeTorch(w, h int) *Picture { return p.resize(w, h, true, false) }
 
-func (p *Picture) resize(w, h int, int16Weights bool) *Picture {
+// ResizeTorchBilinear resamples as torchvision's resize of a uint8 tensor
+// with bilinear antialiasing does: d1-omni-600M's vision.py.
+func (p *Picture) ResizeTorchBilinear(w, h int) *Picture { return p.resize(w, h, true, true) }
+
+func (p *Picture) resize(w, h int, int16Weights, bilinear bool) *Picture {
 	if w == p.W && h == p.H {
 		return p
 	}
 	cur := p
 	if w != cur.W {
-		c := precompute(cur.W, w, int16Weights)
+		c := precompute(cur.W, w, int16Weights, bilinear)
 		out := &Picture{W: w, H: cur.H, Pix: make([]uint8, w*cur.H*3)}
 		for y := 0; y < cur.H; y++ {
 			row := cur.Pix[y*cur.W*3:]
@@ -227,7 +245,7 @@ func (p *Picture) resize(w, h int, int16Weights bool) *Picture {
 		cur = out
 	}
 	if h != cur.H {
-		c := precompute(cur.H, h, int16Weights)
+		c := precompute(cur.H, h, int16Weights, bilinear)
 		out := &Picture{W: cur.W, H: h, Pix: make([]uint8, cur.W*h*3)}
 		for yy := 0; yy < h; yy++ {
 			ymin, n := c.bounds[yy*2], c.bounds[yy*2+1]

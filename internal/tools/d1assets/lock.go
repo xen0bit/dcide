@@ -68,6 +68,27 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		}, d1Common...),
 		GPU: []string{"onnx/decoder_q4f16.onnx", "onnx/decoder_q4f16.onnx_data"},
 	},
+	// d1-omni-600M (lfm1.0) as onnx-community exports it: a bidirectional
+	// LFM2.5 encoder that scores each option's <|mask|>, after a prefix of
+	// picture (LFM2-VL tiles through SigLIP2) or sound (raw 16 kHz samples)
+	// embeddings. Its 8-bit decision graph, fed by the fp16 token embedding,
+	// which keeps to PyTorch's answers where the 8-bit one does not.
+	"d1-omni-600M": {
+		Label: "d1-omni-600M: LiquidAI, 0.6B, text, pictures and sound heard directly, quick (choice, score, noul)", Family: assets.FamilyOmni,
+		Repo: "onnx-community/d1-omni-600M-ONNX", Revision: "4ebc1b97bf1477485371c79d1cf8d5e4e8eebfa0", License: "lfm1.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Audio}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{
+			Decoder: "onnx/decision_quantized.onnx", Embed: "onnx/embed_tokens_fp16.onnx",
+			Vision: "onnx/vision_encoder_fp16.onnx", Audio: "onnx/audio_encoder_quantized.onnx",
+		},
+		CPU: []string{
+			"onnx/decision_quantized.onnx", "onnx/decision_quantized.onnx_data",
+			"onnx/embed_tokens_fp16.onnx", "onnx/embed_tokens_fp16.onnx_data",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"onnx/audio_encoder_quantized.onnx", "onnx/audio_encoder_quantized.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "config.json", "preprocessor_config.json", "LICENSE",
+		},
+	},
 	// Julia-1 (Apache-2.0) as SupersonicLabs exports it: an mmBERT encoder
 	// that scores each option's <mask> marker, one question a pass.
 	"julia-1": {

@@ -24,6 +24,9 @@ type LFM2 struct {
 	MaxPixelsTolerance float64 `json:"max_pixels_tolerance"`
 	UseThumbnail       bool    `json:"use_thumbnail"`
 	Splitting          bool    `json:"do_image_splitting"`
+	// Bilinear resamples as d1-omni-600M's own vision.py does, rather than
+	// with the processor's bicubic.
+	Bilinear bool `json:"-"`
 }
 
 // DefaultLFM2 is d1-3B's preprocessor_config.json.
@@ -134,6 +137,13 @@ func (c LFM2) naflex(p *Picture) Input {
 	return in
 }
 
+func (c LFM2) resize(p *Picture, w, h int) *Picture {
+	if c.Bilinear {
+		return p.ResizeTorchBilinear(w, h)
+	}
+	return p.ResizeTorch(w, h)
+}
+
 // crop is the w x h block of a picture at x0, y0.
 func (p *Picture) crop(x0, y0, w, h int) *Picture {
 	out := &Picture{W: w, H: h, Pix: make([]uint8, w*h*3)}
@@ -165,7 +175,7 @@ func ImageLFM2(p *Picture, c LFM2, maxPixels int, imageToken string) (Media, err
 		cc := c
 		cc.MinTiles, cc.MaxTiles = minTiles, maxTiles
 		cols, rows := cc.grid(p.H, p.W)
-		big := p.ResizeTorch(c.TileSize*cols, c.TileSize*rows)
+		big := c.resize(p, c.TileSize*cols, c.TileSize*rows)
 		for r := 0; r < rows; r++ {
 			for col := 0; col < cols; col++ {
 				in := c.naflex(big.crop(col*c.TileSize, r*c.TileSize, c.TileSize, c.TileSize))
@@ -177,13 +187,13 @@ func ImageLFM2(p *Picture, c LFM2, maxPixels int, imageToken string) (Media, err
 			}
 		}
 		if c.UseThumbnail && cols*rows != 1 {
-			in := c.naflex(p.ResizeTorch(newW, newH))
+			in := c.naflex(c.resize(p, newW, newH))
 			inputs = append(inputs, in)
 			sb.WriteString("<|img_thumbnail|>")
 			sb.WriteString(strings.Repeat(imageToken, in.Tokens()))
 		}
 	} else {
-		in := c.naflex(p.ResizeTorch(newW, newH))
+		in := c.naflex(c.resize(p, newW, newH))
 		inputs = append(inputs, in)
 		sb.WriteString(strings.Repeat(imageToken, in.Tokens()))
 	}

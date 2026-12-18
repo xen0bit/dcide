@@ -142,7 +142,13 @@ func TestMarkerRows(t *testing.T) {
 
 // markerProbs reads an answer's probabilities back in marker order.
 func markerProbs(t *testing.T, fam markerFamily, q prompt.Question, a map[string]any) []float64 {
-	n := len(fam.labels(q))
+	n := 2
+	switch q.Type {
+	case prompt.Choice:
+		n = len(q.Options)
+	case prompt.Score:
+		n = len(q.Levels)
+	}
 	out := make([]float64, n)
 	switch q.Type {
 	case prompt.Noul:

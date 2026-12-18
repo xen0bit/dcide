@@ -38,6 +38,9 @@ func (m *Model) Vision() string { return m.Pin.Graphs.Vision }
 // Audio is the audio encoder's graph, "" when the model has none.
 func (m *Model) Audio() string { return m.Pin.Graphs.Audio }
 
+// Embed is the token embedding's graph, "" when the decoder embeds itself.
+func (m *Model) Embed() string { return m.Pin.Graphs.Embed }
+
 // Path is a file's path on disk.
 func (m *Model) Path(name string) string {
 	if m.Dir == "" {

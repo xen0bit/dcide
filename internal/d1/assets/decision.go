@@ -32,6 +32,12 @@ const (
 	// reads every question as a schema of [L] label markers ahead of the
 	// state's words, and returns a logit per marker.
 	FamilyGLiNER = "gliner2"
+	// FamilyOmni is LiquidAI's d1-omni: a bidirectional encoder that reads
+	// one question, its options behind <|mask|> markers and the state, after
+	// a prefix of picture or sound embeddings, and returns a logit per
+	// marker. Its decision graph takes embeddings, so a token embedding
+	// graph sits beside it.
+	FamilyOmni = "d1-omni"
 )
 
 // Graphs name a variant's ONNX graphs. An empty name is a graph the variant
@@ -42,6 +48,7 @@ type Graphs struct {
 	DecoderGPU string `json:"decoder_gpu,omitempty"` // run on CUDA
 	Vision     string `json:"vision,omitempty"`
 	Audio      string `json:"audio,omitempty"`
+	Embed      string `json:"embed,omitempty"` // token embedding, for a decoder that takes embeddings
 }
 
 // DecisionVariant is one pinned decision model.

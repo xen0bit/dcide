@@ -247,6 +247,98 @@
           }
         }
       },
+      "d1-omni-600M": {
+        "label": "d1-omni-600M: LiquidAI, 0.6B, text, pictures and sound heard directly, quick (choice, score, noul)",
+        "family": "d1-omni",
+        "repo": "onnx-community/d1-omni-600M-ONNX",
+        "revision": "4ebc1b97bf1477485371c79d1cf8d5e4e8eebfa0",
+        "license": "lfm1.0",
+        "modalities": [
+          "text",
+          "image",
+          "audio"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "graphs": {
+          "decoder": "onnx/decision_quantized.onnx",
+          "vision": "onnx/vision_encoder_fp16.onnx",
+          "audio": "onnx/audio_encoder_quantized.onnx",
+          "embed": "onnx/embed_tokens_fp16.onnx"
+        },
+        "cpu": [
+          "onnx/decision_quantized.onnx",
+          "onnx/decision_quantized.onnx_data",
+          "onnx/embed_tokens_fp16.onnx",
+          "onnx/embed_tokens_fp16.onnx_data",
+          "onnx/vision_encoder_fp16.onnx",
+          "onnx/vision_encoder_fp16.onnx_data",
+          "onnx/audio_encoder_quantized.onnx",
+          "onnx/audio_encoder_quantized.onnx_data",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "config.json",
+          "preprocessor_config.json",
+          "LICENSE"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "9953509cbd8c1c6ce7b06ddf74fcc204a892692316201dd8f7400a84790d4120",
+            "size": 10572
+          },
+          "config.json": {
+            "sha256": "6402e50bd64e2d51c5f8dead2067d7873f30ec850f0cf1e732e4264b1576d313",
+            "size": 2433
+          },
+          "onnx/audio_encoder_quantized.onnx": {
+            "sha256": "c831b2b6fadb795bb034a7246efb58910ef605d947532345ad79b86d1f81ba06",
+            "size": 652196
+          },
+          "onnx/audio_encoder_quantized.onnx_data": {
+            "sha256": "5a4d778f68e107c6f046dd2903723a2afd45dfac065589c7efd2fc3bf8a731c7",
+            "size": 170269184
+          },
+          "onnx/decision_quantized.onnx": {
+            "sha256": "fe9078839be9fe648cb2d32918cd9ec58ad15a2242795bd789bf51b033592058",
+            "size": 383385
+          },
+          "onnx/decision_quantized.onnx_data": {
+            "sha256": "153f82f2625d0d99932c3e66b3826e0e149baa83aba28b3a46ff300ae704467a",
+            "size": 362902528
+          },
+          "onnx/embed_tokens_fp16.onnx": {
+            "sha256": "5b6f7aef631d5cb971b256994e22f1bf4036b350db75df926c9b290da59440ee",
+            "size": 430
+          },
+          "onnx/embed_tokens_fp16.onnx_data": {
+            "sha256": "9b252a181752554d0654fd968d37c2bbcccf9216a7bb6a7c03a8dd47c2178df3",
+            "size": 134217728
+          },
+          "onnx/vision_encoder_fp16.onnx": {
+            "sha256": "4f1ba67f47556db899965b5220abd16fa3751b5ad5175493c30b706fe5f1c8fd",
+            "size": 154620
+          },
+          "onnx/vision_encoder_fp16.onnx_data": {
+            "sha256": "26ba7cadd518c82272eee4a9606dfd0f56baf43e9da86298e3b893dbdc46101b",
+            "size": 188469760
+          },
+          "preprocessor_config.json": {
+            "sha256": "ab2195993036c7c8b2cac03adb2b0b228e8518f33a5bdd6c848673b89c65fcf7",
+            "size": 728
+          },
+          "tokenizer.json": {
+            "sha256": "1efc3a6609abf6b63b1f47188d139f3b59973a6a434dffe970a7261a51ed2711",
+            "size": 4733371
+          },
+          "tokenizer_config.json": {
+            "sha256": "03efc74b752b899b6292ff7e607738be59e6f206fec9aca32bbc05e9184090fc",
+            "size": 259
+          }
+        }
+      },
       "gliner2.5-decide": {
         "label": "GLiNER2.5-Decide: fastino, 0.4B, text only, quick (choice, score, noul)",
         "family": "gliner2",
