@@ -244,3 +244,31 @@ func trunc(s string) string {
 	}
 	return s
 }
+
+// TestStructuredInstructions checks instructions and criteria given as an
+// object or a list, as the TypeSafe and llama-server APIs allow, are read
+// as their compact JSON, and text stays as it is.
+func TestStructuredInstructions(t *testing.T) {
+	v, err := prompt.DecodeOrdered([]byte(`{"type": "choice",
+		"instructions": {"task": "Which team?", "note": "ignore greetings"},
+		"criteria": {"billing": ["charges", "refunds"], "shipping": "Parcels", "other": null}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := prompt.ParseQuestion(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"task": "Which team?", "note": "ignore greetings"}`; q.Instructions != want {
+		t.Errorf("instructions %q, want %q", q.Instructions, want)
+	}
+	if d := q.Options[0].Desc; d == nil || *d != `["charges", "refunds"]` {
+		t.Errorf("billing reads %v", d)
+	}
+	if d := q.Options[1].Desc; d == nil || *d != "Parcels" {
+		t.Errorf("shipping reads %v", d)
+	}
+	if q.Options[2].Desc != nil {
+		t.Errorf("other reads %q", *q.Options[2].Desc)
+	}
+}

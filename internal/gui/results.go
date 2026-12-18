@@ -69,12 +69,20 @@ func newResultsPanel(w *window, parent *tk.Window) *resultsPanel {
 	tk.Grid(r.nb, tk.Row(1), tk.Column(0), tk.Sticky("news"))
 
 	bar := f.TFrame()
-	bar.TButton(tk.Txt("Copy JSON"), tk.Command(func() { r.copyText(r.json.text()) }))
-	bar.TButton(tk.Txt("Copy answers"), tk.Command(func() { r.copyText(r.answers.text()) }))
-	bar.TButton(tk.Txt("Copy as command"), tk.Command(func() { w.ask.copyCommand() }))
-	bar.TButton(tk.Txt("Save…"), tk.Command(func() { w.ask.saveResult() }))
-	for i, c := range tk.WinfoChildren(bar.Window) {
-		tk.Grid(c, tk.Row(0), tk.Column(i), tk.Padx("0.5m"), tk.Pady("0.5m"))
+	// The answer on one row; the request, to run elsewhere, on the next.
+	curl := bar.TButton(tk.Txt("Copy as curl"), tk.Command(func() { w.ask.copyCurl() }))
+	tip(curl, "The questions and inputs as a request to the HTTP API (POST /v1/systemone), which the Models tab serves with \"Serve HTTP on\"")
+	for row, buttons := range [][]tk.Widget{{
+		bar.TButton(tk.Txt("Copy JSON"), tk.Command(func() { r.copyText(r.json.text()) })),
+		bar.TButton(tk.Txt("Copy answers"), tk.Command(func() { r.copyText(r.answers.text()) })),
+		bar.TButton(tk.Txt("Save…"), tk.Command(func() { w.ask.saveResult() })),
+	}, {
+		bar.TButton(tk.Txt("Copy as command"), tk.Command(func() { w.ask.copyCommand() })),
+		curl,
+	}} {
+		for i, c := range buttons {
+			tk.Grid(c, tk.Row(row), tk.Column(i), tk.Sticky("we"), tk.Padx("0.5m"), tk.Pady("0.5m"))
+		}
 	}
 	tk.Grid(bar, tk.Row(2), tk.Column(0), tk.Sticky("w"))
 	tk.GridRowConfigure(f, 1, tk.Weight(1))

@@ -29,6 +29,7 @@ type Options struct {
 	Uncalibrated bool     `json:"uncalibrated,omitempty"`
 	ScoreReadout string   `json:"score_readout,omitempty"`
 	AbstainBelow *float64 `json:"abstain_below,omitempty"`
+	BoxAlways    bool     `json:"box_always,omitempty"` // see prompt.AnswerOptions
 }
 
 // Job is one request: its questions, its inputs and how to read them.
@@ -78,7 +79,7 @@ func Prepare(j Job) (d1.Request, error) {
 	return d1.Request{
 		State: state, Questions: j.Questions, Media: media,
 		SetSize: j.Options.SetSize, Uncalibrated: j.Options.Uncalibrated,
-		Answer: prompt.AnswerOptions{ScoreReadout: j.Options.ScoreReadout, AbstainBelow: j.Options.AbstainBelow},
+		Answer: prompt.AnswerOptions{ScoreReadout: j.Options.ScoreReadout, AbstainBelow: j.Options.AbstainBelow, BoxAlways: j.Options.BoxAlways},
 	}, nil
 }
 

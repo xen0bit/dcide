@@ -1,6 +1,7 @@
 package input
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,6 +134,35 @@ func TestLoadVideoWindow(t *testing.T) {
 	for _, at := range media[0].Times {
 		if at > 0.5 {
 			t.Errorf("frame at %.2fs is past --end 0.5", at)
+		}
+	}
+}
+
+// TestSampleVideoIsWhatLoadReads checks the frames the GUI shows are the
+// frames a question reads: the same pictures at the same times, from the
+// start and from part way in.
+func TestSampleVideoIsWhatLoadReads(t *testing.T) {
+	mp4 := filepath.Join(videoTestdata, "h264.mp4")
+	for _, o := range []Options{{}, {Start: 0.3, End: 1.4}} {
+		_, media, err := Load([]Source{{Name: mp4, Path: mp4}}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames, from, err := SampleVideo(mp4, o.Start, o.End)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := media[0]
+		if len(frames) != len(m.Frames) {
+			t.Fatalf("start %g: %d frames shown, %d read", o.Start, len(frames), len(m.Frames))
+		}
+		for i, f := range frames {
+			if f.Time != m.Times[i] || !bytes.Equal(f.Picture.Pix, m.Frames[i].Pix) {
+				t.Errorf("start %g: frame %d differs from the frame read", o.Start, i)
+			}
+		}
+		if from < o.Start || from > o.Start+0.5 {
+			t.Errorf("start %g: the first frame is at %gs", o.Start, from)
 		}
 	}
 }

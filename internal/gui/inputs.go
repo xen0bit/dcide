@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
@@ -42,12 +43,19 @@ type inputsPanel struct {
 	noAudio *tk.TCheckbuttonWidget
 	note    *tk.TLabelWidget
 	preview *picture
+	// shown is the video whose frames the preview is waiting for or
+	// showing; retime counts edits of the start and end.
+	shown   frameKey
+	retime  int
 	modeF   *tk.TFrameWidget
 	modeRow int
 	mode    *tk.TComboboxWidget
 	// onSelect is called with the selected file's path ("" for none).
 	onSelect func(path string)
 }
+
+// previewHint is the preview with nothing to show.
+const previewHint = "Pictures, and the frames read of videos, are shown here."
 
 // The ways several files are asked about.
 const (
@@ -111,8 +119,8 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	p.preview = newPicture(f, 300, 150)
 	grid(p.preview.c)
 	tk.TclAfterIdle(func() {
-		if p.preview.img == nil {
-			p.preview.message("Pictures are shown here.")
+		if p.preview.img == nil && p.shown.path == "" {
+			p.preview.message(previewHint)
 		}
 	})
 
@@ -129,8 +137,9 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	tk.GridRowConfigure(f, row-1, tk.Weight(2))
 
 	media := f.TFrame()
-	p.start = media.TEntry(tk.Width(6))
-	p.end = media.TEntry(tk.Width(6))
+	// Without a text variable, Textvariable reads "" whatever is typed.
+	p.start = media.TEntry(tk.Width(6), tk.Textvariable(""))
+	p.end = media.TEntry(tk.Width(6), tk.Textvariable(""))
 	p.noAudio = media.TCheckbutton(tk.Txt("Frames only (no sound track)"), tk.Variable(false))
 	tk.Grid(label(media.Window, "Video and sound, seconds from", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	tk.Grid(p.start, tk.Row(0), tk.Column(1), tk.Padx("0.5m"))
@@ -138,6 +147,19 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	tk.Grid(p.end, tk.Row(0), tk.Column(3), tk.Padx("0.5m"))
 	tk.Grid(p.noAudio, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"))
 	tip(p.end, "Empty: to the end")
+	// The frames shown are the frames read: they follow the times, once
+	// typing pauses.
+	for _, e := range []*tk.TEntryWidget{p.start, p.end} {
+		tk.Bind(e, "<KeyRelease>", tk.Command(func() {
+			p.retime++
+			n := p.retime
+			tk.TclAfter(400*time.Millisecond, func() {
+				if n == p.retime && p.shown.path != "" {
+					p.showSelected()
+				}
+			})
+		}))
+	}
 	grid(media)
 
 	p.note = label(f, "Add files or type text; then ask with Ctrl+Enter.", "Muted", tk.Wraplength("75m"))
@@ -347,12 +369,16 @@ func (p *inputsPanel) clear() {
 	p.files = nil
 	p.showMode()
 	p.state.set("")
-	p.preview.message("Pictures are shown here.")
+	p.shown = frameKey{}
+	p.preview.message(previewHint)
 	p.check()
 }
 
-// showSelected previews the selected picture.
+// showSelected previews the selected picture, or the frames d1 reads of
+// the selected video; with nothing selected, the first picture, else the
+// first video.
 func (p *inputsPanel) showSelected() {
+	p.shown = frameKey{}
 	idx := p.selectedIndexes()
 	if p.onSelect != nil {
 		path := ""
@@ -366,7 +392,11 @@ func (p *inputsPanel) showSelected() {
 			p.preview.show(pic, nil)
 			return
 		}
-		p.preview.message("Pictures are shown here.")
+		if v := p.firstVideo(); v != "" {
+			p.showVideo(v)
+			return
+		}
+		p.preview.message(previewHint)
 		return
 	}
 	f := p.files[idx[0]]
@@ -375,9 +405,52 @@ func (p *inputsPanel) showSelected() {
 		p.preview.message(f.err.Error())
 	case f.kind == input.Image:
 		p.preview.show(f.path, nil)
+	case f.kind == input.Video:
+		p.showVideo(f.path)
 	default:
 		p.preview.message(fmt.Sprintf("%s: %s, %s", filepath.Base(f.path), f.kind, f.info))
 	}
+}
+
+// showVideo shows the frames a question reads of a video, between the
+// start and end, decoding them in the background.
+func (p *inputsPanel) showVideo(path string) {
+	start, end, _, err := p.mediaWindow()
+	if err != nil {
+		p.shown = frameKey{path: path} // still following the times
+		p.preview.message(err.Error())
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		p.preview.message(err.Error())
+		return
+	}
+	k := frameKey{path: path, size: st.Size(), mod: st.ModTime(), start: start, end: end}
+	if k == p.shown {
+		return
+	}
+	p.shown = k
+	p.preview.message("Reading the frames d1 reads of " + filepath.Base(path) + "…")
+	sampleVideo(k, func(s *sampledVideo) {
+		if p.shown != k {
+			return // another file, or other times, since
+		}
+		if s.err != nil {
+			p.preview.message(s.err.Error())
+			return
+		}
+		p.preview.showFrames(s)
+	})
+}
+
+func (p *inputsPanel) firstVideo() string {
+	for _, f := range p.files {
+		if f.kind == input.Video && f.err == nil {
+			return f.path
+		}
+	}
+	return ""
 }
 
 func (p *inputsPanel) firstPicture() string {
@@ -516,6 +589,7 @@ type picture struct {
 	path   string
 	img    image.Image
 	boxes  []drawnBox
+	video  *sampledVideo // a video's frames, shown instead of img
 	photo  *tk.Img
 	width  int
 	height int
@@ -589,13 +663,13 @@ func (p *picture) show(path string, boxes []drawnBox) {
 		p.message(err.Error())
 		return
 	}
-	p.path, p.img, p.boxes = path, img, boxes
+	p.path, p.img, p.boxes, p.video = path, img, boxes, nil
 	if !p.fit() {
 		p.redraw()
 	}
 }
 
-func (p *picture) clear() { p.path, p.img, p.boxes = "", nil, nil; p.c.Delete("all") }
+func (p *picture) clear() { p.path, p.img, p.boxes, p.video = "", nil, nil, nil; p.c.Delete("all") }
 
 func (p *picture) message(s string) {
 	p.clear()
@@ -604,6 +678,10 @@ func (p *picture) message(s string) {
 
 // redraw draws the picture as large as fits, and its boxes.
 func (p *picture) redraw() {
+	if p.video != nil {
+		p.redrawFrames()
+		return
+	}
 	if p.img == nil || p.width < 10 || p.height < 10 {
 		return
 	}

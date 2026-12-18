@@ -293,7 +293,12 @@ Sound is written down by the speech model first, as on the command line.
 Request bodies may be gzip or zstd compressed (the TypeSafe SDKs compress
 with zstd). Errors carry both llama-server's `{"error": {"code", "message",
 "type"}}` and TypeSafe's `"detail"`. A score is the probability-weighted
-mean of its levels, as both APIs define it.
+mean of its levels, as both APIs define it; llama-server's optional
+`score_readout` (`mean`, `median`, `argmax`), `abstain_below` and `set_size`
+change how answers are read. A question's `instructions` and criteria may be
+objects or lists, as both APIs allow, and are read as their JSON. A `box` is
+never `null` (the TypeSafe SDKs refuse one): its `found` says whether what it
+locates is there.
 
 The port is guarded:
 
@@ -333,7 +338,9 @@ question asked there and on the command line gets the same answer.
   Several files are asked about together, as one input (`dcide -f A -f B`),
   or each on its own (`dcide --each files`), with each file's answer beside
   it; select a file to see its answer in full.
-  **Copy as command** gives the `dcide` command that asks the same.
+  **Copy as command** gives the `dcide` command that asks the same, and
+  **Copy as curl** the request to the HTTP API above. A selected video shows
+  the frames d1 reads of it, between the start and end given.
 - **Batch**: files, every matching file in a folder, lines, JSON lines, or
   the lines of a growing file, as `--each` does; a live table, and export as
   the JSON lines, TSV or matches `--each` prints.
