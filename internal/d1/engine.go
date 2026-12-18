@@ -132,8 +132,10 @@ func (o Options) logf(format string, args ...any) {
 // Info describes a loaded model.
 type Info struct {
 	// Model is the decision model's name in the lock; Label describes it.
-	Model         string  `json:"model,omitempty"`
-	Label         string  `json:"label,omitempty"`
+	Model string `json:"model,omitempty"`
+	Label string `json:"label,omitempty"`
+	// Family is the model's family in the lock: d1, vlx, ...
+	Family        string  `json:"family,omitempty"`
 	Repo          string  `json:"repo"`
 	Revision      string  `json:"revision"`
 	Variant       string  `json:"variant"`
@@ -151,6 +153,14 @@ type Info struct {
 	Modalities []string `json:"modalities,omitempty"`
 	// Questions are the question types it answers; empty means every type.
 	Questions []string `json:"questions,omitempty"`
+}
+
+// VideoRules is how a model of family samples and sizes video.
+func VideoRules(family string) vision.VideoRules {
+	if family == assets.FamilyVLX {
+		return vision.VLXVideo
+	}
+	return vision.D1Video
 }
 
 // Reads reports whether the model reads a modality itself. An Info from an
@@ -401,7 +411,7 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		omni:       om,
 		audioInput: model.Audio() != "",
 		info: Info{
-			Model: model.Name, Label: model.Pin.Label,
+			Model: model.Name, Label: model.Pin.Label, Family: model.Pin.Family,
 			Repo: model.Pin.Repo, Revision: model.Revision, Variant: model.Variant, Device: device,
 			ModelSource: model.Source, ModelDir: model.Dir, Runtime: rt.Path, RuntimeSource: rt.Source,
 			ORTVersion: lib.Version, Calibrated: cal != nil,

@@ -403,6 +403,7 @@ func ReadAs(o *input.Options, model string) {
 		return // the load that follows says why
 	}
 	o.Model, o.Hear, o.Blind, o.NoVideo = name, v.Reads(assets.Audio), !v.Reads(assets.Image), !v.Reads(assets.Video)
+	o.Video = d1.VideoRules(v.Family)
 }
 
 // modelName is a decision model's name for messages.

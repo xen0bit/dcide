@@ -80,6 +80,9 @@ type Options struct {
 	NoVideo bool
 	// Model names the model in Blind's messages.
 	Model string
+	// Video is how the model samples a video's frames and sizes them; the
+	// zero value is d1's.
+	Video vision.VideoRules
 	// Warn reports what is read with less than was asked: a video whose
 	// sound track cannot be read is still read for its frames.
 	Warn func(format string, args ...any)
@@ -382,7 +385,7 @@ func isSoundOnly(data []byte) bool {
 // videoFile samples a video file as d1 reads video: two frames a second
 // between Start and End, at least four and at most 768, decoded in Go.
 func videoFile(path string, o Options) (d1.Media, error) {
-	frames, _, err := SampleVideo(path, o.Start, o.End)
+	frames, _, err := SampleVideoBy(o.Video, path, o.Start, o.End)
 	if err != nil {
 		return d1.Media{}, err
 	}
@@ -400,12 +403,17 @@ func videoFile(path string, o Options) (d1.Media, error) {
 // them. Each frame's Time counts from the first, which is shown at from
 // seconds into the clip.
 func SampleVideo(path string, start, end float64) (frames []video.Frame, from float64, err error) {
+	return SampleVideoBy(vision.D1Video, path, start, end)
+}
+
+// SampleVideoBy is SampleVideo by a model's rules (Options.Video).
+func SampleVideoBy(rules vision.VideoRules, path string, start, end float64) (frames []video.Frame, from float64, err error) {
 	c, err := video.Open(filepath.Clean(path))
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = c.Close() }()
-	frames, err = c.Sample(start, end)
+	frames, err = c.SampleBy(rules, start, end)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}

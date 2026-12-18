@@ -119,15 +119,16 @@ var decisionVariants = map[string]assets.DecisionVariant{
 	// Qwen3.5-2B graph with noncausal attention and VLX's readouts by
 	// internal/tools/quantize/export_vlx_decide.py.
 	"vlx-decide-2b": {
-		Label:  "VLX-Decide-1.0-2B: OmAI, 2B, text only (choice, score, noul; commercial use under US$10M revenue)",
+		Label:  "VLX-Decide-1.0-2B: OmAI, 2B, pictures and video (choice, score, noul; commercial use under US$10M revenue)",
 		Family: assets.FamilyVLX,
-		Repo:   "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX", Revision: "85a91dde04ccb33b53f64303e768f4d2cd7477f4",
+		Repo:   "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX", Revision: "3b5de8af851d70554e63630fc447df502260b079",
 		License:    "other (OmAI Model License v1.0)",
-		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
-		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		Modalities: []string{assets.Text, assets.Image, assets.Video}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", Vision: "onnx/vision_encoder_fp16.onnx"},
 		CPU: []string{
-			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json",
-			"decision_config.json", "config.json", "LICENSE", "NOTICE",
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "decision_config.json", "config.json", "LICENSE", "NOTICE",
 		},
 	},
 	"kev-4b": {

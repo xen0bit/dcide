@@ -70,7 +70,7 @@ Over `internal/d1/testdata/reference_clef.json` (`internal/tools/d1fixtures/refe
 within 0.017 of Ollaya's fp32 graph, with no answer changed. It is published at
 [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX).
 
-## `export_vlx_decide.py`: VLX-Decide-1.0-2B's text path
+## `export_vlx_decide.py`: VLX-Decide-1.0-2B
 
 VLX-Decide is Qwen3.5-2B with noncausal full attention, plus two readouts: a code readout and a pointer over each
 option's last token. The script rewrites onnx-community's Qwen3.5-2B decoder graph, which runs Gated DeltaNet as an
@@ -78,17 +78,26 @@ ONNX `Scan`:
 
 1. Puts in VLX's weights.
 2. Replaces `GroupQueryAttention`, which is causal, with noncausal attention.
-3. Adds the readouts.
-4. Quantizes it with d1-2B's mix, with an 8-bit `GatherBlockQuantized` embedding.
+3. Takes the 3D rotary positions as an input, and scatters the vision encoder's features into the picture and
+   video placeholders.
+4. Adds the readouts.
+5. Quantizes it with d1-2B's mix, with an 8-bit `GatherBlockQuantized` embedding.
+
+VLX's vision tower is Qwen3.5-2B's, unchanged, so `--vision` copies onnx-community's fp16 vision encoder beside the
+decoder. Its features match PyTorch's to cosine 1.0000. onnx-community's 8-bit encoder only reaches 0.82 to 0.91,
+and 8-bit `MatMulNBits` 0.994. All three take the same time on a CPU. The encoder reads one picture, or one pair of
+video frames, a call: given a video's whole grid it attends across frames, which Qwen's vision tower does not.
 
 ```bash
-uv run export_vlx_decide.py --graph QWEN35_2B/onnx/decoder_model_merged_q4.onnx --weights VLX_DIR --out OUT
+uv run export_vlx_decide.py --graph QWEN35_2B/onnx/decoder_model_merged_q4.onnx --weights VLX_DIR --out OUT \
+    --vision QWEN35_2B/onnx/vision_encoder_fp16.onnx
 ```
 
-Against VLX's own runtime in PyTorch (`internal/tools/d1fixtures/reference_vlx.py`):
+Against VLX's own runtime in PyTorch (`internal/tools/d1fixtures/reference_vlx.py`), over text, pictures and a
+video:
 
-- The fp32 graph agrees within 1e-4.
-- The quantized graph agrees within 0.093. It changed one near tie.
+- The fp32 graph, with the fp16 encoder, agrees within 0.0017.
+- The quantized graph agrees within 0.093. It changed one near tie, in text.
 
 It is published at
 [billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX)

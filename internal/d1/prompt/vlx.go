@@ -49,8 +49,10 @@ func vlxEmpty(v any) bool {
 
 // VLXPrompt is the chat prompt VLX-Decide reads for one question (as
 // vlx_decide.data.make_example renders it), and the character span of
-// each option's text in it, in the question's option order.
-func VLXPrompt(state any, q Question, codes []string) (string, [][2]int, error) {
+// each option's text in it, in the question's option order. media is the
+// markup of the request's pictures and videos, which heads the user's
+// turn.
+func VLXPrompt(state any, q Question, codes []string, media string) (string, [][2]int, error) {
 	instr := any(q.Instructions)
 	var crit any
 	hasCrit := false
@@ -147,7 +149,7 @@ func VLXPrompt(state any, q Question, codes []string) (string, [][2]int, error) 
 		b.WriteString(s)
 		runes += utf8.RuneCountInString(s)
 	}
-	write("<|im_start|>system\n" + vlxSystem + "<|im_end|>\n<|im_start|>user\n")
+	write("<|im_start|>system\n" + vlxSystem + "<|im_end|>\n<|im_start|>user\n" + media)
 	write("State:\n" + stateText + "\n\nQuestion:\n" + instrText + "\n\nOptions:")
 	spans := make([][2]int, len(texts))
 	for i, t := range texts {

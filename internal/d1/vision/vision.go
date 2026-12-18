@@ -299,7 +299,7 @@ func SmartResize(height, width, minPixels, maxPixels int) (int, int, error) {
 }
 
 // videoSmartResize is the video processor's smart_resize, over all frames.
-func videoSmartResize(frames, height, width int) (int, int, error) {
+func videoSmartResize(frames, height, width, maxPixels int) (int, int, error) {
 	if frames < temporal {
 		return 0, 0, fmt.Errorf("a video needs %d frames or more, got %d", temporal, frames)
 	}
@@ -314,8 +314,8 @@ func videoSmartResize(frames, height, width int) (int, int, error) {
 	hBar := int(pyRound(float64(height)/factor)) * factor
 	wBar := int(pyRound(float64(width)/factor)) * factor
 	tBar := int(pyRound(float64(frames)/temporal)) * temporal
-	if tBar*hBar*wBar > VideoMaxPixels {
-		beta := math.Sqrt(float64(frames*height*width) / VideoMaxPixels)
+	if tBar*hBar*wBar > maxPixels {
+		beta := math.Sqrt(float64(frames*height*width) / float64(maxPixels))
 		hBar = max(factor, int(math.Floor(float64(height)/beta/factor))*factor)
 		wBar = max(factor, int(math.Floor(float64(width)/beta/factor))*factor)
 	} else if tBar*hBar*wBar < videoMinPixels {
@@ -418,11 +418,51 @@ func Image(p *Picture, maxPixels int, imageToken string) (Media, error) {
 	}, nil
 }
 
-// SampleFrames picks the frames a clip of total frames at fps is read at:
-// two a second, at least four and at most 768, evenly spaced.
-func SampleFrames(total int, fps float64) []int {
+// ImageWithin prepares a picture as a Qwen processor whose size is
+// minPixels to maxPixels reads it: resized once into that range, with no
+// cap first as Image has (VLX-Decide).
+func ImageWithin(p *Picture, minPixels, maxPixels int, imageToken string) (Media, error) {
+	h, w, err := SmartResize(p.H, p.W, minPixels, maxPixels)
+	if err != nil {
+		return Media{}, err
+	}
+	p = p.ResizeTorch(w, h)
+	in := patchify([temporal]*Picture{p, p})
+	return Media{
+		Inputs: []Input{in},
+		Markup: "<|vision_start|>" + strings.Repeat(imageToken, in.Tokens()) + "<|vision_end|>",
+	}, nil
+}
+
+// VideoRules are how a model samples a clip and sizes its frames: two
+// frames a second, at least four and at most MaxFrames, evenly spaced over
+// the clip; then the clip's frames within MaxPixels together, or, when
+// MaxFramePixels is set, each frame within it. The zero value is d1's.
+type VideoRules struct {
+	MaxFrames      int
+	MaxPixels      int
+	MaxFramePixels int
+}
+
+// D1Video is how d1-2B reads a clip: up to 768 frames, 8,388,608 pixels
+// in all.
+var D1Video = VideoRules{MaxFrames: maxFrames, MaxPixels: VideoMaxPixels}
+
+// VLXVideo is how VLX-Decide reads a clip: up to 32 frames, 200,704 pixels
+// each (vlx_decide's core_runtime: VIDEO_MAX_FRAMES, VIDEO_MAX_PIXELS).
+var VLXVideo = VideoRules{MaxFrames: 32, MaxFramePixels: 200704}
+
+func (r VideoRules) orD1() VideoRules {
+	if r == (VideoRules{}) {
+		return D1Video
+	}
+	return r
+}
+
+// Sample picks the frames a clip of total frames at fps is read at.
+func (r VideoRules) Sample(total int, fps float64) []int {
 	n := int(float64(total) / fps * videoFPS)
-	n = min(max(n, minFrames), maxFrames, total)
+	n = min(max(n, minFrames), r.orD1().MaxFrames, total)
 	out := make([]int, n)
 	for i := range out {
 		if n == 1 {
@@ -434,8 +474,13 @@ func SampleFrames(total int, fps float64) []int {
 	return out
 }
 
-// Video prepares a clip's frames, all the same size, recorded at fps.
+// Video is D1Video.Video.
 func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
+	return D1Video.Video(frames, fps, videoToken)
+}
+
+// Video prepares a clip's frames, all the same size, recorded at fps.
+func (r VideoRules) Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 	if len(frames) == 0 {
 		return Media{}, fmt.Errorf("a video has no frames")
 	}
@@ -447,8 +492,8 @@ func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 			return Media{}, fmt.Errorf("a video's frames must share one size: %dx%d and %dx%d", frames[0].W, frames[0].H, f.W, f.H)
 		}
 	}
-	indices := SampleFrames(len(frames), fps)
-	h, w, err := VideoSize(len(indices), frames[0].H, frames[0].W)
+	indices := r.Sample(len(frames), fps)
+	h, w, err := r.Size(len(indices), frames[0].H, frames[0].W)
 	if err != nil {
 		return Media{}, err
 	}
@@ -461,17 +506,30 @@ func Video(frames []*Picture, fps float64, videoToken string) (Media, error) {
 	return VideoAt(sampled, times, videoToken)
 }
 
-// VideoSize is the size the processor resizes each of a clip's n sampled
-// frames to, from the frames' own height and width: smart_resize over the
-// whole clip within VideoMaxPixels, so a longer clip's frames are smaller. A caller decoding a
-// video file resizes each frame to it as it is decoded, rather than holding
-// hundreds of full-size frames to resize later.
-func VideoSize(n, height, width int) (h, w int, err error) {
-	return videoSmartResize(n, height, width)
+// SampleFrames is D1Video.Sample.
+func SampleFrames(total int, fps float64) []int { return D1Video.Sample(total, fps) }
+
+// Size is the size the processor resizes each of a clip's n sampled frames
+// to, from the frames' own height and width: smart_resize over the whole
+// clip, so under MaxPixels a longer clip's frames are smaller. A caller
+// decoding a video file resizes each frame to it as it is decoded, rather
+// than holding hundreds of full-size frames to resize later.
+func (r VideoRules) Size(n, height, width int) (h, w int, err error) {
+	r = r.orD1()
+	if r.MaxFramePixels > 0 {
+		// VLX pads an odd count with the last frame before the processor
+		// sees them, and the processor caps each frame's share.
+		n += n % temporal
+		return videoSmartResize(n, height, width, r.MaxFramePixels*n)
+	}
+	return videoSmartResize(n, height, width, r.MaxPixels)
 }
 
+// VideoSize is D1Video.Size.
+func VideoSize(n, height, width int) (h, w int, err error) { return D1Video.Size(n, height, width) }
+
 // VideoAt prepares frames already sampled from a clip and resized by
-// VideoSize, each with its time in seconds from the start of the clip.
+// VideoRules.Size, each with its time in seconds from the start of the clip.
 func VideoAt(frames []*Picture, times []float64, videoToken string) (Media, error) {
 	if len(frames) == 0 {
 		return Media{}, fmt.Errorf("a video has no frames")
@@ -485,7 +543,7 @@ func VideoAt(frames []*Picture, times []float64, videoToken string) (Media, erro
 		}
 	}
 	if frames[0].W%factor != 0 || frames[0].H%factor != 0 {
-		return Media{}, fmt.Errorf("a sampled video's frames must be sized by VideoSize, got %dx%d", frames[0].W, frames[0].H)
+		return Media{}, fmt.Errorf("a sampled video's frames must be sized by VideoRules.Size, got %dx%d", frames[0].W, frames[0].H)
 	}
 	sampled := append([]*Picture(nil), frames...)
 	stamps := append([]float64(nil), times...)

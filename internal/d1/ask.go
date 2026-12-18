@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/vision"
@@ -228,11 +229,17 @@ func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor
 	n, width := 0, int64(hiddenSize)
 	for _, in := range inputs {
 		var feeds map[string]ort.Tensor
-		if in.PatchRows == 0 {
+		switch {
+		case m.info.Family == assets.FamilyVLX: // Qwen3.5's encoder: one picture or pair of frames a call
+			feeds = map[string]ort.Tensor{
+				"pixel_values":   ort.F32Tensor(in.Pixels, int64(in.Tokens()*4), vision.PatchDim),
+				"image_grid_thw": ort.I64Tensor([]int64{1, int64(in.GH * 2), int64(in.GW * 2)}, 1, 3),
+			}
+		case in.PatchRows == 0:
 			feeds = map[string]ort.Tensor{
 				"pixel_values": ort.F32Tensor(in.Pixels, int64(in.GH), int64(in.GW), 2, 2, vision.PatchDim),
 			}
-		} else { // SigLIP2: one tile, unpadded
+		default: // SigLIP2: one tile, unpadded
 			n := int64(in.PatchRows * in.PatchCols)
 			mask := make([]int64, n)
 			for i := range mask {

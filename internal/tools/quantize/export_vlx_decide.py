@@ -17,7 +17,7 @@
 # [tool.uv.sources]
 # torch = { index = "pytorch-cpu" }
 # ///
-"""Export omlab/VLX-Decide-1.0-2B's text path to one ONNX graph for dcide.
+"""Export omlab/VLX-Decide-1.0-2B to ONNX for dcide: a decoder graph, and Qwen3.5-2B's vision encoder.
 
 VLX-Decide is Qwen3.5-2B fine-tuned to decide one question per forward pass:
 its full-attention layers see the whole prompt (non-causal; the Gated
@@ -32,9 +32,16 @@ already runs Gated DeltaNet as an ONNX Scan. This rewrites that graph:
 
 - VLX's weights in place of Qwen's (the RMSNorms stored as 1 + w, as there).
 - Noncausal attention in place of GroupQueryAttention, which is causal.
-- input_ids and option_positions (each option's last token) in, with the
-  positions, the mask and the empty caches made in the graph; the readouts
-  after the final norm, and logits [options] out.
+- input_ids, position_ids (Qwen3.5's 3D rotary positions), vision_features
+  (the vision encoder's rows for the picture and video placeholders, in
+  order) and option_positions (each option's last token) in, with the mask
+  and the empty caches made in the graph; the readouts after the final
+  norm, and logits [options] out.
+
+VLX's vision tower is Qwen3.5-2B's unchanged, so --vision copies
+onnx-community's fp16 vision encoder beside the decoder.
+It reads one picture, or one pair of video frames, a call: given a video's
+whole grid it attends across frames, which Qwen's vision tower does not.
 
 It is then quantized as LiquidAI quantizes d1 (MatMulNBits block 32: the
 MLP's gate and up projections 4-bit, the rest 8-bit, the embedding 8-bit
@@ -215,24 +222,36 @@ def rewrite(graph: Path, vlx: Path) -> onnx.ModelProto:
     del g.node[:]
     g.node.extend(nodes)
 
-    # Inputs: ids and the options' last tokens; the rest made here.
+    # Inputs: the ids, their 3D rotary positions (Qwen3.5's get_rope_index), the vision encoder's
+    # features for the picture and video placeholders in prompt order, and the options' last
+    # tokens. The mask and the empty caches are made here.
+    vcfg = json.loads((vlx / "config.json").read_text())
+    image_id, video_id = vcfg["image_token_id"], vcfg["video_token_id"]
     old = {i.name: i for i in g.input}
     del g.input[:]
     g.input.extend([
         helper.make_tensor_value_info("input_ids", TensorProto.INT64, [1, "sequence_length"]),
+        helper.make_tensor_value_info("position_ids", TensorProto.INT64, [3, 1, "sequence_length"]),
+        helper.make_tensor_value_info("vision_features", TensorProto.FLOAT, ["vision_tokens", cfg["hidden_size"]]),
         helper.make_tensor_value_info("option_positions", TensorProto.INT64, ["options"]),
     ])
     embed = w("embed_tokens.weight")
     g.initializer.append(numpy_helper.from_array(embed, "vlx.embed_tokens"))
     head = [
-        helper.make_node("Gather", ["vlx.embed_tokens", "input_ids"], ["inputs_embeds"], name="vlx.embed_tokens/Gather"),
+        helper.make_node("Gather", ["vlx.embed_tokens", "input_ids"], ["vlx/text_embeds"], name="vlx.embed_tokens/Gather"),
         helper.make_node("Shape", ["input_ids"], ["vlx/ids_shape"]),
         helper.make_node("ConstantOfShape", ["vlx/ids_shape"], ["attention_mask"],
                          value=numpy_helper.from_array(np.array([1], np.int64))),
-        helper.make_node("Gather", ["vlx/ids_shape", const(g, "vlx/one", 1)], ["vlx/seq"], axis=0),
-        helper.make_node("Range", [const(g, "vlx/zero", 0), "vlx/seq", "vlx/one"], ["vlx/range"]),
-        helper.make_node("Unsqueeze", ["vlx/range", const(g, "vlx/ax01", [0, 1])], ["vlx/range3"]),
-        helper.make_node("Expand", ["vlx/range3", const(g, "vlx/mrope", [3, 1, 1])], ["position_ids"]),
+        # vision_features replace the embeddings of the placeholders, in order.
+        helper.make_node("Equal", ["input_ids", const(g, "vlx/image_id", image_id)], ["vlx/is_image"]),
+        helper.make_node("Equal", ["input_ids", const(g, "vlx/video_id", video_id)], ["vlx/is_video"]),
+        helper.make_node("Or", ["vlx/is_image", "vlx/is_video"], ["vlx/is_vision"]),
+        helper.make_node("Squeeze", ["vlx/is_vision", const(g, "vlx/ax0", [0])], ["vlx/is_vision1"]),
+        helper.make_node("NonZero", ["vlx/is_vision1"], ["vlx/where"]),  # [1, N]
+        helper.make_node("Transpose", ["vlx/where"], ["vlx/where_t"], perm=[1, 0]),  # [N, 1]
+        helper.make_node("Squeeze", ["vlx/text_embeds", "vlx/ax0"], ["vlx/embeds1"]),
+        helper.make_node("ScatterND", ["vlx/embeds1", "vlx/where_t", "vision_features"], ["vlx/embeds_v"]),
+        helper.make_node("Unsqueeze", ["vlx/embeds_v", "vlx/ax0"], ["inputs_embeds"]),
     ]
     for name, vi in old.items():
         if name in ("inputs_embeds", "attention_mask", "position_ids"):
@@ -346,21 +365,41 @@ def quantize(src: Path, dst: Path):
     save(m, dst)
 
 
+def copy_vision(src: Path, dst: Path):
+    """VLX's vision tower is Qwen3.5-2B's, unchanged (every visual.* tensor equal): onnx-community's fp16
+    encoder of it, float32 in and out, as it is, its data file renamed to go with it. Its features are
+    PyTorch's to cosine 1.0000 and it runs as fast on a CPU as the fp32 or 8-bit graphs; onnx-community's
+    8-bit encoder strays to cosine 0.82-0.91, and 8-bit MatMulNBits to 0.994."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(src.with_name(src.name + "_data"), dst.with_name(dst.name + "_data"))
+    m = onnx.load(str(src), load_external_data=False)
+    for t in m.graph.initializer:
+        for e in t.external_data:
+            if e.key == "location":
+                e.value = dst.name + "_data"
+    onnx.save(m, str(dst))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--graph", required=True, type=Path, help="onnx-community/Qwen3.5-2B-ONNX's decoder_model_merged_q4.onnx")
     ap.add_argument("--weights", required=True, type=Path, help="omlab/VLX-Decide-1.0-2B at the pinned revision")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--fp32-only", action="store_true")
+    ap.add_argument("--vision", type=Path,
+                    help="onnx-community/Qwen3.5-2B-ONNX's onnx/vision_encoder_fp16.onnx (and _data beside it)")
     a = ap.parse_args()
     fp32 = a.out / "onnx" / "model.onnx"
     if not fp32.exists():
         save(rewrite(a.graph, a.weights), fp32)
-    if not a.fp32_only:
-        quantize(fp32, a.out / "onnx" / "model_q4.onnx")
+    q4 = a.out / "onnx" / "model_q4.onnx"
+    if not a.fp32_only and (not q4.exists() or q4.stat().st_mtime < fp32.stat().st_mtime):
+        quantize(fp32, q4)
     for f in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "decision_config.json",
-              "config.json", "LICENSE", "NOTICE"):
+              "config.json", "preprocessor_config.json", "video_preprocessor_config.json", "LICENSE", "NOTICE"):
         shutil.copy(a.weights / f, a.out / f)
+    if a.vision:
+        copy_vision(a.vision, a.out / "onnx" / "vision_encoder_fp16.onnx")
 
 
 if __name__ == "__main__":

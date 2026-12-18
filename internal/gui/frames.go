@@ -11,6 +11,7 @@ import (
 	tk "modernc.org/tk9.0"
 
 	"github.com/xen0bit/dcide/internal/d1/video"
+	"github.com/xen0bit/dcide/internal/d1/vision"
 	"github.com/xen0bit/dcide/internal/input"
 )
 
@@ -26,6 +27,7 @@ type frameKey struct {
 	size       int64
 	mod        time.Time
 	start, end float64
+	rules      vision.VideoRules // the chosen model's
 }
 
 // sampledVideo is a video's frames as d1 reads them, or why they could not
@@ -60,7 +62,7 @@ func sampleVideo(k frameKey, done func(*sampledVideo)) {
 	framesWaiting[k] = []func(*sampledVideo){done}
 	go func() {
 		s := &sampledVideo{}
-		s.frames, s.from, s.err = input.SampleVideo(k.path, k.start, k.end)
+		s.frames, s.from, s.err = input.SampleVideoBy(k.rules, k.path, k.start, k.end)
 		post(func() {
 			frameCache[k] = s
 			frameOrder = append(frameOrder, k)

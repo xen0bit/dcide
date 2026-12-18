@@ -120,6 +120,12 @@ type Frame struct {
 // at most 768 - each resized by vision.VideoSize. Times are seconds from
 // start.
 func (c *Clip) Sample(start, end float64) ([]Frame, error) {
+	return c.SampleBy(vision.D1Video, start, end)
+}
+
+// SampleBy reads a clip as Sample does, by a model's rules: VLX-Decide
+// reads at most 32 frames, each within 200,704 pixels.
+func (c *Clip) SampleBy(rules vision.VideoRules, start, end float64) ([]Frame, error) {
 	lo := c.first(start)
 	hi := len(c.times)
 	if end > 0 {
@@ -132,14 +138,14 @@ func (c *Clip) Sample(start, end float64) ([]Frame, error) {
 	if fps <= 0 {
 		fps = 2 // one-frame-a-timestamp clips: sample them all
 	}
-	picked := vision.SampleFrames(hi-lo, fps)
+	picked := rules.Sample(hi-lo, fps)
 	idx := make([]int, len(picked))
 	for i, k := range picked {
 		idx[i] = lo + k
 	}
 	n := len(idx)
 	frames, err := c.Frames(idx, func(w, h int) (int, int) {
-		th, tw, err := vision.VideoSize(n, h, w)
+		th, tw, err := rules.Size(n, h, w)
 		if err != nil {
 			return w, h
 		}

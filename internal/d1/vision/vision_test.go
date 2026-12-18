@@ -105,3 +105,32 @@ func TestVideoRefusesMixedSizes(t *testing.T) {
 		t.Error("frames of two sizes were accepted")
 	}
 }
+
+// TestVLXVideo checks VLX-Decide's video rules against vlx_decide's
+// video_sample_indices and the Qwen3-VL processor's per-frame cap.
+func TestVLXVideo(t *testing.T) {
+	for _, c := range []struct {
+		total int
+		fps   float64
+		n     int
+	}{{300, 30, 20}, {3000, 30, 32}, {30, 30, 4}, {3, 30, 3}} {
+		if got := len(vision.VLXVideo.Sample(c.total, c.fps)); got != c.n {
+			t.Errorf("%d frames at %g fps: %d sampled, want %d", c.total, c.fps, got, c.n)
+		}
+	}
+	got := vision.VLXVideo.Sample(3000, 30)
+	if got[0] != 0 || got[len(got)-1] != 2999 {
+		t.Errorf("sampled %d..%d, want 0..2999", got[0], got[len(got)-1])
+	}
+	// 1080p: within 200,704 pixels a frame, however many frames.
+	for _, n := range []int{4, 5, 32} {
+		h, w, err := vision.VLXVideo.Size(n, 1080, 1920)
+		if err != nil || h != 320 || w != 576 {
+			t.Errorf("%d frames of 1920x1080: %dx%d (%v), want 576x320", n, w, h, err)
+		}
+	}
+	// d1's cap is the whole clip's: 64 frames of 1080p come out smaller.
+	if h, w, _ := vision.D1Video.Size(64, 1080, 1920); h*w >= 320*576 {
+		t.Errorf("d1: 64 frames of 1920x1080 at %dx%d, want under VLX's", w, h)
+	}
+}

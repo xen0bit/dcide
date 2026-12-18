@@ -404,6 +404,7 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 	job.Input.Transcribe = s.speech.Func(ctx)
 	info := m.Info()
 	job.Input.Model, job.Input.Hear, job.Input.Blind, job.Input.NoVideo = info.Model, info.Reads(assets.Audio), !info.Reads(assets.Image), !info.Reads(assets.Video)
+	job.Input.Video = d1.VideoRules(info.Family)
 	res, err := engine.Run(ctx, m, job)
 	if err != nil {
 		var ie *engine.InputError

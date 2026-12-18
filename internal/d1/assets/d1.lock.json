@@ -626,13 +626,15 @@
         }
       },
       "vlx-decide-2b": {
-        "label": "VLX-Decide-1.0-2B: OmAI, 2B, text only (choice, score, noul; commercial use under US$10M revenue)",
+        "label": "VLX-Decide-1.0-2B: OmAI, 2B, pictures and video (choice, score, noul; commercial use under US$10M revenue)",
         "family": "vlx",
         "repo": "billytesterman/VLX-Decide-1.0-2B-dcide-ONNX",
-        "revision": "85a91dde04ccb33b53f64303e768f4d2cd7477f4",
+        "revision": "3b5de8af851d70554e63630fc447df502260b079",
         "license": "other (OmAI Model License v1.0)",
         "modalities": [
-          "text"
+          "text",
+          "image",
+          "video"
         ],
         "questions": [
           "noul",
@@ -640,11 +642,14 @@
           "score"
         ],
         "graphs": {
-          "decoder": "onnx/model_q4.onnx"
+          "decoder": "onnx/model_q4.onnx",
+          "vision": "onnx/vision_encoder_fp16.onnx"
         },
         "cpu": [
           "onnx/model_q4.onnx",
           "onnx/model_q4.onnx_data",
+          "onnx/vision_encoder_fp16.onnx",
+          "onnx/vision_encoder_fp16.onnx_data",
           "tokenizer.json",
           "tokenizer_config.json",
           "decision_config.json",
@@ -670,12 +675,20 @@
             "size": 5611
           },
           "onnx/model_q4.onnx": {
-            "sha256": "6e4b23d1eaf9c6f3f8973d43e3ffa079db3324af4dc84f5f9f4d5a30ec5a4753",
-            "size": 864636
+            "sha256": "7cea5e09bbe2f44842a8570afe19a5212ebdc4e71a4b9748a48b92956bc2f937",
+            "size": 864955
           },
           "onnx/model_q4.onnx_data": {
             "sha256": "6255de9ba60f1c90f928dedda0ae5c2de658875d1418dd5835ad4b90f4c43cb1",
             "size": 1874034688
+          },
+          "onnx/vision_encoder_fp16.onnx": {
+            "sha256": "f238547d217c291f15adddd2532b195456fc6ec955b9c4420dce9f1d4590549d",
+            "size": 345412
+          },
+          "onnx/vision_encoder_fp16.onnx_data": {
+            "sha256": "ce9c4352f07aedb7daebdfdb9a723fa2ca3017b56e609a512f65318ceb052563",
+            "size": 667748352
           },
           "tokenizer.json": {
             "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",

@@ -102,9 +102,13 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 			return nil, fmt.Errorf("%w: %s answers one choice a question, not several (%s)", ErrUnsupported, m.info.Model, q.Name)
 		}
 	}
-	rows, err := m.marker.rows(req.State, req.Questions)
-	if err != nil {
-		return nil, err
+	var rows []markerRow
+	var err error
+	v, isVLX := m.marker.(*vlx)
+	if !isVLX || len(req.Media) == 0 {
+		if rows, err = m.marker.rows(req.State, req.Questions); err != nil {
+			return nil, err
+		}
 	}
 	limit, tokens := m.MaxTokens(), 0
 	for _, r := range rows {
@@ -121,6 +125,27 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	}
 	setStatus(Status{State: StateBusy, Device: m.info.Device})
 	defer setStatus(Status{State: StateReady, Device: m.info.Device})
+
+	if rows == nil {
+		// VLX-Decide's media, encoded once for every question's pass.
+		media, err := vlxPrepare(req.Media)
+		if err != nil {
+			return nil, err
+		}
+		features, err := m.features(ctx, media.inputs)
+		if err != nil {
+			return nil, err
+		}
+		if rows, err = v.rowsWith(req.State, req.Questions, media, features); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			tokens += len(r.ids)
+			if len(r.ids) > limit {
+				return nil, fmt.Errorf("the media, state and question are %d tokens; %s reads at most %d in one pass (send smaller pictures or fewer frames, trim the state, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.ids), m.info.Model, limit, MaxRowTokens)
+			}
+		}
+	}
 
 	probs := make([][]float64, len(req.Questions))
 	for _, r := range rows {
