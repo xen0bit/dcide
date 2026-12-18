@@ -750,10 +750,10 @@ func halfToFloat(x uint16) float32 {
 	sign := uint32(x>>15) << 31
 	exp := uint32(x>>10) & 0x1f
 	frac := uint32(x) & 0x3ff
-	switch {
-	case exp == 0x1f: // infinity or NaN
+	switch exp {
+	case 0x1f: // infinity or NaN
 		return math.Float32frombits(sign | 0x7f800000 | frac<<13)
-	case exp == 0:
+	case 0:
 		if frac == 0 {
 			return math.Float32frombits(sign)
 		}
