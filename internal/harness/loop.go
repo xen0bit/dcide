@@ -87,7 +87,12 @@ func Run[S any](ctx context.Context, shared Shared, m Machine[S], d Decider, o R
 	var initial S
 	if o.Replay == nil {
 		var err error
-		if initial, err = m.Initial(ctx); err != nil {
+		if st, ok := m.(SessionStarter[S]); ok {
+			initial, err = st.InitialIn(ctx, session)
+		} else {
+			initial, err = m.Initial(ctx)
+		}
+		if err != nil {
 			return zero, err
 		}
 	} else {

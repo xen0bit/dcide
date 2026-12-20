@@ -1,0 +1,9 @@
+{
+  "domain": "flow",
+  "id": "billing-angry",
+  "input": {
+    "ticket": "This is the third time you charged my card twice this month. Fix it today or I am cancelling.",
+    "draft": "Sorry for the double charge. We have refunded the second payment and stopped it from happening again.",
+    "teams": [{"key": "billing", "text": "Billing: charges, refunds and invoices"}, {"key": "tech", "text": "Technical support: bugs and outages"}, {"key": "product", "text": "Product: ideas and feature requests"}]
+  }
+}

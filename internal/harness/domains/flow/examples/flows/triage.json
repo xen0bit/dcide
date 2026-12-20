@@ -1,0 +1,34 @@
+{
+  "domain": "flow",
+  "name": "triage",
+  "version": "1",
+  "summary": "Read a support ticket, flag it when it is urgent or angry, send it to a team, and check that the reply draft is polite.",
+  "start": "main",
+  "limits": {"steps": 12, "windowShare": 0.9},
+  "nodes": [
+    {"id": "main", "kind": "start", "title": "Ticket", "next": "read", "x": 40, "y": 160},
+    {"id": "read", "kind": "question", "title": "Read the ticket", "x": 220, "y": 160,
+      "task": "A support desk sorts incoming tickets.",
+      "show": ["input.ticket"],
+      "questions": {
+        "urgent": {"type": "bool", "instructions": "Does the ticket need an answer today?", "criteria": {"true": "Something is broken, blocked or costing the customer money now.", "false": "It can wait for the normal queue."}},
+        "angry": {"type": "bool", "instructions": "Is the customer angry?", "criteria": {"true": "The customer is upset, threatens to leave or complains about earlier replies.", "false": "The tone is calm or friendly."}}
+      },
+      "next": "hot"},
+    {"id": "hot", "kind": "rule", "title": "Urgent or angry?", "x": 400, "y": 160,
+      "rule": {"any": ["vars.read.urgent", "vars.read.angry"]}, "threshold": 0.5, "yes": "flag", "no": "route"},
+    {"id": "flag", "kind": "set", "title": "Escalate", "x": 560, "y": 60, "set": {"escalate": true}, "next": "route"},
+    {"id": "route", "kind": "pick", "title": "Pick a team", "x": 720, "y": 160,
+      "instructions": "Which team should handle the ticket?", "from": "input.teams", "store": "team", "next": "review"},
+    {"id": "review", "kind": "child", "title": "Check the draft", "x": 900, "y": 160, "flow": "polite", "store": "review", "next": "done"},
+    {"id": "done", "kind": "end", "title": "Sorted", "x": 1080, "y": 160, "result": "sorted", "outcome": ["team", "escalate", "review"]},
+    {"id": "polite", "kind": "start", "title": "Draft", "x": 560, "y": 320, "next": "tone"},
+    {"id": "tone", "kind": "question", "title": "Tone", "x": 720, "y": 320,
+      "show": ["input.draft"],
+      "questions": {
+        "polite": {"type": "bool", "instructions": "Is the reply draft polite?", "criteria": {"true": "It is courteous and does not blame the customer.", "false": "It is curt, blaming or rude."}}
+      },
+      "next": "checked"},
+    {"id": "checked", "kind": "end", "title": "Checked", "x": 900, "y": 320, "result": "checked"}
+  ]
+}

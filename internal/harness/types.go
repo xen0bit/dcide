@@ -534,6 +534,13 @@ type Machine[S any] interface {
 	Transition(ctx context.Context, state S, answers Answers, session *Session) (S, error)
 }
 
+// SessionStarter is a machine whose initial state may run child sessions,
+// such as a flow that starts with a child flow. The loop calls InitialIn in
+// place of Initial; a replay takes the initial state from the trace.
+type SessionStarter[S any] interface {
+	InitialIn(ctx context.Context, session *Session) (S, error)
+}
+
 // Viewer is a machine with a view: what the model reads in a state, in at
 // most tokens tokens as EstimateTokens counts them at charsPerToken.
 // Without one, the model reads the state as it is.

@@ -1,0 +1,9 @@
+{
+  "domain": "flow",
+  "id": "feature-idea",
+  "input": {
+    "ticket": "Love the app! It would be great if I could export my reports as spreadsheets some day.",
+    "draft": "Thanks for the idea. We have passed it to the product team.",
+    "teams": [{"key": "billing", "text": "Billing: charges, refunds and invoices"}, {"key": "tech", "text": "Technical support: bugs and outages"}, {"key": "product", "text": "Product: ideas and feature requests"}]
+  }
+}
