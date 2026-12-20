@@ -433,4 +433,3 @@ func (c Comparison) Text() string {
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
-
