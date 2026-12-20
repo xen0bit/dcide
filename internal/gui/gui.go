@@ -37,6 +37,10 @@ type window struct {
 	tr       *transcribeView
 	models   *modelsView
 	settings *settingsView
+	run      *runView
+	trace    *traceView
+	cases    *casesView
+	flow     *flowView
 	log      *logView
 
 	statusModel *tk.TLabelWidget
@@ -89,6 +93,9 @@ func Run(args []string, app session.App) error {
 	for _, f := range fs.Args() {
 		if strings.EqualFold(filepath.Ext(f), session.SavedExt) {
 			w.openSaved(f)
+			continue
+		}
+		if w.openHarnessFile(f) {
 			continue
 		}
 		w.ask.addFile(f)
@@ -155,11 +162,13 @@ func (w *window) build() {
 	w.tr = newTranscribeView(w, w.nb.Window)
 	w.models = newModelsView(w, w.nb.Window)
 	w.settings = newSettingsView(w, w.nb.Window)
-	w.nb.Add(w.ask.frame, tk.Txt(" Ask "), tk.Underline(1))
-	w.nb.Add(w.batch.frame, tk.Txt(" Batch "), tk.Underline(1))
-	w.nb.Add(w.tr.frame, tk.Txt(" Transcribe "), tk.Underline(1))
-	w.nb.Add(w.models.frame, tk.Txt(" Models "), tk.Underline(1))
-	w.nb.Add(w.settings.frame, tk.Txt(" Settings "), tk.Underline(1))
+	w.run = newRunView(w, w.nb.Window)
+	w.trace = newTraceView(w, w.nb.Window)
+	w.flow = newFlowView(w, w.nb.Window)
+	w.cases = newCasesView(w, w.nb.Window)
+	for _, v := range w.views() {
+		w.nb.Add(v.frame, tk.Txt(" "+v.name+" "), tk.Underline(1))
+	}
 	tk.Bind(w.nb, "<<NotebookTabChanged>>", tk.Command(func() {
 		if w.current() == w.models.frame.String() {
 			w.models.refresh(false)
@@ -247,16 +256,37 @@ func (w *window) menus() {
 	}
 	bar.AddCascade(tk.Lbl("Examples"), tk.Underline(0), tk.Mnu(examples))
 
+	harnessMenu := bar.Menu()
+	harnessMenu.AddCommand(tk.Lbl("Run…"), tk.Command(func() { w.selectView(w.run.frame) }))
+	harnessMenu.AddCommand(tk.Lbl("Open run…"), tk.Command(func() {
+		chooseFolder("Run folder", func(p string) { w.run.show(p); w.selectView(w.run.frame) })
+	}))
+	harnessMenu.AddCommand(tk.Lbl("Open trace…"), tk.Command(func() {
+		openFiles("Trace", false, []filter{{"Traces", []string{".jsonl"}}, allFiles}, func(p []string) { w.trace.openFile(p[0]); w.selectView(w.trace.frame) })
+	}))
+	harnessMenu.AddCommand(tk.Lbl("Save run setup…"), tk.Command(func() { w.saveRunSetup() }))
+	harnessMenu.AddSeparator()
+	harnessMenu.AddCommand(tk.Lbl("Open flow…"), tk.Command(func() {
+		openFiles("Flow", false, jsonFilters, func(p []string) { w.flow.load(p[0]); w.selectView(w.flow.frame) })
+	}))
+	harnessMenu.AddCommand(tk.Lbl("Starter examples…"), tk.Command(func() { w.selectView(w.cases.frame); w.cases.gallery() }))
+	bar.AddCascade(tk.Lbl("Harness"), tk.Underline(0), tk.Mnu(harnessMenu))
+
 	view := bar.Menu()
-	for i, name := range []string{"Ask", "Batch", "Transcribe", "Models", "Settings"} {
-		view.AddCommand(tk.Lbl(name), tk.Accelerator(fmt.Sprintf("Ctrl+%d", i+1)), tk.Command(func() { w.nb.Select(i) }))
+	for i, v := range w.views() {
+		acc := ""
+		if i < 9 {
+			acc = fmt.Sprintf("Ctrl+%d", i+1)
+		}
+		view.AddCommand(tk.Lbl(v.name), tk.Accelerator(acc), tk.Command(func() { w.nb.Select(i) }))
 	}
 	view.AddSeparator()
 	view.AddCommand(tk.Lbl("Log"), tk.Accelerator("Ctrl+L"), tk.Command(func() { w.log.toggle(nil) }))
 	bar.AddCascade(tk.Lbl("View"), tk.Underline(0), tk.Mnu(view))
 
 	help := bar.Menu()
-	help.AddCommand(tk.Lbl("Keyboard shortcuts"), tk.Accelerator("F1"), tk.Command(func() { w.showShortcuts() }))
+	help.AddCommand(tk.Lbl("This tab"), tk.Accelerator("F1"), tk.Command(func() { w.showHelp() }))
+	help.AddCommand(tk.Lbl("Keyboard shortcuts"), tk.Command(func() { w.showShortcuts() }))
 	help.AddCommand(tk.Lbl("About dcide"), tk.Command(func() {
 		tk.MessageBox(tk.Title("About dcide"), tk.Msg("dcide "+w.app.Version),
 			tk.Detail("Typed questions about text, pictures, video and sound, answered on this machine by a decision model (LiquidAI's d1-2B unless another is picked); sound heard by d1-Omni-2B, or written down by Cohere Transcribe 2 for the others.\n\nEverything here is also on the command line: dcide --help."))
@@ -272,10 +302,14 @@ Ctrl+S          save the answer
 Ctrl+Shift+O    open a saved ask or batch
 Ctrl+Shift+S    save the ask (on the Batch tab: the batch)
 Ctrl+Shift+C    copy the question as a dcide command
-Ctrl+1 … 5      Ask, Batch, Transcribe, Models, Settings
+Ctrl+1 … 9      Ask, Batch, Transcribe, Models, Settings, Run, Trace,
+                Flow, Cases
 Ctrl+L          show or hide the log
 Ctrl+Q          quit
-F1              this list`
+F1              help on the tab shown
+Flow tab        Delete removes the node selected, Esc stops wiring,
+                Ctrl+Z and Ctrl+Y undo and redo, Ctrl+wheel zooms,
+                the middle button drags the view`
 
 func (w *window) showShortcuts() {
 	tk.MessageBox(tk.Title("Keyboard shortcuts"), tk.Msg("Keyboard shortcuts"), tk.Detail(shortcutsText))
@@ -287,14 +321,23 @@ func (w *window) shortcuts() {
 	bind("<Control-KP_Enter>", w.runCurrent)
 	bind("<Escape>", w.cancelCurrent)
 	bind("<Control-o>", func() { w.ask.addFiles() })
-	bind("<Control-s>", func() { w.ask.saveResult() })
+	bind("<Control-s>", func() {
+		switch w.current() {
+		case w.cases.frame.String():
+			w.cases.ed.save()
+		case w.flow.frame.String():
+			w.flow.save()
+		default:
+			w.ask.saveResult()
+		}
+	})
 	bind("<Control-O>", func() { w.openWork() })
 	bind("<Control-S>", func() { w.saveWork(w.current() == w.batch.frame.String()) })
 	bind("<Control-C>", func() { w.ask.copyCommand() })
 	bind("<Control-l>", func() { w.log.toggle(nil) })
 	bind("<Control-q>", w.quit)
-	bind("<F1>", w.showShortcuts)
-	for i := range 5 {
+	bind("<F1>", w.showHelp)
+	for i := range min(len(w.views()), 9) {
 		bind(fmt.Sprintf("<Control-Key-%d>", i+1), func() { w.nb.Select(i) })
 	}
 }
@@ -307,6 +350,10 @@ func (w *window) runCurrent() {
 		w.batch.run()
 	case w.tr.frame.String():
 		w.tr.run()
+	case w.run.frame.String():
+		w.run.run()
+	case w.flow.frame.String():
+		w.flow.runCase()
 	default:
 		w.nb.Select(0)
 		w.ask.run()
@@ -318,9 +365,13 @@ func (w *window) cancelCurrent() {
 	w.batch.cancel()
 	w.tr.cancel()
 	w.models.cancel()
+	w.run.cancel()
 }
 
 func (w *window) quit() {
+	if !w.cases.ed.confirmLeave() || !w.flow.confirmLeave() {
+		return
+	}
 	w.cancelCurrent()
 	tk.Destroy(tk.App)
 }

@@ -31,6 +31,8 @@ const SavedExt = ".dcide"
 const (
 	SavedAsk   = "ask"
 	SavedBatch = "batch"
+	// SavedRun is a harness run's setup, as the Run tab holds it.
+	SavedRun = "run"
 )
 
 // Saved is an ask or batch as saved.
@@ -43,6 +45,20 @@ type Saved struct {
 	// goes with every item when Batch.SharedInputs is set.
 	Inputs SavedInputs `json:"inputs,omitzero"`
 	Batch  *BatchSetup `json:"batch,omitempty"`
+	Run    *RunSetup   `json:"run,omitempty"`
+}
+
+// RunSetup is a harness run: what dcide run's flags say.
+type RunSetup struct {
+	Domain string            `json:"domain"`
+	Flags  map[string]string `json:"flags,omitempty"`
+	Cases  []string          `json:"cases,omitempty"`
+	Set    string            `json:"set,omitempty"`
+	Model  string            `json:"model,omitempty"`
+	Out    string            `json:"out,omitempty"`
+	Jobs   int               `json:"jobs,omitempty"`
+	Rerun  bool              `json:"rerun,omitempty"`
+	Budget float64           `json:"budget,omitempty"`
 }
 
 // SavedOptions are how the questions are asked, as the flags.
@@ -99,8 +115,13 @@ func (s *Saved) Check() error {
 		return errors.New(`not a saved ask or batch: no "dcide" version`)
 	case s.Dcide > SavedVersion:
 		return fmt.Errorf("saved by a newer dcide (format %d; this one reads %d): update dcide", s.Dcide, SavedVersion)
+	case s.Kind == SavedRun:
+		if s.Run == nil || s.Run.Domain == "" {
+			return errors.New(`a saved run without its "run" and domain`)
+		}
+		return nil
 	case s.Kind != SavedAsk && s.Kind != SavedBatch:
-		return fmt.Errorf(`"kind" is %q, not "ask" or "batch"`, s.Kind)
+		return fmt.Errorf(`"kind" is %q, not "ask", "batch" or "run"`, s.Kind)
 	case s.Kind == SavedBatch && s.Batch == nil:
 		return errors.New(`a saved batch without its "batch"`)
 	case s.Inputs.ReadAs != "" && s.Inputs.ReadAs != "text" && s.Inputs.ReadAs != "json":
@@ -163,6 +184,11 @@ func WriteSaved(path string, s Saved) error {
 		b.Items = slices.Clone(b.Items)
 		s.Batch = &b
 	}
+	if s.Run != nil {
+		r := *s.Run
+		r.Cases = slices.Clone(r.Cases)
+		s.Run = &r
+	}
 	s.paths(filepath.Dir(abs), func(dir, p string) string {
 		if !filepath.IsAbs(p) {
 			return p
@@ -191,6 +217,17 @@ func WriteSaved(path string, s Saved) error {
 func (s *Saved) paths(dir string, f func(dir, p string) string) {
 	for i, p := range s.Inputs.Files {
 		s.Inputs.Files[i] = f(dir, p)
+	}
+	if r := s.Run; r != nil {
+		for i, p := range r.Cases {
+			r.Cases[i] = f(dir, p)
+		}
+		if r.Set != "" {
+			r.Set = f(dir, r.Set)
+		}
+		if r.Out != "" {
+			r.Out = f(dir, r.Out)
+		}
 	}
 	b := s.Batch
 	if b == nil {

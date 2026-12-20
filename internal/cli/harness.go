@@ -128,33 +128,7 @@ func (v domainFlagValues) forDomain(fs *pflag.FlagSet, name string, base map[str
 	return out, nil
 }
 
-// caseFolders are the case folders that args name: a folder holding
-// case.json, or a folder of such folders (or its cases/ folder).
-func caseFolders(args []string) ([]string, error) {
-	var out []string
-	for _, a := range args {
-		if _, err := os.Stat(filepath.Join(a, "case.json")); err == nil {
-			out = append(out, a)
-			continue
-		}
-		st, err := os.Stat(a)
-		if err != nil {
-			return nil, err
-		}
-		if !st.IsDir() {
-			return nil, fmt.Errorf("%s is not a case folder", a)
-		}
-		found := runs.CaseFolders(a)
-		if len(found) == 0 {
-			found = runs.CaseFolders(filepath.Join(a, "cases"))
-		}
-		if len(found) == 0 {
-			return nil, fmt.Errorf("%s holds no case folders (folders with a case.json)", a)
-		}
-		out = append(out, found...)
-	}
-	return out, nil
-}
+func caseFolders(args []string) ([]string, error) { return runs.ExpandCases(args) }
 
 // modelEnv opens dcide's own model through the daemon when it is loaded.
 type modelEnv struct {
@@ -514,19 +488,7 @@ func loadSetFlag(file string) (*runs.Set, error) {
 }
 
 // setOfRun is the set named by --set, else the one the run records.
-func setOfRun(file, run string) (*runs.Set, error) {
-	if file != "" {
-		return runs.LoadSet(file)
-	}
-	rec, err := runs.ReadRecord(run)
-	if err != nil || rec.Set == nil || rec.Set.File == "" {
-		return nil, err
-	}
-	if _, err := os.Stat(rec.Set.File); err != nil {
-		return nil, nil
-	}
-	return runs.LoadSet(rec.Set.File)
-}
+func setOfRun(file, run string) (*runs.Set, error) { return runs.SetOfRun(file, run) }
 
 func runRuns(ctx context.Context, args []string, env Env) error {
 	sub := "list"

@@ -149,13 +149,11 @@ func (s *Service) Start(req Request) (*Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(filepath.Join(p, "case.json")); err == nil {
-			folders = append(folders, p)
-		} else if found := runs.CaseFolders(p); len(found) > 0 {
-			folders = append(folders, found...)
-		} else {
-			return nil, fmt.Errorf("%s holds no case folders", c)
+		found, err := runs.ExpandCases([]string{p})
+		if err != nil {
+			return nil, err
 		}
+		folders = append(folders, found...)
 	}
 	if len(folders) == 0 {
 		return nil, errors.New("a run names cases or a set")

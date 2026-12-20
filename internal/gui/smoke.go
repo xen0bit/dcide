@@ -22,7 +22,10 @@ func (w *window) shoot(dir string, first int, then func(), last ...int) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "dcide gui:", err)
 	}
-	views := []string{"ask", "batch", "transcribe", "models", "settings"}
+	var views []string
+	for _, v := range w.views() {
+		views = append(views, strings.ToLower(v.name))
+	}
 	var shoot func(i int)
 	shoot = func(i int) {
 		if i == len(views) || (len(last) > 0 && i == last[0]) {
@@ -203,8 +206,12 @@ func (w *window) runSmoke(scenario, shots string) {
 			}
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
-		os.Exit(2)
+		var ok bool
+		start, done, report, view, ok = w.harnessSmoke(name, arg)
+		if !ok {
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
+			os.Exit(2)
+		}
 	}
 	if view >= 0 {
 		w.nb.Select(view)

@@ -235,6 +235,12 @@ func (w *window) openSaved(path string) {
 		tk.MessageBox(tk.Icon("error"), tk.Title("Open ask or batch"), tk.Msg("dcide cannot open this file."), tk.Detail(err.Error()))
 		return
 	}
+	if s.Kind == session.SavedRun {
+		w.run.apply(s.Run)
+		w.selectView(w.run.frame)
+		w.infof("opened the run setup %s", path)
+		return
+	}
 	if err := w.ask.apply(s); err != nil {
 		w.errorf("%s: %v", path, err)
 		return
