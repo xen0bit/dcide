@@ -638,7 +638,7 @@ func runRuns(ctx context.Context, args []string, env Env) error {
 			if err != nil {
 				return err
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			w = f
 		}
 		n, err := eval.Export(w, rest, eval.ExportOptions{Set: set, OnlyMatched: onlyMatched})

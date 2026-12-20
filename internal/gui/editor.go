@@ -35,10 +35,10 @@ const (
 func fileKindOf(path string, b []byte) string {
 	base := strings.ToLower(filepath.Base(path))
 	dir := strings.ToLower(filepath.Base(filepath.Dir(path)))
-	switch {
-	case base == "case.json":
+	switch base {
+	case "case.json":
 		return kindCase
-	case base == "rubric.json":
+	case "rubric.json":
 		return kindRubric
 	}
 	var m map[string]json.RawMessage

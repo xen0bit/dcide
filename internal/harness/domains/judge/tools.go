@@ -60,7 +60,7 @@ func inTemp(work func(dir string) error) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	return work(dir)
 }
 

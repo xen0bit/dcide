@@ -198,7 +198,7 @@ func openPkg(b []byte) (*pkg, error) {
 			return nil, err
 		}
 		data, err := io.ReadAll(io.LimitReader(r, maxPart+1))
-		r.Close()
+		_ = r.Close()
 		if err != nil {
 			return nil, err
 		}

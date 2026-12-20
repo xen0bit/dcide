@@ -60,7 +60,7 @@ func RunnerOf[S any](d Domain[S]) Runner { return stateRunner[S]{d} }
 func (r stateRunner[S]) Name() string                         { return r.d.Name }
 func (r stateRunner[S]) Version() string                      { return r.d.Version }
 func (r stateRunner[S]) Definition() Definition               { return r.d.Def() }
-func (r stateRunner[S]) Limits() Limits                       { return r.d.Shared.Limits }
+func (r stateRunner[S]) Limits() Limits                       { return r.d.Limits }
 func (r stateRunner[S]) CaseID(folder string) (string, error) { return r.d.CaseID(folder) }
 
 func (r stateRunner[S]) Run(ctx context.Context, folder string, d Decider, o CaseOptions) (CaseRun, error) {
@@ -98,7 +98,7 @@ func SessionRunner(d SessionDomain) Runner { return sessionRunner{d} }
 func (r sessionRunner) Name() string                         { return r.d.Name }
 func (r sessionRunner) Version() string                      { return r.d.Version }
 func (r sessionRunner) Definition() Definition               { return r.d.Def() }
-func (r sessionRunner) Limits() Limits                       { return r.d.Shared.Limits }
+func (r sessionRunner) Limits() Limits                       { return r.d.Limits }
 func (r sessionRunner) CaseID(folder string) (string, error) { return r.d.CaseID(folder) }
 
 func (r sessionRunner) Run(ctx context.Context, folder string, d Decider, o CaseOptions) (CaseRun, error) {
@@ -110,7 +110,7 @@ func (r sessionRunner) Run(ctx context.Context, folder string, d Decider, o Case
 	if trace == nil {
 		trace = NewTrace()
 	}
-	limits := r.d.Shared.Limits
+	limits := r.d.Limits
 	if o.Replay != nil {
 		limits = o.Replay.Start.Limits
 	}

@@ -30,7 +30,7 @@ func TestRunsOverHTTP(t *testing.T) {
 	}
 	var started Run
 	_ = json.NewDecoder(resp.Body).Decode(&started)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted || started.ID == "" || started.Out != filepath.Join(dir, "run") {
 		t.Fatalf("%d %+v", resp.StatusCode, started)
 	}
@@ -44,13 +44,13 @@ func TestRunsOverHTTP(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("%v %v", resp, err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	for _, bad := range []string{`{"cases": ["../elsewhere"], "model": "fake/yes"}`, `{"set": "sets/flow-triage.json", "flags": {"flow": "triage"}, "model": "human"}`, `{"nope": 1}`} {
 		resp, err := http.Post(srv.URL+"/v1/runs", "application/json", strings.NewReader(bad))
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, resp.StatusCode)
 		}

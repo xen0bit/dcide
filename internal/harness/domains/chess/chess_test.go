@@ -12,7 +12,7 @@ import (
 
 func TestRandomGame(t *testing.T) {
 	d := Domain(DefaultTexts, nil)
-	d.Shared.Limits.Steps = 12
+	d.Limits.Steps = 12
 	f := &deciders.Fake{Policy: deciders.Random(7)}
 	r, err := harness.RunnerOf(d).Run(context.Background(), filepath.Join("examples", "cases", "white-seed-1"), f, harness.CaseOptions{})
 	if err != nil {
@@ -32,7 +32,7 @@ func TestRandomGame(t *testing.T) {
 
 func TestReplayIsStable(t *testing.T) {
 	d := Domain(DefaultTexts, nil)
-	d.Shared.Limits.Steps = 6
+	d.Limits.Steps = 6
 	f := &deciders.Fake{Policy: deciders.Random(3)}
 	tr := harness.NewTrace()
 	folder := filepath.Join("examples", "cases", "self-play")

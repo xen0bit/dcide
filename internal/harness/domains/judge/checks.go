@@ -162,7 +162,7 @@ func (m directMachine) View(_ context.Context, _ directState, tokens int, cpt fl
 	room := tokens - harness.EstimateTokens(concat(head, tail), cpt)
 	ev := make([]evidenceText, len(m.evidence))
 	for i, u := range m.evidence {
-		ev[i] = evidenceText{u.Source, u.Text}
+		ev[i] = evidenceText(u)
 	}
 	return harness.View{State: concat(head.With("evidence", FitEvidence(ev, room, cpt)), tail)}, nil
 }

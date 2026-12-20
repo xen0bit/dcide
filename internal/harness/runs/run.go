@@ -126,8 +126,6 @@ type host struct {
 	files      *Files
 	decider    harness.Decider
 	replayRoot string
-	mu         sync.Mutex
-	open       []*writers
 }
 
 func (h *host) Open(_ context.Context, path []string, _ harness.Decider) (harness.SessionTarget, error) {
@@ -145,10 +143,11 @@ func (h *host) Open(_ context.Context, path []string, _ harness.Decider) (harnes
 		rec := SessionFiles(filepath.Join(h.replayRoot, "sessions"), path).Trace
 		if exists(rec) {
 			entries, err := ReadTrace(rec)
-			if err != nil {
-				return harness.SessionTarget{}, err
+			if err == nil {
+				replay, err = harness.ReplayOf(entries, 0, false)
 			}
-			if replay, err = harness.ReplayOf(entries, 0, false); err != nil {
+			if err != nil {
+				_ = w.done() // its files are open: Windows keeps them otherwise
 				return harness.SessionTarget{}, err
 			}
 		}

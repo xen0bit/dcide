@@ -63,8 +63,9 @@ func Export(w io.Writer, folders []string, o ExportOptions) (int, error) {
 				if err != nil {
 					return n, err
 				}
-				bw.Write(b)
-				bw.WriteByte('\n')
+				// A write error sticks in bw, and Flush returns it.
+				_, _ = bw.Write(b)
+				_ = bw.WriteByte('\n')
 				n++
 			}
 		}

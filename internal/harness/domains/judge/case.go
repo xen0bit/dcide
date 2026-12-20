@@ -5,7 +5,6 @@
 package judge
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,8 +220,4 @@ func normalizeFile(f *File) {
 			f.Units[i].Pages = []int{}
 		}
 	}
-}
-
-func dataURL(im harness.Image) string {
-	return "data:" + im.MimeType + ";base64," + base64.StdEncoding.EncodeToString(im.Data)
 }
