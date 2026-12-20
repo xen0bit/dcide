@@ -148,7 +148,7 @@ func (m *Machine) advance(ctx context.Context, s State, to string, session *harn
 			if err != nil {
 				return s, err
 			}
-			s.Vars[n.StoreName()] = out
+			s.Vars[n.StoreName()] = clone(out) // as a replay reads it back
 			to = n.Next
 		case KindEnd:
 			s.Done = true

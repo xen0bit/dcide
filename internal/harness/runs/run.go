@@ -322,9 +322,14 @@ func RunCases(ctx context.Context, r harness.Runner, folders []string, d harness
 	}
 	conc := max(1, o.Concurrency)
 	shared := harness.Throttled(d, harness.NewSemaphore(conc))
-	progress := o.Progress
-	if progress == nil {
-		progress = func(Event) {}
+	var progressMu sync.Mutex
+	progress := func(e Event) {
+		if o.Progress != nil {
+			// One event at a time, so a caller needs no lock of its own.
+			progressMu.Lock()
+			defer progressMu.Unlock()
+			o.Progress(e)
+		}
 	}
 	one := func(folder string) {
 		id := filepath.Base(folder)
