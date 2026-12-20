@@ -116,7 +116,7 @@ func Shared(t Texts) harness.Shared {
 	return harness.Shared{Name: "duplicates", Version: "0.1.0", Limits: Limits, Definition: &def}
 }
 
-func findID(i int) string             { return fmt.Sprintf("find.%d", i) }
+func findID(i int) string               { return fmt.Sprintf("find.%d", i) }
 func coversID(i int, way string) string { return fmt.Sprintf("covers.%d.%s", i, way) }
 
 // Machine is one list's search.
