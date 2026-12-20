@@ -337,8 +337,10 @@ func TestJoinTypes(t *testing.T) {
 		},
 	})
 	stop := harness.Bind(harness.ChoiceType[st, struct{}]{
-		Type:    "stop",
-		Choices: func(st) ([]harness.TypedChoice[struct{}], error) { return []harness.TypedChoice[struct{}]{{Key: "now", Text: "Stop"}}, nil },
+		Type: "stop",
+		Choices: func(st) ([]harness.TypedChoice[struct{}], error) {
+			return []harness.TypedChoice[struct{}]{{Key: "now", Text: "Stop"}}, nil
+		},
 		Transition: func(_ context.Context, s st, _ struct{}, key string) (st, error) {
 			s.Log = append(s.Log, key)
 			return s, nil
@@ -514,8 +516,14 @@ func (p parent) Questions(s parentState) (harness.Questions, error) {
 func (p parent) Transition(ctx context.Context, s parentState, _ harness.Answers, sess *harness.Session) (parentState, error) {
 	var a, b harness.RunResult[counterState]
 	err := harness.Parallel(
-		func() (err error) { a, err = harness.RunChild(ctx, sess, "a", &counter{target: 2, limit: 9}, nil); return },
-		func() (err error) { b, err = harness.RunChild(ctx, sess, "b", &counter{target: 1, limit: 9}, nil); return },
+		func() (err error) {
+			a, err = harness.RunChild(ctx, sess, "a", &counter{target: 2, limit: 9}, nil)
+			return
+		},
+		func() (err error) {
+			b, err = harness.RunChild(ctx, sess, "b", &counter{target: 1, limit: 9}, nil)
+			return
+		},
 	)
 	if err != nil {
 		return s, err
