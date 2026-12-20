@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/xen0bit/dcide/internal/harness/service"
 	"io"
 	"os"
 	"os/signal"
@@ -32,6 +33,7 @@ type serveFlags struct {
 	httpAddr, apiKeyFile string
 	httpOrigins          []string
 	httpMaxBody          int64
+	runsRoot             string
 }
 
 func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
@@ -48,6 +50,7 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.StringVar(&f.apiKeyFile, "api-key-file", "", "a file of API keys, one a line, that HTTP requests must carry as Authorization: Bearer KEY (else $DCIDE_API_KEY, comma-separated); needed beyond 127.0.0.1")
 	fs.StringSliceVar(&f.httpOrigins, "http-allow-origin", nil, "a web page's origin allowed to call the HTTP API, e.g. https://app.example (repeat; * is any)")
 	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
+	fs.StringVar(&f.runsRoot, "runs-root", "", "with --http, also serve the harness's /v1/runs: runs of cases under this folder, written into it")
 	fs.BoolVarP(&f.help, "help", "h", false, "show this help")
 	return fs, f
 }
@@ -73,6 +76,11 @@ for decision models: POST /v1/systemone, GET /v1/models, GET /health. The
 TypeSafe SDKs reach it with TYPESAFE_BASE_URL=http://ADDR. Beyond
 127.0.0.1 it needs an API key (DCIDE_API_KEY or --api-key-file), sent as
 Authorization: Bearer KEY.
+
+--runs-root DIR beside --http also serves the harness: POST /v1/runs with
+{"domain", "flags", "cases" or "set", "model", "out"} starts a run of case
+folders under DIR, GET /v1/runs lists them, GET /v1/runs/ID is one's
+progress and report, and DELETE /v1/runs/ID stops it.
 
 `
 
@@ -125,6 +133,16 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	hc, err := f.http()
 	if err != nil {
 		return usageError{Err: err}
+	}
+	if f.runsRoot != "" {
+		if hc == nil {
+			return usagef("--runs-root goes with --http")
+		}
+		if st, err := os.Stat(f.runsRoot); err != nil || !st.IsDir() {
+			return usagef("--runs-root %s is not a folder", f.runsRoot)
+		}
+		menv := modelEnv{socket: f.socket, daemon: session.DaemonAuto}
+		hc.Runs = (&service.Service{Env: menv.env(ctx, env), Root: f.runsRoot, Version: env.Version}).Handler()
 	}
 	err = daemon.Serve(ctx, daemon.Config{
 		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR, ASRModel: asrModel, HTTP: hc,
