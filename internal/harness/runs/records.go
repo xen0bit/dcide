@@ -29,6 +29,9 @@ type CaseResult struct {
 	// Thrown is the error that stopped the case; a run that goes on runs
 	// such a case again.
 	Thrown *string `json:"thrown"`
+	// Folder is the case folder the case ran from, a dcide addition so a
+	// replay or the window can find it again.
+	Folder string `json:"folder,omitempty"`
 }
 
 // Failed reports a case that threw or whose run failed.

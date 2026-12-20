@@ -156,11 +156,16 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 				return ExitError, errors.New("this dcide was built without its GUI (-tags nogui, or FreeBSD without cgo); the command line does everything the GUI does: dcide --help")
 			}
 			return ExitOK, env.GUI(args[1:], session.App{Version: env.Version, Exe: env.Exe, Openers: session.Openers{Open: env.Open, OpenASR: env.OpenASR}})
+		case "run", "replay", "runs", "domains", "judge", "flow":
+			return ExitOK, harnessCommands[args[0]](ctx, args[1:], env)
 		case "version":
 			_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
 			return ExitOK, nil
 		case "help":
 			_, _ = fmt.Fprint(env.Stdout, usage)
+			if len(args) > 1 && (args[1] == "run" || args[1] == "harness") {
+				_, _ = fmt.Fprint(env.Stdout, "\n"+harnessUsage)
+			}
 			return ExitOK, nil
 		}
 	}

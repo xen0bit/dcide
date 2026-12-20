@@ -126,6 +126,9 @@ Usage:
   dcide transcribe [FILE...]     write down what a sound or a video says
   dcide status             the loaded model, the cache, where the model would run
   dcide version
+  dcide run [CASE...]      run a multi-step domain (chess, duplicates, flow,
+                           rubric-judge, wikirace) over case folders; dcide
+                           help run lists replay, runs, domains, judge, flow
 
 Input (stdin is read when piped and no -f or --state is given):
   -f, --file FILE          text, JSON, a picture (PNG, JPEG, GIF, WebP, BMP), a

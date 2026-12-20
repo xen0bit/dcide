@@ -191,7 +191,11 @@ type job struct {
 }
 
 func baseResult(j job) CaseResult {
-	return CaseResult{Case: j.id, Domain: j.runner.Name(), Version: j.runner.Version(), Model: j.decider.Model()}
+	folder, err := filepath.Abs(j.folder)
+	if err != nil {
+		folder = j.folder
+	}
+	return CaseResult{Case: j.id, Domain: j.runner.Name(), Version: j.runner.Version(), Model: j.decider.Model(), Folder: folder}
 }
 
 // runCase runs one case, into files when given. A case that runs again
