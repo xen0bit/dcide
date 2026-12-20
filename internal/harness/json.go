@@ -34,7 +34,7 @@ func (o Object) With(key string, v any) Object {
 			return out
 		}
 	}
-	return append(o, Member{key, b})
+	return append(o[:len(o):len(o)], Member{key, b})
 }
 
 // Get is the raw value of key.

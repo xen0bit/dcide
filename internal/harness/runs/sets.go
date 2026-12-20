@@ -18,6 +18,20 @@ type SetFile struct {
 	Cases    string                     `json:"cases"`
 	IDs      []string                   `json:"ids"`
 	Expected map[string]json.RawMessage `json:"expected,omitempty"`
+	// Labels is rubric-judge's labels file (JSON lines), relative to the
+	// set file.
+	Labels string `json:"labels,omitempty"`
+}
+
+// LabelsPath is the set's labels file, or "" when it names none.
+func (s Set) LabelsPath() string {
+	if s.Labels == "" {
+		return ""
+	}
+	if filepath.IsAbs(s.Labels) {
+		return s.Labels
+	}
+	return filepath.Join(filepath.Dir(s.File), s.Labels)
 }
 
 // Set is a loaded eval set.

@@ -17,6 +17,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/mewkiz/flac v1.0.14
 	github.com/mgvs/go-vp9 v0.2.0
+	github.com/notnil/chess v1.10.0
 	github.com/oops1/go.264 v1.14.0
 	github.com/spf13/pflag v1.1.0
 	github.com/thesyncim/govpx v0.0.0-20261018202535-159dce5b931a

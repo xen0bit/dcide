@@ -1,0 +1,5 @@
+{
+  "domain": "chess",
+  "id": "self-play",
+  "opponent": "self"
+}

@@ -1,0 +1,10 @@
+{
+  "domain": "duplicates",
+  "id": "rubric-toy",
+  "items": [
+    { "id": "A", "text": "The reply names the deadline of 3 May and the court." },
+    { "id": "B", "text": "The reply states the 3 May deadline and names the court." },
+    { "id": "C", "text": "The reply is under 200 words." },
+    { "id": "D", "text": "The reply names the court." }
+  ]
+}
