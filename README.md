@@ -375,6 +375,58 @@ To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
 `contrib/launchd/io.github.xen0bit.dcide.plist` in the release archive.
 
+## Multi-step runs: domains, cases and flows
+
+One question is one pass of the model. Some work takes many: playing a game,
+following links from one article to another, grading an answer against a
+rubric item by item, or a support ticket that goes through triage. `dcide run`
+runs such work step by step. A **domain** says what the state is, which
+questions the model is asked about it at each step, and how the answers move
+it on. A **case** is one starting point, in a folder holding a `case.json`.
+
+```bash
+dcide domains examples all examples     # starter cases, sets and flows
+dcide run examples/chess/cases/white-seed-1 -m local
+dcide run --set examples/flow/sets/flow-triage.json --flow triage -m fake/yes -m local
+dcide runs score runs/flow-…            # expected outcomes, calibration
+dcide replay runs/flow-… billing-angry --fork 1 -m typesafe/jev
+```
+
+These are the domains:
+
+- **chess** plays against random moves, a UCI engine such as Stockfish, or
+  itself.
+- **wikirace** follows Wikipedia links from one article to another.
+- **duplicates** finds the items of a list that check the same thing, in n
+  questions instead of one per pair.
+- **rubric-judge** grades a saved answer against its task's rubric,
+  gathering evidence from the answer and its documents (Word, PowerPoint,
+  Excel, PDF and email). `dcide judge ingest` turns a task folder into a case.
+- **flow** runs a flow file. Flows are drawn in the window's Flow tab, as a
+  graph of question, pick, rule, set, child-session and end nodes, so the
+  domain is yours to design.
+
+Every run is kept in a run folder (`run.json`, and per case `result.json`, a
+`trace.jsonl` of each state, question and answer, the requests sent, and
+child sessions). A run that stops goes on where it stopped. With these
+records, `replay` runs a case again exactly, `--fork N` lets another model
+take over after N steps, and `runs score`, `compare`, `report` (Markdown or
+HTML) and `export` (JSON lines of requests and answers, for training) read
+them back.
+
+An eval set (`{"name", "cases", "ids", "expected"}`) names cases and the
+outcome each should reach, and scoring counts how many did. `--estimate`
+counts the requests and tokens a run would take without asking a model.
+`-m` takes dcide's own model (`local`), TypeSafe (`typesafe/ID`), any
+System One server (`http://HOST:PORT`), a fake (`fake/yes`, `fake/random`),
+or `human`, which is you. `dcide help run` lists all of it.
+
+The records are in the format of
+[switch](https://github.com/osolmaz/switch), the harness these domains come
+from, so its run folders and traces open here too. `dcide serve --http ADDR
+--runs-root DIR` also takes runs over HTTP: `POST /v1/runs` starts one,
+`GET /v1/runs/ID` reports its progress and scores.
+
 ## The window
 
 ```bash
@@ -410,8 +462,31 @@ question asked there and on the command line gets the same answer.
   object, so `dcide -s FILE.dcide` asks them from the command line.
 - **Settings**: the model flags, kept in your config folder
   (`~/.config/dcide/gui.json`); empty fields take the `DCIDE_*` environment.
+- **Run**: `dcide run` with a form. You pick the domain (its flags are shown
+  below it), the cases or a set, and the model, then watch each case as it
+  runs. The run's scores show at the end, and **Report…** saves them. A
+  remote model's API key goes in the system keyring, not a file. With the
+  `human` model, a dialog asks you each step's questions.
+- **Trace**: one case's run, step by step. Each step shows the questions
+  with the answers' probabilities as bars, a drawing of the state (a chess
+  board, a wikirace route, a rubric's checks, a flow's path), and what the
+  answers changed. You can search the steps and add notes and bookmarks.
+  **Fork here** lets a model go on from any step, **Edit answer…** changes a
+  step's answers and goes on from there, and **Replay** checks that the
+  domain still does the same.
+- **Flow**: draws a flow as a node graph. Add nodes from the palette, drag
+  them into place, wire a port to a node, and edit the selected node's
+  fields beside the graph. Checks list what would stop the flow from
+  running. **Try it** runs a case through the flow and lights up the path it
+  took. There are undo, zoom, a minimap, and SVG and DOT export.
+- **Cases**: the cases, sets, flows, rubrics and runs in a folder. Each file
+  opens in an editor that shows it as a form and as JSON, kept in step. The
+  editor checks the file as dcide would read it while you type, has undo,
+  and autosaves edits it later offers back. **Examples…** copies every
+  domain's starters in, and **Ingest…** makes a rubric-judge case.
+  **Harness > Save run setup** keeps the Run tab in a `.dcide` file.
 
-Ctrl+Enter runs, Esc cancels, F1 lists the rest. The packages add dcide to
+Ctrl+Enter runs, Esc cancels, and F1 shows help for the tab in view. The packages add dcide to
 the desktop's menus and "Open with" lists.
 
 On Linux the window is an X11 client (XWayland is fine), and needs libX11,
