@@ -1,8 +1,6 @@
 package gui
 
 import (
-	"bytes"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -63,40 +61,9 @@ func (a *askView) makeFlow() {
 	a.w.statusRunf("A flow of the Ask tab's questions: add branches to its Ask node (on the right), then ▶ Run")
 }
 
-// orderedAnswers are a result's answers as a JSON object in its order.
-func orderedAnswers(res *engine.Result) json.RawMessage {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, n := range res.Names {
-		k, _ := json.Marshal(n)
-		v, err := json.Marshal(res.Answers[n])
-		if err != nil {
-			v = []byte("null")
-		}
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.Write(k)
-		b.WriteByte(':')
-		b.Write(v)
-	}
-	b.WriteByte('}')
-	return b.Bytes()
-}
-
 // keepAsk saves an answer in the history, as a run of a one-question flow.
 func (a *askView) keepAsk(res *engine.Result, schema []byte, inputs []flow.Input, model string, began time.Time) {
-	name := askName(res.Names)
-	f := flow.FromQuestions(name, schema, inputs)
-	run := &flow.Run{
-		ID: flow.NewID(began), Kind: flow.RunAsk, Name: name, Flow: f, Inputs: inputs, Model: model,
-		Started: began, Seconds: time.Since(began).Seconds(), Ending: "done",
-		Steps: []flow.Step{
-			{Node: "start", Kind: flow.KindStart, Took: "next", Next: "ask"},
-			{Node: "ask", Kind: flow.KindAsk, Title: name, Answers: orderedAnswers(res), Took: "next", Next: "done", Tokens: res.InputTokens, Seconds: res.Seconds},
-			{Node: "done", Kind: flow.KindEnd, Ending: "done"},
-		},
-	}
+	run := flow.AskRun(askName(res.Names), res, schema, inputs, model, began)
 	go func() {
 		if err := flow.DefaultHistory().Save(run); err != nil {
 			post(func() { a.w.warnf("the answer was not kept in the history: %v", err) })

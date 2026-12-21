@@ -44,6 +44,9 @@ type HTTPConfig struct {
 	// MCP says Config.MCP is to be served at /mcp: what `load --mcp`
 	// asked, so a running daemon that does not can be told apart.
 	MCP bool
+	// Web says Config.Web is to be served at /ui/, as it is unless
+	// --no-web: what `load` asked, for the same reason.
+	Web bool
 }
 
 // DefaultMaxBody is HTTPConfig.MaxBody's default: pictures, sounds and
@@ -148,16 +151,33 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("GET /models", s.handleModels)
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) { s.handleSystemOne(w, r, c.MaxBody) })
 	mux.HandleFunc("POST /v1/flows/run", func(w http.ResponseWriter, r *http.Request) { s.handleFlowRun(w, r, c.MaxBody) })
-	served := "POST /v1/systemone, POST /v1/flows/run, GET /v1/models and GET /health"
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		st := s.status()
+		st.Paths = Paths{} // this machine's folders are no business of a client elsewhere
+		writeJSON(w, http.StatusOK, st)
+	})
+	served := []string{"POST /v1/systemone", "POST /v1/flows/run", "GET /v1/models", "GET /v1/status", "GET /health"}
 	if s.cfg.MCP != nil {
 		mux.Handle("/mcp", http.MaxBytesHandler(s.cfg.MCP(s.mcpModel()), c.MaxBody))
-		served = "POST /v1/systemone, POST /v1/flows/run, GET /v1/models, GET /health and MCP at /mcp"
+		served = append(served, "MCP at /mcp")
 	}
+	web := s.cfg.Web != nil
+	if web {
+		s.webUI = s.cfg.Web(s.webModel())
+		mux.Handle(WebPrefix, s.webUI)
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, WebPrefix, http.StatusFound)
+		})
+		served = append(served, "the web page at "+WebPrefix)
+	}
+	servedText := strings.Join(served[:len(served)-1], ", ") + " and " + served[len(served)-1]
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "%s %s: dcide serves %s", r.Method, r.URL.Path, served)
+		fail(w, http.StatusNotFound, "%s %s: dcide serves %s", r.Method, r.URL.Path, servedText)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" {
+		// The web page's own requests come from its own origin, which needs
+		// no allowing; without the page, none is allowed unasked.
+		if origin := r.Header.Get("Origin"); origin != "" && !(web && sameOrigin(origin, r)) {
 			if !slices.Contains(c.AllowOrigins, "*") && !slices.Contains(c.AllowOrigins, origin) {
 				fail(w, http.StatusForbidden, "web pages from %s may not call dcide; --http-allow-origin allows one", origin)
 				return
@@ -185,7 +205,7 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 				fail(w, http.StatusForbidden, "without an API key, dcide answers only requests addressed to localhost, not %q", r.Host)
 				return
 			}
-		} else if p := r.URL.Path; p != "/health" && p != "/v1/health" && !hasKey(r, c.APIKeys) {
+		} else if p := r.URL.Path; p != "/health" && p != "/v1/health" && !(web && webPublic(p)) && !hasKey(r, c.APIKeys) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="dcide"`)
 			fail(w, http.StatusUnauthorized, "Invalid API Key")
 			return

@@ -83,6 +83,8 @@ type Status struct {
 	Paths Paths  `json:"paths"`
 	// MCP says MCP is served at /mcp of HTTP.
 	MCP bool `json:"mcp,omitempty"`
+	// Web says the web page is served at /ui/ of HTTP.
+	Web bool `json:"web,omitempty"`
 }
 
 // Input is one input of a request: a file the daemon reads, or bytes sent

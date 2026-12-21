@@ -395,8 +395,42 @@ The port is guarded:
 - a request is at most `--http-max-body` MiB (256), compressed or not.
 
 `DCIDE_HTTP` sets the address for every `dcide load`, the systemd unit's
-included. Only the System One API is served over HTTP; `dcide` itself
-talks to the loaded model over its socket.
+included. `dcide` itself talks to the loaded model over its socket.
+
+### In a browser
+
+With `--http`, the same port serves a web page at `http://ADDR/ui/` (`/`
+goes there): everything [the window](#the-window) does, in a browser, with
+the model the daemon holds. Ask, Flows, Batch, Transcribe, Models and
+Settings are there; a box on a picture, a video's frames, a flow's graph
+and its lit path are drawn as the window draws them.
+
+```bash
+dcide load --http 127.0.0.1:8080   # then open http://127.0.0.1:8080/ui/
+```
+
+- Files are sent once, as they are added, and asked about by name after;
+  the daemon keeps them in a private temporary folder, never in its own,
+  and removes them when it stops. The page cannot name a file on the
+  server's disk.
+- What the page makes stays in the browser: flows, test sets, saved asks,
+  the history of runs, and the files they name. Settings shows how much,
+  with a Clear button for each; **Download** and the **File** menu write
+  them out as the `.flow.json`, `.tests.json` and `.dcide` files the
+  window and `dcide flow` read.
+- **Models** loads another decision model in place of the one held
+  (downloading it first if need be, with progress); questions asked
+  meanwhile wait for it. It neither unloads the daemon nor changes
+  `dcide models use`.
+- Behind API keys, the page asks for one and keeps it for the tab only
+  (or takes `?key=KEY` once, and drops it from the address). The page
+  itself needs no key; everything it calls does. It loads nothing from
+  elsewhere, and its Content Security Policy says so.
+- `--no-web`, or `DCIDE_WEB=0`, leaves it out.
+
+The page is built with [bun](https://bun.sh) and embedded in release
+binaries. A dcide built with plain `go build` or `make build` serves a note
+saying so instead; `make build-web` builds one with it.
 
 To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
@@ -595,6 +629,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
 | `--http` (load, serve) | `DCIDE_HTTP` | none. See [Over HTTP](#over-http-the-system-one-api) |
 | `--api-key-file` | `DCIDE_API_KEY` | none: loopback addresses only |
+| `--no-web` (load, serve) | `DCIDE_WEB=0` | with `--http`, the web page at `/ui/`. See [In a browser](#in-a-browser) |
 | | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
 | | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
 | | `DCIDE_CONFIG` | `config.json` in dcide's user config folder: the defaults `dcide models use` saves |
@@ -621,11 +656,20 @@ platforms it explains why it can't load the model.
 
 ```bash
 make build        # ./dcide
+make build-web    # ./dcide with its web page (needs bun)
 make test         # offline: never downloads the model
+make test-web     # the web page's tests, its build, and the embedded copy's check
 make test-model   # also the tests that run the real model, from dcide's or pwrq's cache
 make lint
 make snapshot     # goreleaser dry run into dist/
 ```
+
+The web page's sources are in `internal/web/src`: plain JavaScript modules,
+no framework and no dependencies, bundled by bun into `internal/web/dist`.
+While working on it, `make web.build` and
+`DCIDE_WEB_DIR=internal/web/dist dcide serve --http 127.0.0.1:8080` serve
+the fresh build without rebuilding dcide. Its server side is
+`internal/webui`, under `/ui/api/`.
 
 The d1 runtime in `internal/d1` is vendored from pwrq. See
 [NOTICE.md](NOTICE.md) for what changed and where it came from.
@@ -635,6 +679,7 @@ CI (`.github/workflows/ci.yml`) runs:
 - tests on Go 1.27 and the latest Go on Linux, and on Go 1.27 on Windows;
 - gofmt, vet, golangci-lint and govulncheck;
 - a cross-build of every target;
+- the web page's tests (`bun test`) and build, and the build dcide embeds;
 - a release dry run that builds the packages and a signed apt repository,
   then reads that repository with apt.
 

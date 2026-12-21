@@ -24,6 +24,36 @@ smoke-gui: build
 install:
 	CGO_ENABLED=0 go install -trimpath -ldflags="$(LDFLAGS)" ./cmd/dcide
 
+# The web page `dcide serve --http` serves at /ui/: sources in
+# internal/web/src, built with bun (https://bun.sh) into internal/web/dist,
+# and embedded by -tags embed_web. build and install leave it out (the page
+# then says how to get it); build-web and install-web put it in, as
+# releases do. While working on it, DCIDE_WEB_DIR=internal/web/dist serves
+# the built page without rebuilding dcide.
+WEB_SRC := internal/web/src
+
+.PHONY: web.build
+web.build:
+	cd $(WEB_SRC) && bun run build
+
+.PHONY: web.test
+web.test:
+	cd $(WEB_SRC) && bun test
+
+.PHONY: build-web
+build-web: web.build
+	CGO_ENABLED=0 go build -trimpath -tags embed_web -ldflags="$(LDFLAGS)" -o dcide ./cmd/dcide
+
+.PHONY: install-web
+install-web: web.build
+	CGO_ENABLED=0 go install -trimpath -tags embed_web -ldflags="$(LDFLAGS)" ./cmd/dcide
+
+# test-web tests the page's code, builds it, and checks the build that
+# dcide embeds.
+.PHONY: test-web
+test-web: web.test web.build
+	DCIDE_OFFLINE=1 go test -tags embed_web ./internal/web/... ./internal/webui/...
+
 # Tests never download the model: DCIDE_OFFLINE makes one that tries fail.
 # The model's own tests run when DCIDE_TEST_D1_DIR and DCIDE_TEST_ORT_LIB
 # name a copy (see test-model).
@@ -110,6 +140,11 @@ clean:
 help:
 	@echo "make build        - build ./dcide"
 	@echo "make install      - go install dcide"
+	@echo "make build-web    - build ./dcide with its web page (needs bun)"
+	@echo "make install-web  - go install dcide with its web page (needs bun)"
+	@echo "make web.build    - build the web page into internal/web/dist"
+	@echo "make web.test     - the web page's own tests (bun test)"
+	@echo "make test-web     - those, the build, and the embedded page's check"
 	@echo "make test         - offline tests (no model download)"
 	@echo "make test-model   - also run the tests that need the real model"
 	@echo "make lint         - go vet and golangci-lint"

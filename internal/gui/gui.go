@@ -276,7 +276,7 @@ func (w *window) menus() {
 
 	examples := bar.Menu()
 	for _, ex := range examples_ {
-		examples.AddCommand(tk.Lbl(ex.title), tk.Command(func() { w.ask.loadExample(ex) }))
+		examples.AddCommand(tk.Lbl(ex.Title), tk.Command(func() { w.ask.loadExample(ex) }))
 	}
 	bar.AddCascade(tk.Lbl("Examples"), tk.Underline(0), tk.Mnu(examples))
 
