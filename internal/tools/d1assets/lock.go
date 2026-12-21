@@ -102,16 +102,18 @@ var decisionVariants = map[string]assets.DecisionVariant{
 		GPU:    []string{"onnx/model_q4f16.onnx", "onnx/model_q4f16.onnx_data"},
 	},
 	// clef-flash (Apache-2.0): Cloudflare's 9B joint schema model, from
-	// Ollaya's fp32 graph quantized to 4 and 8 bits by
-	// internal/tools/quantize/export_clef_flash.py.
+	// Ollaya's fp32 graph quantized to 4 and 8 bits and rewritten to read
+	// pictures and video by internal/tools/quantize/export_clef_flash.py,
+	// beside its own vision tower (export_qwen35_vision.py).
 	"clef-flash": {
-		Label: "clef-flash: Cloudflare, 9B, text only, slow on a CPU (choice, score, noul)", Family: assets.FamilyClef,
-		Repo: "billytesterman/clef-flash-dcide-ONNX", Revision: "2ae717e8bb5771b05dd54ad54a8cc4157aea3a17", License: "apache-2.0",
-		Modalities: []string{assets.Text}, Questions: []string{"noul", "choice", "score"},
-		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx"},
+		Label: "clef-flash: Cloudflare, 9B, text, pictures and video, slow on a CPU (choice, score, noul)", Family: assets.FamilyClef,
+		Repo: "billytesterman/clef-flash-dcide-ONNX", Revision: "0b954a00de375b18a933cb46ef6ebb1563d10a18", License: "apache-2.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video}, Questions: []string{"noul", "choice", "score"},
+		Graphs: assets.Graphs{Decoder: "onnx/model_q4.onnx", Vision: "onnx/vision_encoder_fp16.onnx"},
 		CPU: []string{
-			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "tokenizer.json", "tokenizer_config.json",
-			"decision.json", "calibration.json", "LICENSE",
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "decision.json", "calibration.json", "config.json", "LICENSE",
 		},
 	},
 	// VLX-Decide-1.0-2B (OmAI Model License v1.0: commercial use only below

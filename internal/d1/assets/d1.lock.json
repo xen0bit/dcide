@@ -3,13 +3,15 @@
     "default": "d1-2B",
     "variants": {
       "clef-flash": {
-        "label": "clef-flash: Cloudflare, 9B, text only, slow on a CPU (choice, score, noul)",
+        "label": "clef-flash: Cloudflare, 9B, text, pictures and video, slow on a CPU (choice, score, noul)",
         "family": "clef",
         "repo": "billytesterman/clef-flash-dcide-ONNX",
-        "revision": "2ae717e8bb5771b05dd54ad54a8cc4157aea3a17",
+        "revision": "0b954a00de375b18a933cb46ef6ebb1563d10a18",
         "license": "apache-2.0",
         "modalities": [
-          "text"
+          "text",
+          "image",
+          "video"
         ],
         "questions": [
           "noul",
@@ -17,15 +19,19 @@
           "score"
         ],
         "graphs": {
-          "decoder": "onnx/model_q4.onnx"
+          "decoder": "onnx/model_q4.onnx",
+          "vision": "onnx/vision_encoder_fp16.onnx"
         },
         "cpu": [
           "onnx/model_q4.onnx",
           "onnx/model_q4.onnx_data",
+          "onnx/vision_encoder_fp16.onnx",
+          "onnx/vision_encoder_fp16.onnx_data",
           "tokenizer.json",
           "tokenizer_config.json",
           "decision.json",
           "calibration.json",
+          "config.json",
           "LICENSE"
         ],
         "files": {
@@ -37,17 +43,29 @@
             "sha256": "16180173d812d1f3a051e4eb8f858df495ccfcf15719e875719e8136c97bcfd0",
             "size": 165
           },
+          "config.json": {
+            "sha256": "66f87f6fb2616b46604daf2a9c67ddc87938296d07156efa34d59b5be49e3238",
+            "size": 2832
+          },
           "decision.json": {
-            "sha256": "b6cb9019405112b7a5f27d58a1f35e5df8617b2a8c57802fa146c12564f94b3e",
-            "size": 2682
+            "sha256": "0fdca769cf1a55a2d6087b337add2c1eb8ee63db8bd16496eae256d30818927f",
+            "size": 3274
           },
           "onnx/model_q4.onnx": {
-            "sha256": "f63145d6b15858bc0bb90664aa7d9cc9e3210d54f2b77c6c98cc4a03fbd110a0",
-            "size": 11446644
+            "sha256": "6ba02a06c3ca15fcd864850dfe2a076ff246e64ddf2fc2f8961ddda8f5219c46",
+            "size": 11442261
           },
           "onnx/model_q4.onnx_data": {
             "sha256": "eeab3c87622fc7a01d8309dcb03d6754d81cbc016b93302359148297f3d17ff4",
             "size": 10658008258
+          },
+          "onnx/vision_encoder_fp16.onnx": {
+            "sha256": "6829e9c92965796225e8be7c04c3c7279b74659612843c07f366e5a59c29b737",
+            "size": 358266
+          },
+          "onnx/vision_encoder_fp16.onnx_data": {
+            "sha256": "525d3008cd371cee81c8406260c11f62fe4208c2d439fc82f3f8725db327c598",
+            "size": 912020960
           },
           "tokenizer.json": {
             "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",

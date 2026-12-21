@@ -93,7 +93,7 @@ func TestVLXRows(t *testing.T) {
 	v := fam.(*vlx)
 	for _, c := range loadVLXRef(t).Cases {
 		req := vlxCaseRequest(t, c.State, c.Questions, c.Images, c.Video)
-		media, err := vlxPrepare(req.Media)
+		media, err := qwenPrepare(req.Media, vlxRules)
 		if err != nil {
 			t.Fatalf("%s: %v", c.Name, err)
 		}

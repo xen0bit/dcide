@@ -27,6 +27,7 @@ shards one at a time, so the conversion needs a few GB of memory.
 """
 import argparse
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -118,8 +119,87 @@ def prune(g: onnx.GraphProto):
     g.initializer.extend(inits)
 
 
+def multimodal(m: onnx.ModelProto, weights: Path) -> onnx.ModelProto:
+    """Lets Ollaya's text-only graph read pictures and video as Qwen3.5 does.
+
+    - position_ids [3, seq], int64: Qwen3.5's 3D rotary positions (get_rope_index), for every id
+      input_ids holds, padding included. The graph turned 0..seq-1 into its rotary angles; it now
+      takes each angle's axis from mrope_section, interleaved (temporal, height, width, temporal,
+      ...), as Qwen3_5TextRotaryEmbedding does. Text alone has the same position on all three
+      axes, so its answers do not change.
+    - vision_features [vision_tokens, hidden], float32: the vision encoder's rows, which replace
+      the embeddings of the <|image_pad|> and <|video_pad|> ids, in order.
+    """
+    cfg = json.loads((weights / "config.json").read_text())
+    text = cfg["text_config"]
+    rope = text["rope_parameters"]
+    if not rope.get("mrope_interleaved"):
+        raise ValueError("this graph rewrite knows interleaved mrope only")
+    g = m.graph
+    prod = {o: n for n in g.node for o in n.output}
+    mul, embed = prod.get("mul_8"), prod.get("embedding")
+    if mul is None or mul.op_type != "Mul" or embed is None or embed.op_type != "Cast":
+        raise ValueError("Ollaya's graph has changed: no rotary mul_8 or widened embedding")
+    inv_freq = next(i for i in mul.input if i != "unsqueeze" and i in prod)  # Unsqueeze(trunk.inv_freq)
+    half = int(text["head_dim"] * rope["partial_rotary_factor"]) // 2
+    section = rope["mrope_section"]
+    axis = np.zeros(half, np.int64)  # temporal unless height or width claims it
+    for dim, offset in ((1, 1), (2, 2)):
+        axis[offset:section[dim] * 3:3] = dim
+    onehot = np.stack([(axis == a) for a in range(3)]).astype(np.float32)[:, None, :]  # [3, 1, half]
+
+    def const(name, value):
+        g.initializer.append(numpy_helper.from_array(np.asarray(value), name))
+        return name
+
+    nodes = [
+        helper.make_node("Cast", ["position_ids"], ["mm/pos_f"], to=TensorProto.FLOAT),
+        helper.make_node("Unsqueeze", ["mm/pos_f", const("mm/ax2", np.array([2], np.int64))], ["mm/pos3"]),
+        helper.make_node("Mul", ["mm/pos3", inv_freq], ["mm/freqs3"]),  # [3, seq, half]
+        helper.make_node("Mul", ["mm/freqs3", const("mm/onehot", onehot)], ["mm/picked"]),
+        helper.make_node("ReduceSum", ["mm/picked", const("mm/ax0", np.array([0], np.int64))], ["mul_8"],
+                         keepdims=0),
+        helper.make_node("Equal", ["input_ids", const("mm/image_id", np.array(cfg["image_token_id"], np.int64))],
+                         ["mm/is_image"]),
+        helper.make_node("Equal", ["input_ids", const("mm/video_id", np.array(cfg["video_token_id"], np.int64))],
+                         ["mm/is_video"]),
+        helper.make_node("Or", ["mm/is_image", "mm/is_video"], ["mm/is_vision"]),
+        helper.make_node("NonZero", ["mm/is_vision"], ["mm/where"]),  # [2, N]: batch, position
+        helper.make_node("Transpose", ["mm/where"], ["mm/where_t"], perm=[1, 0]),
+        helper.make_node("ScatterND", ["mm/embedding_text", "mm/where_t", "vision_features"], ["embedding"]),
+    ]
+    embed.output[0] = "mm/embedding_text"
+    at = list(g.node).index(mul)
+    g.node.remove(mul)
+    for i, n in enumerate(nodes[:5]):
+        g.node.insert(at + i, n)
+    at = list(g.node).index(embed) + 1
+    for i, n in enumerate(nodes[5:]):
+        g.node.insert(at + i, n)
+    g.input.extend([
+        helper.make_tensor_value_info("position_ids", TensorProto.INT64, [3, "64*chunks"]),
+        helper.make_tensor_value_info("vision_features", TensorProto.FLOAT, ["vision_tokens", text["hidden_size"]]),
+    ])
+    prune(g)
+    return m
+
+
+def describe_media(decision: dict, weights: Path) -> dict:
+    """decision.json's contract, with the inputs multimodal() adds."""
+    cfg = json.loads((weights / "config.json").read_text())
+    ins = decision["contract"]["inputs"]
+    ins["position_ids"] = dict(dtype="int64", shape=[3, "seq"],
+                               note="Qwen3.5's 3D rotary positions (get_rope_index) for every id, padding included")
+    ins["vision_features"] = dict(dtype="float32", shape=["vision_tokens", cfg["text_config"]["hidden_size"]],
+                                  note="the vision encoder's rows for the <|image_pad|> and <|video_pad|> ids, in order")
+    decision["contract"]["positions"] = "position_ids"
+    decision["media"] = dict(image_token_id=cfg["image_token_id"], video_token_id=cfg["video_token_id"],
+                             vision="onnx/vision_encoder_fp16.onnx (export_qwen35_vision.py)")
+    return decision
+
+
 def convert(graph: Path, weights: Path, out: Path, name: str):
-    m = onnx.load(str(graph), load_external_data=False)
+    m = multimodal(onnx.load(str(graph), load_external_data=False), weights)
     g = m.graph
     inits = {t.name: t for t in g.initializer}
     prod = {o: n for n in g.node for o in n.output}
@@ -186,16 +266,38 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--graph", required=True, type=Path, help="Ollaya's flash/model-fp32.onnx")
     ap.add_argument("--weights", required=True, type=Path, help="Cloudflare/clef-flash's files at Ollaya's revision")
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--out", type=Path, help="the release to write; leave out to write --fp32-graph only")
     ap.add_argument("--name", default="model_q4")
+    ap.add_argument("--fp32-graph", type=Path,
+                    help="also write Ollaya's fp32 graph, rewritten to read media, here (beside Ollaya's, whose "
+                         "weights it reads), for reference_clef.py")
+    ap.add_argument("--release", type=Path,
+                    help="a release this script wrote before multimodal(): rewrite its graph rather than quantize "
+                         "again; its weights file is kept byte for byte")
     a = ap.parse_args()
+    if a.fp32_graph:
+        onnx.save(multimodal(onnx.load(str(a.graph), load_external_data=False), a.weights), str(a.fp32_graph))
+        print("wrote", a.fp32_graph)
+    if a.out is None:
+        return
+    if a.release:
+        src = a.release / "onnx" / f"{a.name}.onnx"
+        dst = a.out / "onnx" / f"{a.name}.onnx"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = dst.with_name(f"{a.name}.onnx_data")
+        if not data.exists():
+            os.link(src.with_name(f"{a.name}.onnx_data"), data)
+        onnx.save(multimodal(onnx.load(str(src), load_external_data=False), a.weights), str(dst))
+        print("rewrote", src, "->", dst)
     (a.out / "onnx").mkdir(parents=True, exist_ok=True)
-    convert(a.graph, a.weights, a.out / "onnx", a.name)
-    for f in ("decision.json", "calibration.json"):
-        shutil.copy(a.graph.parent / f, a.out / f)
-    for f in ("tokenizer.json", "tokenizer_config.json", "LICENSE", "joint_head_config.json"):
+    if not (a.out / "onnx" / f"{a.name}.onnx").exists():
+        convert(a.graph, a.weights, a.out / "onnx", a.name)
+    shutil.copy(a.graph.parent / "calibration.json", a.out / "calibration.json")
+    decision = describe_media(json.loads((a.graph.parent / "decision.json").read_text()), a.weights)
+    (a.out / "decision.json").write_text(json.dumps(decision, indent=2, ensure_ascii=False) + "\n")
+    for f in ("tokenizer.json", "tokenizer_config.json", "LICENSE", "joint_head_config.json", "config.json",
+              "processor_config.json", "chat_template.jinja"):
         shutil.copy(a.weights / f, a.out / f)
-    decision = json.loads((a.out / "decision.json").read_text())
     print("prompt", json.dumps(decision["prompt"])[:120], "...")
 
 

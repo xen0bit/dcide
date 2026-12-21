@@ -8,13 +8,16 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
+	"github.com/xen0bit/dcide/internal/d1/vision"
 )
 
 // clef serializes as Cloudflare's joint_schema_model.py encode_record does:
 // a system prompt and the state, then every question as a schema field -
 // its number, name, type and instructions, and its options as JSON - each
 // piece tokenized on its own. The graph (Ollaya's export of the backbone and
-// the joint schema head) takes the ids, padded to a multiple of 64, with the
+// the joint schema head, rewritten by export_clef_flash.py to read media)
+// takes the ids, padded to a multiple of 64, their Qwen3.5 3D positions, the
+// vision encoder's rows for the picture and video placeholders, and the
 // spans of each question's instructions and of each option, and returns a
 // logit per option.
 type clef struct {
@@ -84,7 +87,30 @@ func (c *clef) labels(q prompt.Question) []string {
 	return []string{"true", "false"}
 }
 
+// clefRules are how dcide sizes clef-flash's media: a picture within 65,536
+// to 1,638,400 pixels, d1-2B's budget (at most 1600 tokens), where its
+// processor allows up to 16,777,216 (16,384 tokens, four times all that
+// clef-flash reads); and a clip by vision.ClefVideo.
+var clefRules = qwenRules{
+	model:    "clef-flash",
+	imageMin: 65536, imageMax: vision.DefaultMaxPixels,
+	video:  vision.ClefVideo,
+	hidden: 4096,
+}
+
+func (c *clef) rules() qwenRules { return clefRules }
+
 func (c *clef) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
+	return c.rowsWith(stateValue, qs, qwenMedia{}, ort.F32Tensor([]float32{}, 0, int64(clefRules.hidden)))
+}
+
+// rowsWith serializes media as encode_record does: their placeholders and
+// a line break after the prefix, ahead of the state.
+func (c *clef) rowsWith(stateValue any, qs []prompt.Named, media qwenMedia, features ort.Tensor) ([]markerRow, error) {
+	prefix := c.prefix
+	if media.markup != "" {
+		prefix = append(append([]int64(nil), c.prefix...), encode64(c.tok, media.markup+"\n")...)
+	}
 	schema := append([]int64(nil), c.schema...)
 	var qspans, ospans, oq, types []int64
 	var spans []markerSpan
@@ -126,21 +152,24 @@ func (c *clef) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
 		return nil, err
 	}
 	stateIDs := encode64(c.tok, state)
-	fixed := len(c.prefix) + len(schema) + len(c.suff)
+	fixed := len(prefix) + len(schema) + len(c.suff)
 	if fixed > c.maxTokens {
+		if media.markup != "" {
+			return nil, fmt.Errorf("the media and questions are %d tokens before the state; clef reads at most %d (send smaller pictures or shorter videos)", fixed, c.maxTokens)
+		}
 		return nil, fmt.Errorf("the questions are %d tokens before the state; clef reads at most %d", fixed, c.maxTokens)
 	}
 	if len(stateIDs) > c.maxTokens-fixed {
 		return nil, fmt.Errorf("the state is %d tokens; with these questions clef reads at most %d", len(stateIDs), c.maxTokens-fixed)
 	}
-	offset := int64(len(c.prefix) + len(stateIDs))
+	offset := int64(len(prefix) + len(stateIDs))
 	for i := range qspans {
 		qspans[i] += offset
 	}
 	for i := range ospans {
 		ospans[i] += offset
 	}
-	ids := append(append(append(append([]int64(nil), c.prefix...), stateIDs...), schema...), c.suff...)
+	ids := append(append(append(append([]int64(nil), prefix...), stateIDs...), schema...), c.suff...)
 	n := len(ids)
 	padded := append(ids, make([]int64, (c.multiple-n%c.multiple)%c.multiple)...)
 	for i := n; i < len(padded); i++ {
@@ -150,12 +179,18 @@ func (c *clef) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
 	for i := range positions {
 		positions[i] = int64(i)
 	}
+	rope, err := qwenPositions(padded, n, media.inputs)
+	if err != nil {
+		return nil, err
+	}
 	nq, no := int64(len(qs)), int64(len(oq))
 	return []markerRow{{
 		ids: ids, markers: make([]int64, no), spans: spans,
 		extra: map[string]ort.Tensor{
 			"input_ids":       ort.I64Tensor(padded, 1, int64(len(padded))),
 			"token_positions": ort.I64Tensor(positions, int64(n)),
+			"position_ids":    ort.I64Tensor(rope, 3, int64(len(padded))),
+			"vision_features": features,
 			"question_spans":  ort.I64Tensor(qspans, nq, 2),
 			"question_types":  ort.I64Tensor(types, nq),
 			"option_spans":    ort.I64Tensor(ospans, no, 2),

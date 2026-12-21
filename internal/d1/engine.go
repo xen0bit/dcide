@@ -157,8 +157,11 @@ type Info struct {
 
 // VideoRules is how a model of family samples and sizes video.
 func VideoRules(family string) vision.VideoRules {
-	if family == assets.FamilyVLX {
+	switch family {
+	case assets.FamilyVLX:
 		return vision.VLXVideo
+	case assets.FamilyClef:
+		return vision.ClefVideo
 	}
 	return vision.D1Video
 }

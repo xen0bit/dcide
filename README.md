@@ -119,7 +119,7 @@ run, what each reads, its size and whether it is downloaded:
 | `d1-omni-600M` | text, pictures, sound: choice, score, noul | 0.8 GB | [onnx-community/d1-omni-600M-ONNX](https://huggingface.co/onnx-community/d1-omni-600M-ONNX), lfm1.0 |
 | `kev-0.6b` | text: choice, score, noul | 0.4 GB | [onnx-community/kev-0.6b-ONNX](https://huggingface.co/onnx-community/kev-0.6b-ONNX), Apache-2.0 |
 | `kev-4b` | text: choice, score, noul | 2.5 GB | [onnx-community/kev-4b-ONNX](https://huggingface.co/onnx-community/kev-4b-ONNX), Apache-2.0 |
-| `clef-flash` | text: choice, score, noul | 10.7 GB | [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX), Apache-2.0: Cloudflare/clef-flash, 4 and 8 bits |
+| `clef-flash` | text, pictures, video: choice, score, noul | 11.6 GB | [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX), Apache-2.0: Cloudflare/clef-flash, 4 and 8 bits |
 | `vlx-decide-2b` | text, pictures, video: choice, score, noul | 2.5 GB | [billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX), OmAI Model License: commercial use only below US$10M annual revenue |
 | `julia-1` | text: choice, score, noul | 0.6 GB | [SupersonicLabs/Julia-1-ONNX](https://huggingface.co/SupersonicLabs/Julia-1-ONNX), Apache-2.0 |
 | `gliner2.5-decide` | text: choice, score, noul | 0.8 GB | [onnx-community/GLiNER2.5-Decide-ONNX](https://huggingface.co/onnx-community/GLiNER2.5-Decide-ONNX), Apache-2.0 |
@@ -142,7 +142,12 @@ d1-omni-600M reads pictures or one sound (up to 30 seconds) a request, not
 both. kev's published graphs are 4-bit throughout: they keep its PyTorch
 model's picks on the checks in `internal/d1/testdata`, but move its
 probabilities by up to 0.17. clef-flash is a 9B model: a request takes
-seconds on a CPU, and its state is at most 4096 tokens with the questions.
+seconds on a CPU, and it reads at most 4096 tokens: its pictures and video,
+the state and the questions together. So it reads a picture within
+1,638,400 pixels (at most 1600 tokens) and a clip as its processor does, two
+frames a second, but within 4,194,304 pixels in all (at most 2048 tokens),
+where the checkpoint's processor allows 16,777,216 and 25,165,824; media
+under those bounds are read exactly as the checkpoint would.
 VLX-Decide reads one question a pass, so a request costs a pass a question; its
 pictures and videos are encoded once for them all. It reads a video as its
 own runtime does: two frames a second, 4 to 32 of them spread over the clip,

@@ -62,13 +62,42 @@ and writes them as `MatMulNBits`:
 - 8 bits: the rest of the backbone's matrices.
 - bf16 as published: the embeddings, the LM head and the joint head.
 
+It also rewrites the graph to read pictures and video as Qwen3.5 does. It takes two more inputs:
+
+- `position_ids` [3, seq]: the 3D rotary positions (`get_rope_index`). Interleaved over `mrope_section`, they
+  replace the graph's 0..seq-1. Text alone has the same position on all three axes, so text answers do not change
+  (within 1e-7 of Ollaya's graph).
+- `vision_features` [vision_tokens, 4096]: the vision encoder's rows, which replace the embeddings of the
+  `<|image_pad|>` and `<|video_pad|>` ids.
+
 ```bash
 uv run export_clef_flash.py --graph OLLAYA/flash/model-fp32.onnx --weights CLEF_FLASH_DIR --out OUT
+# or rewrite a release it wrote before, keeping its quantized weights byte for byte:
+uv run export_clef_flash.py --graph OLLAYA/flash/model-fp32.onnx --weights CLEF_FLASH_DIR --release OLD --out OUT
+# and Ollaya's fp32 graph, rewritten the same way, for reference_clef.py:
+uv run export_clef_flash.py --graph OLLAYA/flash/model-fp32.onnx --weights CLEF_FLASH_DIR \
+    --fp32-graph OLLAYA/flash/model-fp32-media.onnx
 ```
 
 Over `internal/d1/testdata/reference_clef.json` (`internal/tools/d1fixtures/reference_clef.py`), the result is
 within 0.017 of Ollaya's fp32 graph, with no answer changed. It is published at
 [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX).
+
+## `export_qwen35_vision.py`: a Qwen3.5 vision tower
+
+onnx-community publishes Qwen3.5-2B's vision encoder, but none for the 9B tower that clef-flash carries (27 blocks
+of 1152, merged to 4096). This script exports one from a checkpoint's own `model.visual.*` weights, with the
+2B encoder's interface: `pixel_values` [patches, 1536] and `image_grid_thw` [1, 3] in, `image_features` out. dcide
+calls it once a picture or pair of video frames. The graph reads that one grid: it resamples the position table to
+it, runs full attention (`com.microsoft` MultiHeadAttention), and merges 2x2 blocks. Weights are fp16; inputs and
+outputs are float32.
+
+```bash
+uv run export_qwen35_vision.py --weights CLEF_FLASH_DIR --out OUT/onnx/vision_encoder_fp16.onnx --check
+```
+
+`--check` compares it with the PyTorch tower over five grids from 8x8 to 50x72 patches. For clef-flash, the
+cosine is 0.99993 or better, and a 1600-token picture takes about 5 s on a desktop CPU.
 
 ## `export_vlx_decide.py`: VLX-Decide-1.0-2B
 
