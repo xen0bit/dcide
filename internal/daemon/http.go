@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -40,6 +41,9 @@ type HTTPConfig struct {
 	APIKeys      []string // any of them is accepted; none: loopback only
 	AllowOrigins []string // web pages allowed to call it (CORS); "*" is any
 	MaxBody      int64    // a request's bytes, at most, after decompression (default 256 MiB)
+	// MCP says Config.MCP is to be served at /mcp: what `load --mcp`
+	// asked, so a running daemon that does not can be told apart.
+	MCP bool
 }
 
 // DefaultMaxBody is HTTPConfig.MaxBody's default: pictures, sounds and
@@ -144,8 +148,13 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("GET /models", s.handleModels)
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) { s.handleSystemOne(w, r, c.MaxBody) })
 	mux.HandleFunc("POST /v1/flows/run", func(w http.ResponseWriter, r *http.Request) { s.handleFlowRun(w, r, c.MaxBody) })
+	served := "POST /v1/systemone, POST /v1/flows/run, GET /v1/models and GET /health"
+	if s.cfg.MCP != nil {
+		mux.Handle("/mcp", http.MaxBytesHandler(s.cfg.MCP(s.mcpModel()), c.MaxBody))
+		served = "POST /v1/systemone, POST /v1/flows/run, GET /v1/models, GET /health and MCP at /mcp"
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "%s %s: dcide serves POST /v1/systemone, POST /v1/flows/run, GET /v1/models and GET /health", r.Method, r.URL.Path)
+		fail(w, http.StatusNotFound, "%s %s: dcide serves %s", r.Method, r.URL.Path, served)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -156,11 +165,12 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
+			h.Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE")
 				// The TypeSafe SDKs' own headers too, or a page using one is
 				// refused before it asks.
-				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, TypeSafe-Danger-Zone-Images, TypeSafe-Danger-Zone-Long-Context, X-TypeSafe-SDK, X-TypeSafe-Runtime, X-TypeSafe-Retry-Count")
+				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, TypeSafe-Danger-Zone-Images, TypeSafe-Danger-Zone-Long-Context, X-TypeSafe-SDK, X-TypeSafe-Runtime, X-TypeSafe-Retry-Count, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID")
 				h.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -182,6 +192,25 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// mcpModel is the loaded model for the MCP endpoint.
+func (s *server) mcpModel() MCPModel {
+	return MCPModel{
+		Ask: func(ctx context.Context, job engine.Job) (*engine.Result, error) {
+			res, _, e := s.run(ctx, job)
+			if e != nil {
+				return nil, e
+			}
+			return res, nil
+		},
+		Status: func() Status {
+			st := s.status()
+			st.Paths = Paths{}
+			return st
+		},
+		Model: s.modelID,
+	}
 }
 
 // hasKey reports whether r carries one of the keys, compared in constant

@@ -158,6 +158,10 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 			return ExitOK, env.GUI(args[1:], session.App{Version: env.Version, Exe: env.Exe, Openers: session.Openers{Open: env.Open, OpenASR: env.OpenASR}})
 		case "flow":
 			return runFlow(ctx, args[1:], env)
+		case "mcp":
+			return ExitOK, runMCP(ctx, args[1:], env)
+		case "skill":
+			return ExitOK, runSkill(args[1:], env)
 		case "version":
 			_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
 			return ExitOK, nil

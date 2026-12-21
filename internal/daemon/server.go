@@ -43,6 +43,22 @@ type Config struct {
 	Log           func(format string, args ...any)
 	// Listening, when set, is called once the socket accepts connections.
 	Listening func()
+	// MCP, when set, serves the Model Context Protocol at /mcp of the HTTP
+	// listener: it is given the loaded model and returns the endpoint,
+	// which the System One API's guards wrap.
+	MCP func(MCPModel) http.Handler
+}
+
+// MCPModel is the loaded model as the MCP endpoint asks it.
+type MCPModel struct {
+	// Ask answers a job, waiting for the model to load.
+	Ask func(ctx context.Context, job engine.Job) (*engine.Result, error)
+	// Status is the daemon's status, without its paths: an HTTP client
+	// may be elsewhere, and this machine's folders are none of its
+	// business.
+	Status func() Status
+	// Model is the loaded model's name.
+	Model func() string
 }
 
 // ErrRunning is Serve finding another daemon holding the lock.
@@ -297,6 +313,7 @@ func (s *server) status() Status {
 		State: s.state, Error: s.err, Fetch: s.fetch, Options: opts, Info: s.info,
 		Started: s.started, LastUsed: time.Unix(0, s.lastUsed.Load()),
 		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths, HTTP: s.httpAddr,
+		MCP: s.httpAddr != "" && s.cfg.MCP != nil,
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()

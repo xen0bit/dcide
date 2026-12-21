@@ -426,6 +426,65 @@ Over HTTP, `dcide serve --http ADDR` runs a flow sent in the request body:
 `POST /v1/flows/run` with `{"flow": {...}, "inputs": [{"text": "..."}]}`
 (pictures as base64 `data`), and returns the run.
 
+## Agents: dcide over MCP
+
+`dcide mcp` serves dcide to an agent over the
+[Model Context Protocol](https://modelcontextprotocol.io). With it, Claude
+Code, opencode or any other MCP client can ask typed questions about text,
+files, pictures, video and sound, and run flows. The agent gets a
+calibrated answer instead of reading the input itself: it can label 300
+photos or sort a folder of recordings without spending its context on them.
+
+```bash
+dcide mcp install claude      # claude mcp add, plus the agent skill
+dcide mcp install opencode    # opencode mcp add, plus the skill
+```
+
+Both commands register this dcide through the agent's own command line, so
+the entry is in the shape that version expects, and install the agent skill
+(`~/.claude/skills/dcide/SKILL.md`; opencode reads it there too). The skill
+tells the agent when to reach for dcide, the shapes of its tools'
+arguments, and how to write questions. `--project` registers dcide for the
+current project only. `--model` and `--device` pin the server to a model
+and a device. `--fetch` downloads the model now rather than on the first
+question. `-n` prints what would be done. If an agent's program is not on
+`PATH`, set `CLAUDE` or `OPENCODE` to it; with neither, the command prints
+the entry to add by hand. `dcide skill install` and `dcide skill print` deal
+with the skill alone.
+
+| tool | |
+|---|---|
+| `ask` | questions about `text`, `json`, `files` (paths or globs) or `data` (base64), read together in one pass |
+| `ask_each` | the same questions of many items, files by glob (`photos/**/*.jpg`) or texts, with brief answers; `yes_only` returns just the items that are yes, as `grep -l` does |
+| `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs, and return the path taken and the ending; check one; outline one |
+| `flow_test` | run test sets, by path or glob, and say what passes, what fails and what changed |
+| `flow_examples` | the built-in flows: listed, read, or copied out |
+| `dcide_status` | what answers, without loading anything: the models, what is downloaded, the loaded model |
+
+The server's instructions and the `dcide://guide` resource spell out every
+question type and the flow format. Paths and globs are relative to the folder
+the agent started the server in, and `**` matches any depth.
+
+Questions go to the loaded model (`dcide load`) when one is running, as it
+was loaded. When none is running, the first question starts one, exactly as
+a bare `dcide load` would with the configured defaults (`DCIDE_MODEL`,
+`DCIDE_DEVICE`, `dcide models use`, `DCIDE_HTTP`). Every agent session on
+the machine then shares that one model, and it outlives the session. The
+first question on a new machine downloads the model, which can take
+minutes; the server reports progress to clients that ask for it. `dcide mcp
+--no-daemon` loads a model of the server's own instead.
+
+Agents on other machines can reach the same tools over HTTP:
+`dcide load --http ADDR --mcp` serves them at `http://ADDR/mcp`, behind the
+System One API's guards (API keys, the Host check, origins). Over HTTP,
+inputs come in the request, as `text`, `json`, `data` and `flow_json`: the
+server reads nothing from its own disk for a caller, and `flow_test` is not
+offered.
+
+```bash
+claude mcp add --transport http dcide http://gpu-box:8080/mcp --header "Authorization: Bearer $KEY"
+```
+
 ## The window
 
 ```bash

@@ -1,3 +1,7 @@
 # Example inputs are kept byte for byte: tests compare them, and a
 # Windows checkout would otherwise give the text files CRLF line ends.
 internal/flow/examples/** -text
+
+# The agent skill is embedded and compared byte for byte with an installed
+# copy: it is the same file on every platform.
+internal/skill/SKILL.md -text

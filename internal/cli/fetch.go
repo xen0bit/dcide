@@ -129,6 +129,9 @@ Usage:
   dcide flow run FLOW [FILE...]  ask questions that branch on their answers;
                            dcide help flow lists test, check, show, history,
                            replay and examples
+  dcide mcp                serve dcide to an agent (MCP on stdio); dcide mcp
+                           install claude|opencode registers it, with its skill
+  dcide skill install      the agent skill, for Claude Code and opencode
 
 Input (stdin is read when piped and no -f or --state is given):
   -f, --file FILE          text, JSON, a picture (PNG, JPEG, GIF, WebP, BMP), a
