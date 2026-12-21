@@ -85,6 +85,13 @@ type Options struct {
 	// Video is how the model samples a video's frames and sizes them; the
 	// zero value is d1's.
 	Video vision.VideoRules
+	// Segment is how a video is cut into passes: SegmentAuto (0, the
+	// default), SegmentWhole, or seconds a pass. Only LoadAll reads in
+	// segments, and only the first video.
+	Segment float64
+	// MinFrameSide is the short side, in pixels, SegmentAuto keeps frames
+	// at; 0 is $DCIDE_MIN_FRAME_SIDE, else DefaultMinFrameSide.
+	MinFrameSide int
 	// Warn reports what is read with less than was asked: a video whose
 	// sound track cannot be read is still read for its frames.
 	Warn func(format string, args ...any)
@@ -144,7 +151,61 @@ func looksJSON(data []byte) bool {
 // each input's name to its text, transcript or JSON value, in order. A
 // sound in which nothing is said adds nothing.
 func Load(sources []Source, o Options) (state any, media []d1.Media, err error) {
-	var parts []part
+	o.Segment = SegmentWhole
+	l, err := LoadAll(sources, o)
+	return l.State, l.Media, err
+}
+
+// Loaded is what LoadAll read.
+type Loaded struct {
+	State any
+	Media []d1.Media
+	// Segments, when not nil, is a video read a segment at a time: Media
+	// holds its first. Close it when done.
+	Segments *Segments
+}
+
+// LoadAll is Load, reading the first video in segments when o.Segment
+// says to.
+func LoadAll(sources []Source, o Options) (l Loaded, err error) {
+	var (
+		parts []part
+		state any
+		media []d1.Media
+		segs  *Segments
+	)
+	defer func() {
+		if err != nil {
+			segs.Close()
+			l = Loaded{}
+		}
+	}()
+	// video reads a video file's frames: in segments, the first that
+	// o's plan cuts, else whole.
+	readVideo := func(name, path string, cleanup func()) (d1.Media, bool, error) {
+		if segs == nil && o.Segment >= 0 {
+			s, err := openSegments(name, path, o)
+			if err != nil {
+				return d1.Media{}, false, err
+			}
+			if s != nil {
+				s.at, s.cleanup, segs = len(media), cleanup, s
+				return s.first, true, nil
+			}
+		}
+		m, err := videoFile(path, o)
+		return m, false, err
+	}
+	// addTrack adds a video's sound track after its frames, and keeps it
+	// to cut by segment when the frames are read so.
+	addTrack := func(p part, cut bool) {
+		n := len(media)
+		media, parts = o.addSound(media, parts, p)
+		if cut && len(media) > n {
+			segs.soundAt, segs.sound, segs.rate = n, p.sound.Samples, p.sound.Rate
+			segs.soundFrom = o.Start
+		}
+	}
 	for _, src := range sources {
 		data := src.Data
 		kind := src.Kind
@@ -155,12 +216,12 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		if docName := firstNonEmpty(src.Path, src.Name); kind == Auto && docs.Is(docName) {
 			if data == nil {
 				if data, err = os.ReadFile(src.Path); err != nil {
-					return nil, nil, err
+					return l, err
 				}
 			}
 			text, err := docs.Text(context.Background(), docName, data)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+				return l, fmt.Errorf("%s: %w", src.Name, err)
 			}
 			data, kind = []byte(text), Text
 		}
@@ -175,36 +236,36 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 				if o.Blind {
 					p, err := blindVideo(src.Name, src.Path, o)
 					if err != nil {
-						return nil, nil, err
+						return l, err
 					}
 					media, parts = o.addSound(media, parts, p)
 					continue
 				}
-				m, err := videoFile(src.Path, o)
+				m, cut, err := readVideo(src.Name, src.Path, nil)
 				if err != nil {
-					return nil, nil, err
+					return l, err
 				}
 				media = append(media, m)
 				if p, ok := soundTrack(src.Name, src.Path, o); ok {
-					media, parts = o.addSound(media, parts, p)
+					addTrack(p, cut)
 				}
 				continue
 			}
 			if kind == Audio || kind == Auto && audio.IsAudio(src.Path) {
 				pcm, err := audio.DecodeFile(src.Path, o.Start, o.End)
 				if err != nil {
-					return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+					return l, fmt.Errorf("%s: %w", src.Name, err)
 				}
 				media, parts = o.addSound(media, parts, part{name: src.Name, sound: &pcm})
 				continue
 			}
 			if data, err = os.ReadFile(src.Path); err != nil {
-				return nil, nil, err
+				return l, err
 			}
 		}
 		if kind == Auto {
 			if kind, err = Sniff(data); err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+				return l, fmt.Errorf("%s: %w", src.Name, err)
 			}
 			// Sound in an MP4 or Matroska file sniffs as video: its
 			// tracks say which it is.
@@ -215,44 +276,44 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		switch kind {
 		case Image:
 			if o.Blind {
-				return nil, nil, fmt.Errorf("%s: %s reads text only, not pictures; pick a model that sees (`dcide models` lists them)", src.Name, o.modelName())
+				return l, fmt.Errorf("%s: %s reads text only, not pictures; pick a model that sees (`dcide models` lists them)", src.Name, o.modelName())
 			}
 			p, err := vision.Decode(data)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+				return l, fmt.Errorf("%s: %w", src.Name, err)
 			}
 			media = append(media, d1.Media{Picture: p})
 		case Video:
-			m, sound, err := videoBytes(src.Name, data, o)
+			m, sound, cut, err := videoBytes(src.Name, data, o, readVideo)
 			if err != nil {
-				return nil, nil, err
+				return l, err
 			}
 			if !o.Blind && !o.NoVideo {
 				media = append(media, m)
 			}
 			if sound != nil {
-				media, parts = o.addSound(media, parts, *sound)
+				addTrack(*sound, cut)
 			}
 		case Audio:
 			pcm, err := audio.DecodeBytes(data, o.Start, o.End)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+				return l, fmt.Errorf("%s: %w", src.Name, err)
 			}
 			media, parts = o.addSound(media, parts, part{name: src.Name, sound: &pcm})
 		case Text, JSON:
 			for _, p := range parts {
 				if p.sound == nil {
-					return nil, nil, fmt.Errorf("%s and %s are both text; d1 reads one state a call, so join them first", p.name, src.Name)
+					return l, fmt.Errorf("%s and %s are both text; d1 reads one state a call, so join them first", p.name, src.Name)
 				}
 			}
 			var v any
 			if kind == JSON {
 				if v, err = prompt.DecodeOrdered(data); err != nil {
-					return nil, nil, fmt.Errorf("%s: not JSON: %w", src.Name, err)
+					return l, fmt.Errorf("%s: not JSON: %w", src.Name, err)
 				}
 			} else {
 				if !utf8.Valid(data) {
-					return nil, nil, fmt.Errorf("%s: not UTF-8 text", src.Name)
+					return l, fmt.Errorf("%s: not UTF-8 text", src.Name)
 				}
 				// A shell's echo or a file's last line ends in a newline that
 				// is not part of what is being asked about.
@@ -262,16 +323,16 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		}
 	}
 	if state, err = transcribe(parts, o); err != nil {
-		return nil, nil, err
+		return l, err
 	}
 	if state == nil && len(media) == 0 {
 		for _, p := range parts {
 			if p.sound != nil {
-				return nil, nil, fmt.Errorf("%s: %w", p.name, ErrNothingSaid)
+				return l, fmt.Errorf("%s: %w", p.name, ErrNothingSaid)
 			}
 		}
 	}
-	return state, media, nil
+	return Loaded{State: state, Media: media, Segments: segs}, nil
 }
 
 // addSound puts a sound where the model reads it: in the media for one
@@ -438,39 +499,46 @@ func SampleVideoBy(rules vision.VideoRules, path string, start, end float64) (fr
 // videoBytes decodes a video that arrived as bytes (on stdin), and its
 // sound track: the decoders seek, so it is spooled to a temporary file
 // that is gone once read.
-func videoBytes(name string, data []byte, o Options) (d1.Media, *part, error) {
+func videoBytes(name string, data []byte, o Options, readVideo func(name, path string, cleanup func()) (d1.Media, bool, error)) (m d1.Media, sound *part, cut bool, err error) {
 	f, err := os.CreateTemp("", "dcide-*.video")
 	if err != nil {
-		return d1.Media{}, nil, err
+		return d1.Media{}, nil, false, err
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
+	remove := func() { _ = os.Remove(f.Name()) }
+	defer func() {
+		if !cut {
+			remove()
+		}
+	}()
 	_, err = f.Write(data)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return d1.Media{}, nil, fmt.Errorf("%s: spooling the video: %w", name, err)
+		return d1.Media{}, nil, false, fmt.Errorf("%s: spooling the video: %w", name, err)
 	}
 	if o.Blind || o.NoVideo {
 		p, err := blindVideo(name, f.Name(), o)
 		if err != nil {
-			return d1.Media{}, nil, err
+			return d1.Media{}, nil, false, err
 		}
-		return d1.Media{}, &p, nil
+		return d1.Media{}, &p, false, nil
 	}
-	m, err := videoFile(f.Name(), o)
+	// Read in segments, the file is read as each is asked about: it goes
+	// when they are closed.
+	m, cut, err = readVideo(name, f.Name(), remove)
 	if err != nil {
 		// The temporary file's name means nothing to the user: say which
 		// input it was instead.
 		if inner := errors.Unwrap(err); inner != nil {
 			err = inner
 		}
-		return d1.Media{}, nil, fmt.Errorf("%s: %w", name, err)
+		return d1.Media{}, nil, false, fmt.Errorf("%s: %w", name, err)
 	}
 	if p, ok := soundTrack(name, f.Name(), o); ok {
-		return m, &p, nil
+		return m, &p, cut, nil
 	}
-	return m, nil, nil
+	return m, nil, cut, nil
 }
 
 func firstNonEmpty(s ...string) string {

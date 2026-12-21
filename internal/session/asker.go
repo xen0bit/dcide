@@ -112,6 +112,7 @@ func (l *localAsker) Ask(ctx context.Context, w Work) (*engine.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer req.Close()
 	m, err := l.model(ctx)
 	if err != nil {
 		return nil, err
@@ -143,7 +144,11 @@ func (r *remoteAsker) Close()                 { r.c.Close() }
 func (r *remoteAsker) Daemon() *daemon.Status { return r.st }
 
 func (r *remoteAsker) Ask(ctx context.Context, w Work) (*engine.Result, error) {
-	req := daemon.AskRequest{Questions: w.Schema, Start: w.Job.Input.Start, End: w.Job.Input.End, NoAudio: w.Job.Input.NoAudio, Options: w.Job.Options}
+	req := daemon.AskRequest{Questions: w.Schema, Start: w.Job.Input.Start, End: w.Job.Input.End, NoAudio: w.Job.Input.NoAudio,
+		MinFrameSide: w.Job.Input.MinFrameSide, Options: w.Job.Options}
+	if w.Job.Input.Segment != input.SegmentAuto {
+		req.Segment = input.FormatSegment(w.Job.Input.Segment)
+	}
 	for _, src := range w.Job.Sources {
 		in, cleanup, err := wireInput(src)
 		if cleanup != nil {
@@ -165,7 +170,7 @@ func (r *remoteAsker) Ask(ctx context.Context, w Work) (*engine.Result, error) {
 	if err := json.Unmarshal(resp.Answers, &answers); err != nil {
 		return nil, fmt.Errorf("the daemon's answers: %w", err)
 	}
-	res := &engine.Result{Answers: answers, InputTokens: resp.InputTokens, Seconds: resp.Seconds, Device: resp.Device, Fallback: resp.Fallback}
+	res := &engine.Result{Answers: answers, InputTokens: resp.InputTokens, Seconds: resp.Seconds, Device: resp.Device, Fallback: resp.Fallback, Segments: resp.Segments}
 	for _, q := range w.Job.Questions {
 		res.Names = append(res.Names, q.Name)
 	}

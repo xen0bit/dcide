@@ -60,6 +60,7 @@ func newAskView(w *window, parent *tk.Window) *askView {
 	a.q = newQuestionsPanel(w, mid.Window)
 	a.q.onEdit = func() { a.checkReady() }
 	a.res = newResultsPanel(w, pw.Window)
+	a.res.onSegment = func(start float64) { a.in.preview.seekTime(start) }
 	a.in.onSelect = func(path string) {
 		if path != "" && a.perFile != nil {
 			a.showFile(path)
@@ -183,6 +184,10 @@ func (a *askView) questionsWork() (session.Work, []prompt.Named, error) {
 	if err != nil {
 		return session.Work{}, nil, err
 	}
+	segment, err := a.in.segment()
+	if err != nil {
+		return session.Work{}, nil, err
+	}
 	opts, err := a.options()
 	if err != nil {
 		return session.Work{}, nil, err
@@ -193,7 +198,7 @@ func (a *askView) questionsWork() (session.Work, []prompt.Named, error) {
 	}
 	w := a.w
 	job := engine.Job{Questions: qs, Options: opts,
-		Input: input.Options{Start: start, End: end, NoAudio: noAudio, Warn: func(f string, args ...any) {
+		Input: input.Options{Start: start, End: end, NoAudio: noAudio, Segment: segment, MinFrameSide: w.prefs.minFrameSide(), Warn: func(f string, args ...any) {
 			s := fmt.Sprintf(f, args...)
 			post(func() { w.warnf("%s", s) })
 		}}}
@@ -369,7 +374,7 @@ func envelope(res *engine.Result) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out := session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}
+	out := session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -452,6 +457,12 @@ func (a *askView) command() (string, error) {
 	}
 	if checked(a.in.noAudio.Variable()) {
 		args = append(args, "--no-audio")
+	}
+	if seg, err := a.in.segment(); err == nil && seg != input.SegmentAuto {
+		args = append(args, "--segment", input.FormatSegment(seg))
+	}
+	if n := a.w.prefs.MinFrameSide; n > 0 {
+		args = append(args, "--min-frame-side", strconv.Itoa(n))
 	}
 	args = append(args, "-s", shellQuote(schema))
 	if s := strings.TrimSpace(a.setSize.Textvariable()); s != "" {

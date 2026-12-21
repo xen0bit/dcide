@@ -164,6 +164,21 @@ type mediaArgs struct {
 	Start   float64 `json:"start,omitempty" jsonschema:"read videos and sound from this many seconds in"`
 	End     float64 `json:"end,omitempty" jsonschema:"read videos and sound up to this many seconds in (0: the end)"`
 	NoAudio bool    `json:"no_audio,omitempty" jsonschema:"leave videos' sound tracks unread"`
+	Segment string  `json:"segment,omitempty" jsonschema:"how a long video is read: auto (default: in equal segments, one pass each, so frames keep min_frame_side pixels; answers then carry .segments, each segment's own answer with its start and end), whole (one pass, frames shrinking with length), or seconds a segment"`
+	// MinFrameSide is the short side auto segments keep.
+	MinFrameSide int `json:"min_frame_side,omitempty" jsonschema:"the short side, in pixels, auto segments keep each frame at (default 360)"`
+}
+
+// input is how the media are read, or why the arguments do not say.
+func (m mediaArgs) input(warn func(string, ...any)) (input.Options, error) {
+	seg, err := input.ParseSegment(m.Segment)
+	if err != nil {
+		return input.Options{}, err
+	}
+	if m.MinFrameSide < 0 {
+		return input.Options{}, fmt.Errorf("min_frame_side is a positive number of pixels, not %d", m.MinFrameSide)
+	}
+	return input.Options{Start: m.Start, End: m.End, NoAudio: m.NoAudio, Segment: seg, MinFrameSide: m.MinFrameSide, Warn: warn}, nil
 }
 
 type askArgs struct {
@@ -359,8 +374,11 @@ func (t *tools) registerAsk(s *mcp.Server) {
 			return nil, errors.New("nothing to ask about: give text, json, files or data")
 		}
 		var warn warnings
-		job := engine.Job{Questions: qs, Sources: sources, Options: a.options(),
-			Input: input.Options{Start: a.Start, End: a.End, NoAudio: a.NoAudio, Warn: warn.add}}
+		in, err := a.input(warn.add)
+		if err != nil {
+			return nil, err
+		}
+		job := engine.Job{Questions: qs, Sources: sources, Options: a.options(), Input: in}
 		res, err := t.opts.Backend.Ask(ctx, session.Work{Job: job, Schema: schema}, progressOf(ctx, req))
 		if err != nil {
 			return nil, err
@@ -372,7 +390,7 @@ func (t *tools) registerAsk(s *mcp.Server) {
 		out := struct {
 			session.Envelope
 			Warnings []string `json:"warnings,omitempty"`
-		}{session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}, warn.get()}
+		}{session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments}, warn.get()}
 		return jsonText(out)
 	})
 
@@ -466,6 +484,10 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 
 	progress := progressOf(ctx, req)
 	var warn warnings
+	in, err := a.input(warn.add)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]eachItem, len(items))
 	yes := make([]bool, len(items))
 	var wg sync.WaitGroup
@@ -485,8 +507,7 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 			defer func() { <-sem }()
 			r := eachItem{Input: it.Name}
 			sources := append([]input.Source{it}, shared...)
-			job := engine.Job{Questions: qs, Sources: sources, Options: a.options(),
-				Input: input.Options{Start: a.Start, End: a.End, NoAudio: a.NoAudio, Warn: warn.add}}
+			job := engine.Job{Questions: qs, Sources: sources, Options: a.options(), Input: in}
 			res, err := t.opts.Backend.Ask(ctx, session.Work{Job: job, Schema: schema}, progress)
 			switch {
 			case err != nil:

@@ -31,6 +31,9 @@ type resultsPanel struct {
 	answers *textBox
 	cards   []*tk.TLabelframeWidget
 	empty   *tk.TLabelWidget
+	// onSegment, when set, is called with the start, in seconds, of a
+	// video's segment clicked in an answer's timeline.
+	onSegment func(start float64)
 }
 
 func newResultsPanel(w *window, parent *tk.Window) *resultsPanel {
@@ -164,6 +167,9 @@ func (r *resultsPanel) show(res *engine.Result, qs []prompt.Named, sources []inp
 	r.cards = nil
 	tk.GridRemove(r.empty.Window)
 	meta := fmt.Sprintf("%d tokens · %.2f s · %s", res.InputTokens, res.Seconds, res.Device)
+	if res.Segments > 0 {
+		meta = fmt.Sprintf("%d segments · %s", res.Segments, meta)
+	}
 	if title != "" {
 		meta = title + " · " + meta
 	}
@@ -215,6 +221,11 @@ func (r *resultsPanel) show(res *engine.Result, qs []prompt.Named, sources []inp
 		bs, sp := r.drawAnswer(body.Window, a, q, color, threshold, stateText, i)
 		boxes = append(boxes, bs...)
 		spans = spans || sp
+		if segs, _ := a["segments"].([]any); len(segs) > 1 {
+			tl := card.TFrame()
+			tk.Grid(tl, tk.Row(2), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m 0"))
+			r.timeline(tl.Window, a, segs, threshold)
+		}
 	}
 	// The picture the answer is about, with its boxes if it has any.
 	if pic != "" {
@@ -232,6 +243,120 @@ func (r *resultsPanel) show(res *engine.Result, qs []prompt.Named, sources []inp
 	r.nb.Select(0)
 	r.area.refresh()
 	tcl("%s yview moveto 0", r.area.c)
+}
+
+// timeline draws an answer's segments along the video: each one's own
+// answer as a bar, the threshold across them for a yes or no. A click on
+// one shows its frames.
+func (r *resultsPanel) timeline(f *tk.Window, a map[string]any, segs []any, threshold float64) {
+	typ, _ := a["type"].(string)
+	head := fmt.Sprintf("Each of %d segments' answer", len(segs))
+	switch typ {
+	case prompt.Noul:
+		yes := 0
+		for _, s := range segs {
+			if num(plain(s)["noul"]) >= threshold {
+				yes++
+			}
+		}
+		head = fmt.Sprintf("Yes in %d of %d segments; %s on average", yes, len(segs), pct(num(a["mean"])))
+	case prompt.Choice:
+		head = fmt.Sprintf("%d segments, weighed by length", len(segs))
+	}
+	if r.onSegment != nil {
+		head += ". Click one for its frames."
+	}
+	tk.Grid(label(f, head, "Muted", tk.Wraplength("110m")), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+
+	const width, height, axis = 380, 64, 14
+	c := f.Canvas(tk.Width(width), tk.Height(height+axis), tk.Highlightthickness(0), tk.Background(pal.bg))
+	lo := num(plain(segs[0])["start"])
+	hi := num(plain(segs[len(segs)-1])["end"])
+	if !(hi > lo) {
+		return
+	}
+	xOf := func(t float64) int { return 2 + int((t-lo)/(hi-lo)*float64(width-4)) }
+	levels := 0
+	if legend, ok := a["legend"].(map[string]any); ok {
+		levels = len(legend) - 1
+	}
+	type span struct {
+		x0, x1 int
+		start  float64
+	}
+	var spans []span
+	for _, s := range segs {
+		m := plain(s)
+		start, end := num(m["start"]), num(m["end"])
+		var v float64
+		strong := false
+		label := ""
+		switch {
+		case typ == prompt.Noul:
+			v = num(m["noul"])
+			strong = v >= threshold
+		case typ == prompt.Choice && m["choices"] != nil:
+			cs, _ := m["choices"].([]any)
+			v = 1
+			strong = len(cs) > 0
+			if !strong {
+				v = 0.08
+			}
+			names := make([]string, len(cs))
+			for i, c := range cs {
+				names[i], _ = c.(string)
+			}
+			label = strings.Join(names, ",")
+		case typ == prompt.Choice:
+			v = num(m["confidence"])
+			label, _ = m["choice"].(string)
+			strong = label == a["choice"]
+		case typ == prompt.Score:
+			if levels > 0 {
+				v = num(m["score"]) / float64(levels)
+			}
+			label = short(num(m["score"]))
+			strong = true
+		default:
+			v = num(m["found"])
+			if _, ok := m["found"]; !ok {
+				v = num(m["confidence"])
+			}
+			strong = v >= 0.5
+			if t, ok := m[typ]; ok && t != nil {
+				label = fmt.Sprint(t)
+			}
+		}
+		x0, x1 := xOf(start), max(xOf(end)-1, xOf(start)+1)
+		fill := pal.border
+		if strong {
+			fill = pal.accent
+		}
+		c.CreateRectangle(x0, 2, x1, height, tk.Fill(pal.field), tk.Outline(""))
+		top := height - int(math.Max(0, math.Min(1, v))*float64(height-4))
+		c.CreateRectangle(x0, top, x1, height, tk.Fill(fill), tk.Outline(""))
+		if label != "" && x1-x0 >= 6*len([]rune(label))+4 {
+			c.CreateText((x0+x1)/2, max(top-2, 12), tk.Anchor("s"), tk.Txt(label), tk.Fill(pal.fg), tk.Font("TkSmallCaptionFont"))
+		}
+		spans = append(spans, span{x0, x1, start})
+	}
+	if typ == prompt.Noul && threshold >= 0 {
+		y := height - int(threshold*float64(height-4))
+		c.CreateLine(0, y, width, y, tk.Fill(pal.warn), tk.Dash(4, 3))
+	}
+	c.CreateText(2, height+axis-1, tk.Anchor("sw"), tk.Txt(seconds(lo)), tk.Fill(pal.muted), tk.Font("TkSmallCaptionFont"))
+	c.CreateText(width-2, height+axis-1, tk.Anchor("se"), tk.Txt(seconds(hi)), tk.Fill(pal.muted), tk.Font("TkSmallCaptionFont"))
+	if r.onSegment != nil {
+		tk.Bind(c, "<ButtonPress-1>", tk.Command(func(e *tk.Event) {
+			for _, s := range spans {
+				if e.X >= s.x0 && e.X <= s.x1 {
+					r.onSegment(s.start)
+					return
+				}
+			}
+		}))
+	}
+	tk.Grid(c, tk.Row(1), tk.Column(0), tk.Sticky("w"), tk.Pady("0.5m"))
 }
 
 // singleText is the one text input's text, which is what the model read

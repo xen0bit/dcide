@@ -9,6 +9,7 @@ import (
 
 	tk "modernc.org/tk9.0"
 
+	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/session"
 )
 
@@ -92,6 +93,9 @@ func (a *askView) saved() (session.Saved, error) {
 	}
 	in.Each = a.in.eachMode()
 	in.Start, in.End, in.NoAudio = start, end, noAudio
+	if seg, err := a.in.segment(); err == nil && seg != input.SegmentAuto {
+		in.Segment = input.FormatSegment(seg)
+	}
 	return s, nil
 }
 
@@ -137,6 +141,11 @@ func (a *askView) apply(s *session.Saved) error {
 	a.in.start.Configure(tk.Textvariable(fmtNum(in.Start)))
 	a.in.end.Configure(tk.Textvariable(fmtNum(in.End)))
 	setCheck(a.in.noAudio, in.NoAudio)
+	seg, err := input.ParseSegment(in.Segment)
+	if err != nil {
+		return err
+	}
+	a.in.setSegment(seg)
 	a.in.showSelected() // a video's frames, between the times opened
 	a.in.showMode()
 	a.in.check()

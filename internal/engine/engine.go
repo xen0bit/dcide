@@ -51,6 +51,9 @@ type Result struct {
 	// State is what the model read as text, when known (nil from a
 	// daemon): a read's span indexes prompt.StateText(State).
 	State any
+	// Segments is how many passes read a video in segments (0: none was);
+	// each answer then has its own .segments.
+	Segments int
 }
 
 // InputError is a job whose inputs could not be read: the caller's to fix,
@@ -63,34 +66,54 @@ func (e *InputError) Unwrap() error { return e.Err }
 // ErrNothingToAsk is a job whose inputs are all empty.
 var ErrNothingToAsk = errors.New("nothing to ask about: the input is empty")
 
-// Prepare reads a job's inputs into the request the model takes. It is
-// separate from Ask so a caller can refuse bad input before it loads a model.
-func Prepare(j Job) (d1.Request, error) {
-	if len(j.Questions) == 0 {
-		return d1.Request{}, errors.New("no questions")
-	}
-	state, media, err := input.Load(j.Sources, j.Input)
-	if err != nil {
-		return d1.Request{}, &InputError{err}
-	}
-	if state == nil && len(media) == 0 {
-		return d1.Request{}, &InputError{ErrNothingToAsk}
-	}
-	return d1.Request{
-		State: state, Questions: j.Questions, Media: media,
-		SetSize: j.Options.SetSize, Uncalibrated: j.Options.Uncalibrated,
-		Answer: prompt.AnswerOptions{ScoreReadout: j.Options.ScoreReadout, AbstainBelow: j.Options.AbstainBelow, BoxAlways: j.Options.BoxAlways},
-	}, nil
+// Request is a job read into what the model takes: a d1.Request, and the
+// video read in segments when there is one. Close it when done.
+type Request struct {
+	d1.Request
+	Segments *input.Segments
 }
 
-// Ask runs a prepared request.
-func Ask(ctx context.Context, m Model, req d1.Request) (*Result, error) {
-	resp, err := m.Ask(ctx, req)
+// Close lets go of what a segmented video holds open.
+func (r Request) Close() { r.Segments.Close() }
+
+// Prepare reads a job's inputs into the request the model takes. It is
+// separate from Ask so a caller can refuse bad input before it loads a model.
+func Prepare(j Job) (Request, error) {
+	if len(j.Questions) == 0 {
+		return Request{}, errors.New("no questions")
+	}
+	l, err := input.LoadAll(j.Sources, j.Input)
+	if err != nil {
+		return Request{}, &InputError{err}
+	}
+	if l.State == nil && len(l.Media) == 0 {
+		return Request{}, &InputError{ErrNothingToAsk}
+	}
+	return Request{Request: d1.Request{
+		State: l.State, Questions: j.Questions, Media: l.Media,
+		SetSize: j.Options.SetSize, Uncalibrated: j.Options.Uncalibrated,
+		Answer: prompt.AnswerOptions{ScoreReadout: j.Options.ScoreReadout, AbstainBelow: j.Options.AbstainBelow, BoxAlways: j.Options.BoxAlways},
+	}, Segments: l.Segments}, nil
+}
+
+// Ask runs a prepared request: once a segment, when its video is read in
+// segments, and the answers combined.
+func Ask(ctx context.Context, m Model, req Request) (*Result, error) {
+	var resp *d1.Response
+	var err error
+	if req.Segments != nil {
+		resp, err = askSegments(ctx, m, req.Request, req.Segments)
+	} else {
+		resp, err = m.Ask(ctx, req.Request)
+	}
 	if err != nil {
 		return nil, err
 	}
 	info := m.Info()
 	r := &Result{Answers: resp.Answers, InputTokens: resp.InputTokens, Seconds: resp.Seconds, Device: info.Device, Fallback: info.Fallback, State: req.State}
+	if req.Segments != nil {
+		r.Segments = req.Segments.Len()
+	}
 	for _, q := range req.Questions {
 		r.Names = append(r.Names, q.Name)
 	}
@@ -103,6 +126,7 @@ func Run(ctx context.Context, m Model, j Job) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer req.Close()
 	return Ask(ctx, m, req)
 }
 

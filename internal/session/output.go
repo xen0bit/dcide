@@ -19,6 +19,9 @@ type Envelope struct {
 	Seconds     float64         `json:"seconds"`
 	Device      string          `json:"device"`
 	Fallback    string          `json:"fallback,omitempty"`
+	// Segments is how many passes read a video in segments (0, left out:
+	// none was); each answer then has its own .segments.
+	Segments int `json:"segments,omitempty"`
 }
 
 // BatchRecord is one NDJSON line of a batch.
