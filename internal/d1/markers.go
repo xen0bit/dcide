@@ -104,8 +104,8 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	}
 	var rows []markerRow
 	var err error
-	v, isVLX := m.marker.(*vlx)
-	if !isVLX || len(req.Media) == 0 {
+	mf, reads := m.marker.(mediaFamily)
+	if !reads || len(req.Media) == 0 {
 		if rows, err = m.marker.rows(req.State, req.Questions); err != nil {
 			return nil, err
 		}
@@ -127,8 +127,8 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	defer setStatus(Status{State: StateReady, Device: m.info.Device})
 
 	if rows == nil {
-		// VLX-Decide's media, encoded once for every question's pass.
-		media, err := vlxPrepare(req.Media)
+		// The media, encoded once for every question's pass.
+		media, err := qwenPrepare(req.Media, mf.rules())
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +136,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 		if err != nil {
 			return nil, err
 		}
-		if rows, err = v.rowsWith(req.State, req.Questions, media, features); err != nil {
+		if rows, err = mf.rowsWith(req.State, req.Questions, media, features); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {

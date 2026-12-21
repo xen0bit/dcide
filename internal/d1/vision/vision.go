@@ -452,6 +452,13 @@ var D1Video = VideoRules{MaxFrames: maxFrames, MaxPixels: VideoMaxPixels}
 // each (vlx_decide's core_runtime: VIDEO_MAX_FRAMES, VIDEO_MAX_PIXELS).
 var VLXVideo = VideoRules{MaxFrames: 32, MaxFramePixels: 200704}
 
+// ClefVideo is how dcide reads a clip for clef-flash: its processor's
+// sampling (two frames a second, up to 768), with the frames within
+// 4,194,304 pixels together rather than its 25,165,824. That is at most
+// 2048 tokens, half of the 4096 clef-flash reads with the state and its
+// questions; a clip under it is read exactly as the checkpoint would.
+var ClefVideo = VideoRules{MaxFrames: maxFrames, MaxPixels: 4194304}
+
 func (r VideoRules) orD1() VideoRules {
 	if r == (VideoRules{}) {
 		return D1Video

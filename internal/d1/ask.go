@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/vision"
@@ -227,10 +226,14 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor, error) {
 	var all []float32
 	n, width := 0, int64(hiddenSize)
+	mf, qwen := m.marker.(mediaFamily)
+	if qwen {
+		width = int64(mf.rules().hidden)
+	}
 	for _, in := range inputs {
 		var feeds map[string]ort.Tensor
 		switch {
-		case m.info.Family == assets.FamilyVLX: // Qwen3.5's encoder: one picture or pair of frames a call
+		case qwen: // Qwen3.5's encoder: one picture or pair of frames a call
 			feeds = map[string]ort.Tensor{
 				"pixel_values":   ort.F32Tensor(in.Pixels, int64(in.Tokens()*4), vision.PatchDim),
 				"image_grid_thw": ort.I64Tensor([]int64{1, int64(in.GH * 2), int64(in.GW * 2)}, 1, 3),
