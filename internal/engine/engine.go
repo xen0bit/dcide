@@ -14,6 +14,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Model is what is asked: a loaded d1.Model, or a fake.
@@ -71,10 +72,16 @@ var ErrNothingToAsk = errors.New("nothing to ask about: the input is empty")
 type Request struct {
 	d1.Request
 	Segments *input.Segments
+	// shared is a request from a read cache, which closes it.
+	shared bool
 }
 
 // Close lets go of what a segmented video holds open.
-func (r Request) Close() { r.Segments.Close() }
+func (r Request) Close() {
+	if !r.shared {
+		r.Segments.Close()
+	}
+}
 
 // Prepare reads a job's inputs into the request the model takes. It is
 // separate from Ask so a caller can refuse bad input before it loads a model.
@@ -92,19 +99,30 @@ func Prepare(j Job) (Request, error) {
 	return Request{Request: d1.Request{
 		State: l.State, Questions: j.Questions, Media: l.Media,
 		SetSize: j.Options.SetSize, Uncalibrated: j.Options.Uncalibrated,
-		Answer: prompt.AnswerOptions{ScoreReadout: j.Options.ScoreReadout, AbstainBelow: j.Options.AbstainBelow, BoxAlways: j.Options.BoxAlways},
+		Answer: answerOptions(j.Options),
 	}, Segments: l.Segments}, nil
+}
+
+func answerOptions(o Options) prompt.AnswerOptions {
+	return prompt.AnswerOptions{ScoreReadout: o.ScoreReadout, AbstainBelow: o.AbstainBelow, BoxAlways: o.BoxAlways}
 }
 
 // Ask runs a prepared request: once a segment, when its video is read in
 // segments, and the answers combined.
+//
+// It reports its progress (see package progress) as a loop: of one ask, or
+// of a segment a pass.
 func Ask(ctx context.Context, m Model, req Request) (*Result, error) {
 	var resp *d1.Response
 	var err error
 	if req.Segments != nil {
 		resp, err = askSegments(ctx, m, req.Request, req.Segments)
 	} else {
-		resp, err = m.Ask(ctx, req.Request)
+		progress.Count(ctx, "ask", 0, 1, "")
+		resp, err = m.Ask(progress.Inside(ctx), req.Request)
+		if err == nil {
+			progress.Count(ctx, "ask", 1, 1, "")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -122,7 +140,8 @@ func Ask(ctx context.Context, m Model, req Request) (*Result, error) {
 
 // Run is Prepare then Ask.
 func Run(ctx context.Context, m Model, j Job) (*Result, error) {
-	req, err := Prepare(j)
+	progress.Stage(ctx, progress.Reading)
+	req, err := PrepareCached(ctx, j)
 	if err != nil {
 		return nil, err
 	}

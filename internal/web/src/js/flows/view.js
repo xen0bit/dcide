@@ -10,6 +10,7 @@ import { answerDialog } from "../human.js";
 import { Inputs, Picture } from "../inputs.js";
 import { parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
+import { ProgressBar } from "../progress.js";
 import { Graph } from "./graph.js";
 import { Inspector, kindLabel } from "./inspector.js";
 import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflowNames } from "./model.js";
@@ -40,6 +41,7 @@ export class FlowsView {
         this.checkNote = h("span.checknote");
         this.runBtn = button("▶ Run", () => this.run(), { class: "accent", title: "run the flow over the inputs below (Ctrl+Enter); the path it takes lights up" });
         this.stopBtn = button("Stop", () => this.cancel(), { disabled: true, title: "stop the run (Esc)" });
+        this.bar = new ProgressBar();
         this.humanBox = h("input", { type: "checkbox", title: "answer every question yourself in a dialog instead of the model, to try a flow's branches", onchange: (e) => import("../app.js").then((m) => m.setHuman(e.target.checked)) });
         app.onHuman.add((on) => (this.humanBox.checked = on));
         const group = (name, ...kids) => h("div.group", h("div.muted.small", name), h("div.row", kids));
@@ -82,7 +84,7 @@ export class FlowsView {
             { name: "History", content: this.history.el },
         ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
         const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
-        const center = h("div.col.canvas", h("div.row", this.title, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        const center = h("div.col.canvas", h("div.row", this.title, h("span.grow"), this.checkNote), toolbar, this.bar.el, this.graph.el, this.bottom.el);
         this.el = h("div.view.flows", left, center, h("div.col.insp", this.inspector.el));
         this.checkSoon = debounce(() => this.runCheck(), 300);
         this.commitSoon = debounce(() => this.commit(), 400);
@@ -555,6 +557,8 @@ export class FlowsView {
         this.runBtn.disabled = on;
         this.stopBtn.disabled = !on;
         this.tests.runBtn.disabled = on;
+        if (on) this.bar.start("sending the inputs");
+        else this.bar.stop();
     }
 
     cancel() {
@@ -611,6 +615,7 @@ export class FlowsView {
                     this.graph.lit = [];
                     await stream("flows/run", { ...base, inputs, script: human || script || undefined, human: !!human, parent: parent || undefined, fork_step: parent ? (script || []).length : undefined }, (m) => {
                         if (m.step) this.onStep(m.step);
+                        if (m.progress) this.bar.show(m.progress);
                         if (m.run) [run, pending] = [m.run, m.pending || null];
                         if (m.error) throw new Error(m.error);
                     }, this.ctl.signal);

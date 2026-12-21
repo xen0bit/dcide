@@ -1,13 +1,14 @@
 /* The Ask tab: inputs on the left, questions in the middle, the answer on
  * the right. The same as dcide -s SCHEMA FILE. */
 
-import { APIError, call, withMedia } from "./api.js";
+import { APIError, askStream, call, withMedia } from "./api.js";
 import { Results } from "./answers.js";
 import { app, error, info, setHuman, status, warn } from "./app.js";
 import { button, copy, download, field, h, select } from "./dom.js";
 import { answerDialog, scalar } from "./human.js";
 import { Inputs, Picture } from "./inputs.js";
 import { parse, stringify, toPlain } from "./ojson.js";
+import { ProgressBar } from "./progress.js";
 import { Builder } from "./questions.js";
 import { keepRun } from "./store.js";
 import { normFlow } from "./flows/model.js";
@@ -23,6 +24,7 @@ export class AskView {
         this.uncal = h("input", { type: "checkbox" });
         this.runBtn = button("Ask  (Ctrl+Enter)", () => this.run(), { class: "accent" });
         this.cancelBtn = button("Cancel", () => this.cancel(), { disabled: true });
+        this.bar = new ProgressBar();
         this.why = h("div.note");
         this.results = new Results({
             empty: "Answers appear here.\n\nTry Examples ▸ Support ticket, then Ctrl+Enter.",
@@ -62,6 +64,7 @@ export class AskView {
             this.builder.el,
             adv,
             h("div.row", this.runBtn, this.cancelBtn, h("span.grow"), button("Make a flow", () => this.makeFlow(), { title: "Branch on the answers: these questions and inputs as a flow, in the Flows tab, to add what happens after each answer" })),
+            this.bar.el,
             this.why,
         );
         this.el = h("div.view.ask", h("div.col.left", this.inputs.el), mid, h("div.col.right", this.results.el));
@@ -114,7 +117,7 @@ export class AskView {
         if (!this.inputs.files.length && !this.inputs.hasText()) return this.fail(new Error("nothing to ask about: add files or type text"));
         this.ctl = new AbortController();
         this.busy(true);
-        this.why.textContent = app.human ? "Answer the questions in the dialog…" : "Asking…";
+        this.why.textContent = app.human ? "Answer the questions in the dialog…" : "";
         this.why.className = "note";
         const began = Date.now();
         try {
@@ -150,7 +153,7 @@ export class AskView {
         if (app.human) return this.askHuman(schema, files);
         return withMedia(async (id) => {
             const inputs = await this.inputs.apiInputs(id, files);
-            return call("ask", { body: { questions: schema, inputs, ...media, options: opts }, signal: this.ctl.signal });
+            return askStream({ questions: schema, inputs, ...media, options: opts }, this.ctl.signal, (p) => this.bar.show(p));
         });
     }
 
@@ -241,6 +244,8 @@ export class AskView {
         this.runBtn.disabled = on;
         this.cancelBtn.disabled = !on;
         this.el.classList.toggle("busy", on);
+        if (on && !app.human) this.bar.start("sending the inputs");
+        else this.bar.stop();
     }
 
     cancel() {

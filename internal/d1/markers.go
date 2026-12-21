@@ -13,6 +13,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // A marker family's graph is an encoder that reads a question, its options
@@ -132,7 +133,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 		if err != nil {
 			return nil, err
 		}
-		features, err := m.features(ctx, media.inputs)
+		features, err := m.features(ctx, media.inputs, "picture")
 		if err != nil {
 			return nil, err
 		}
@@ -147,6 +148,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 		}
 	}
 
+	progress.Stage(ctx, progress.Thinking)
 	probs := make([][]float64, len(req.Questions))
 	for _, r := range rows {
 		out, err := m.dec.Run(ctx, m.marker.feeds(r), []string{"logits"})

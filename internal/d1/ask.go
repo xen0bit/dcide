@@ -10,6 +10,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/ort"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/vision"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Media is one picture, video or sound of a request.
@@ -135,6 +136,7 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 			var mk string
 			var err error
 			if !closed {
+				progress.Stage(ctx, progress.Hearing)
 				f, mk, err = m.hear(ctx, md.Sound)
 			}
 			m.mu.Unlock()
@@ -184,7 +186,10 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 		}
 	}
 
-	m.mu.Lock()
+	if !m.mu.TryLock() {
+		progress.Stage(ctx, progress.Queued)
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 	if m.dec == nil {
 		return nil, fmt.Errorf("the model is closed")
@@ -192,11 +197,11 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	setStatus(Status{State: StateBusy, Device: m.info.Device})
 	defer setStatus(Status{State: StateReady, Device: m.info.Device})
 
-	imageFeatures, err := m.features(ctx, imageInputs)
+	imageFeatures, err := m.features(ctx, imageInputs, "picture")
 	if err != nil {
 		return nil, err
 	}
-	videoFeatures, err := m.features(ctx, videoInputs)
+	videoFeatures, err := m.features(ctx, videoInputs, "frame pair")
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +210,11 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	}
 	soundFeatures := ort.F32Tensor(sounds, int64(nSound), hiddenSize)
 	outs := make([]prompt.RowOutput, len(rows))
+	progress.Stage(ctx, progress.Thinking)
 	for i, row := range rows {
+		if len(rows) > 1 {
+			progress.Count(ctx, "pass", i, len(rows), "")
+		}
 		outs[i], err = m.forward(ctx, row, imageFeatures, videoFeatures, soundFeatures)
 		if err != nil {
 			return nil, err
@@ -223,14 +232,21 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 }
 
 // features runs the vision encoder over each input, concatenating rows.
-func (m *Model) features(ctx context.Context, inputs []vision.Input) (ort.Tensor, error) {
+// features encodes inputs, reporting progress a unit (an input) at a time.
+func (m *Model) features(ctx context.Context, inputs []vision.Input, unit string) (ort.Tensor, error) {
+	if len(inputs) > 0 {
+		progress.Stage(ctx, progress.Seeing)
+	}
 	var all []float32
 	n, width := 0, int64(hiddenSize)
 	mf, qwen := m.marker.(mediaFamily)
 	if qwen {
 		width = int64(mf.rules().hidden)
 	}
-	for _, in := range inputs {
+	for i, in := range inputs {
+		if len(inputs) > 1 {
+			progress.Count(ctx, unit, i, len(inputs), "")
+		}
 		var feeds map[string]ort.Tensor
 		switch {
 		case qwen: // Qwen3.5's encoder: one picture or pair of frames a call

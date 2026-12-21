@@ -11,6 +11,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Batch modes: what each item of a batch is.
@@ -43,6 +44,9 @@ type BatchSpec struct {
 	Unordered bool
 	// FailFast stops at the first item that fails.
 	FailFast bool
+	// Total is how many items there are, when known, for progress (0:
+	// not known; EachFiles' is len(Files)).
+	Total int
 }
 
 // Item is one input of a batch, and its place in it.
@@ -66,11 +70,24 @@ type Outcome struct {
 // from the calling goroutine. Items stopped by FailFast or by ctx ending
 // are not reported. It returns once every item is reported; the error is
 // the list's, if reading it failed (other than by being cancelled).
+//
+// It reports its progress as a loop of rows; one at a time, each row's
+// own progress is reported inside it.
 func RunBatch(ctx context.Context, a Asker, spec BatchSpec, work func([]input.Source) Work, emit func(Outcome)) error {
 	jobs := max(spec.Jobs, 1)
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	total := spec.Total
+	if total == 0 && spec.Mode == EachFiles {
+		total = len(spec.Files)
+	}
+	reported := 0
+	progress.Count(parent, "row", 0, total, "")
+	askCtx := progress.Inside(ctx)
+	if jobs > 1 {
+		askCtx = progress.Detach(ctx)
+	}
 
 	items := make(chan Item)
 	readErr := make(chan error, 1)
@@ -92,7 +109,7 @@ func RunBatch(ctx context.Context, a Asker, spec BatchSpec, work func([]input.So
 			wg.Add(1)
 			go func(it Item) {
 				defer wg.Done()
-				res, err := a.Ask(ctx, work(it.Sources))
+				res, err := a.Ask(askCtx, work(it.Sources))
 				results <- Outcome{it, res, err}
 			}(it)
 		}
@@ -108,6 +125,8 @@ func RunBatch(ctx context.Context, a Asker, spec BatchSpec, work func([]input.So
 			return
 		}
 		emit(oc)
+		reported++
+		progress.Count(parent, "row", reported, total, "")
 	}
 	pending := map[int]Outcome{}
 	next := 0

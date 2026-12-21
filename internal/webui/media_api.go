@@ -13,6 +13,7 @@ import (
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/audio"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // transcribeRequest is POST /ui/api/transcribe: sounds and videos to write
@@ -74,9 +75,13 @@ func (h *Handler) transcribe(w http.ResponseWriter, r *http.Request) {
 	}
 	s := newStream(w)
 	s.send(map[string]any{"loading": true})
+	ctx, stop := s.meter(r.Context())
+	defer stop()
 	for i, src := range srcs {
 		began := time.Now()
-		x, err := h.o.Model.Transcribe(r.Context(), pcms[i])
+		progress.Count(ctx, "file", i, len(srcs), src.Name)
+		progress.Stage(progress.Inside(ctx), progress.Transcribe)
+		x, err := h.o.Model.Transcribe(progress.Inside(ctx), pcms[i])
 		if err != nil {
 			if r.Context().Err() == nil {
 				s.send(map[string]any{"error": fmt.Sprintf("%s: %v", src.Name, err)})
@@ -93,6 +98,8 @@ func (h *Handler) transcribe(w http.ResponseWriter, r *http.Request) {
 			Duration: pcms[i].Seconds(),
 		}})
 	}
+	progress.Count(ctx, "file", len(srcs), len(srcs), "")
+	stop()
 	s.send(map[string]any{"done": len(srcs)})
 }
 

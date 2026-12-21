@@ -196,6 +196,17 @@ func (w *window) runSmoke(scenario, shots string) {
 			}
 			w.batch.tv.Selection("set", "0")
 		}
+	case "progress":
+		// Mid-run: asks about a long file, and is done once the progress
+		// line counts something; the screenshot shows the bar running.
+		w.ask.loadExample(example{Schema: `{"moving": {"type": "noul", "instructions": "Is something moving?"}}`})
+		w.ask.addFile(arg)
+		start = w.ask.run
+		done = func() (bool, error) {
+			m := w.ask.meter
+			return m.on && len(m.last.Levels) > 0 && m.last.Levels[0].Done > 0, w.ask.lastErr
+		}
+		report = func() { fmt.Fprintln(os.Stderr, "dcide gui: smoke: progress:", w.ask.meter.line()) }
 	case "transcribe":
 		w.tr.add(arg)
 		view = w.viewIndex(w.tr.frame)

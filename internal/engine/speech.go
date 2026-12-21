@@ -6,6 +6,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/audio"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Transcriber writes down what is said: a loaded asr.Model, or a fake.
@@ -55,11 +56,16 @@ func (s *Speech) Func(ctx context.Context) func(audio.PCM) (string, error) {
 		return nil
 	}
 	return func(p audio.PCM) (string, error) {
+		if _, ok := s.Loaded(); !ok {
+			progress.Stage(ctx, progress.Loading)
+		}
 		t, err := s.Get(ctx)
 		if err != nil {
 			return "", err
 		}
+		progress.Stage(ctx, progress.Transcribe)
 		tr, err := t.Transcribe(ctx, p)
+		progress.Stage(ctx, progress.Reading)
 		return tr.Text, err
 	}
 }

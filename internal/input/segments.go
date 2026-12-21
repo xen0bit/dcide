@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/video"
@@ -196,6 +197,21 @@ type Segments struct {
 	rules        vision.VideoRules
 	first        d1.Media
 	cleanup      func()
+
+	// Segments read are kept, up to keep bytes of frames, when asked
+	// about again (KeepReads).
+	mu    sync.Mutex
+	kept  map[int]d1.Media
+	keep  int64
+	using int64
+}
+
+// KeepReads keeps the segments read, up to budget bytes of frames, so a
+// segment asked about again is not read again.
+func (s *Segments) KeepReads(budget int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keep = budget
 }
 
 // Len is how many segments there are.
@@ -207,7 +223,7 @@ func (s *Segments) Media(k int, media []d1.Media) ([]d1.Media, error) {
 	m := s.first
 	if k > 0 {
 		var err error
-		if m, err = s.read(k); err != nil {
+		if m, err = s.readKept(k); err != nil {
 			return nil, err
 		}
 	}
@@ -230,7 +246,37 @@ func (s *Segments) Media(k int, media []d1.Media) ([]d1.Media, error) {
 	return out, nil
 }
 
+// readKept is read(k), or what it read before when kept.
+func (s *Segments) readKept(k int) (d1.Media, error) {
+	s.mu.Lock()
+	m, ok := s.kept[k]
+	s.mu.Unlock()
+	if ok {
+		return m, nil
+	}
+	m, err := s.read(k)
+	if err != nil {
+		return m, err
+	}
+	var size int64
+	for _, f := range m.Frames {
+		size += int64(len(f.Pix))
+	}
+	s.mu.Lock()
+	if s.keep > 0 && s.using+size <= s.keep {
+		if s.kept == nil {
+			s.kept = map[int]d1.Media{}
+		}
+		s.kept[k], s.using = m, s.using+size
+	}
+	s.mu.Unlock()
+	return m, nil
+}
+
 func (s *Segments) read(k int) (d1.Media, error) {
+	if s.clip == nil {
+		return d1.Media{}, fmt.Errorf("%s: the video is closed", s.Name)
+	}
 	frames, err := s.clip.SampleBy(s.rules, s.Starts[k], s.Ends[k])
 	if err != nil {
 		return d1.Media{}, fmt.Errorf("%s, %.1fs to %.1fs: %w", s.Name, s.Starts[k], s.Ends[k], err)

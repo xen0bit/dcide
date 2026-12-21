@@ -83,6 +83,14 @@ test-model:
 	echo "d1-omni-2B $${omni:-none (dcide fetch --model d1-omni-2B)}"; \
 	DCIDE_TEST_D1_DIR=$$dir DCIDE_TEST_ASR_DIR=$$asr DCIDE_TEST_OMNI_DIR=$$omni DCIDE_TEST_ORT_LIB=$$lib go test -timeout 30m ./...
 
+# bench times the typical workflows end to end with the real model (asks
+# about text, a photo and videos, the example flows' test sets, batches),
+# and says which stage the time goes to. BENCH_ARGS passes flags, e.g.
+# BENCH_ARGS="-json before.json" then BENCH_ARGS="-compare before.json".
+.PHONY: bench
+bench:
+	go run ./internal/tools/bench $(BENCH_ARGS)
+
 .PHONY: test-coverage
 test-coverage:
 	DCIDE_OFFLINE=1 go test -coverprofile=coverage.out ./...
@@ -147,6 +155,7 @@ help:
 	@echo "make test-web     - those, the build, and the embedded page's check"
 	@echo "make test         - offline tests (no model download)"
 	@echo "make test-model   - also run the tests that need the real model"
+	@echo "make bench        - time the typical workflows with the real model"
 	@echo "make lint         - go vet and golangci-lint"
 	@echo "make mcp.claude   - install, then register dcide (and its skill) with Claude Code"
 	@echo "make mcp.opencode - install, then register dcide (and its skill) with opencode"

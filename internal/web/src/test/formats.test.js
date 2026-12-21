@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkSaved, exportRows, folderFiles, globMatch, tsvEscape } from "../js/formats.js";
+import { checkSaved, clock, exportRows, folderFiles, globMatch, progressText, tsvEscape } from "../js/formats.js";
 import { parse, stringify, toPlain, fromPlain } from "../js/ojson.js";
 import { optionLines, parseOptionLines, parseSchema, schemaText, specsToSchema, newSpec, kindOf } from "../js/questions.js";
 import { buildCond, defaultCond, matchTest, parseSetLines, setLines, testsFor } from "../js/flows/conds.js";
@@ -227,5 +227,22 @@ describe("files as dcide writes them", () => {
     test("a flow file a node a line", () => {
         const f = parseFlow('{"name": "x", "start": "s", "nodes": [{"id": "s", "kind": "start", "next": "e"}, {"id": "e", "kind": "end", "ending": "e"}]}');
         expect(fileText(f)).toBe('{\n  "name": "x",\n  "start": "s",\n  "nodes": [\n    {"id": "s", "kind": "start", "next": "e"},\n    {"id": "e", "kind": "end", "ending": "e"}\n  ]\n}\n');
+    });
+});
+
+describe("progress", () => {
+    test("clock writes m:ss and h:mm:ss", () => {
+        expect(clock(0)).toBe("0:00");
+        expect(clock(59.6)).toBe("1:00");
+        expect(clock(125)).toBe("2:05");
+        expect(clock(3725)).toBe("1:02:05");
+        expect(clock(-3)).toBe("0:00");
+    });
+
+    test("progressText reads as Snapshot.Line does", () => {
+        expect(progressText({ levels: [{ unit: "segment", done: 2, total: 12, label: "24–36 s" }], stage: "thinking", elapsed: 41, eta: 80 })).toBe("segment 3/12 (24–36 s) · thinking · 0:41 · ~1:20 left");
+        expect(progressText({ levels: [{ unit: "step", done: 2, label: "classify" }, { unit: "ask", done: 0, total: 1 }], elapsed: 2, eta: 6, scope: "step" })).toBe("step 3 (classify) · ask 1/1 · 0:02 · ~0:06 left in this step");
+        expect(progressText({ levels: [{ unit: "row", done: 3, total: 3 }], elapsed: 9, eta: 0 })).toBe("row 3/3 · 0:09 · ~0:00 left");
+        expect(progressText({ stage: "loading the model", elapsed: 3, eta: -1 })).toBe("loading the model · 0:03");
     });
 });

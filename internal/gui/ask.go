@@ -17,6 +17,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 	"github.com/xen0bit/dcide/internal/session"
 )
 
@@ -40,7 +41,7 @@ type askView struct {
 
 	runBtn    *tk.TButtonWidget
 	cancelBtn *tk.TButtonWidget
-	progress  *tk.TProgressbarWidget
+	meter     *meterBar
 	why       *tk.TLabelWidget
 
 	cancelRun context.CancelFunc
@@ -105,17 +106,17 @@ func newAskView(w *window, parent *tk.Window) *askView {
 	bar := m.TFrame(tk.Padding("1m"))
 	a.runBtn = bar.TButton(tk.Txt("Ask  (Ctrl+Enter)"), tk.Style("Accent.TButton"), tk.Command(func() { a.run() }))
 	a.cancelBtn = bar.TButton(tk.Txt("Cancel"), tk.State("disabled"), tk.Command(func() { a.cancel() }))
-	a.progress = bar.TProgressbar(tk.Mode("indeterminate"), tk.Length(120))
+	a.meter = newMeterBar(bar.Window, 120)
 	a.why = label(bar.Window, "", "Muted", tk.Wraplength("70m"))
 	tk.Grid(a.runBtn, tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	tk.Grid(a.cancelBtn, tk.Row(0), tk.Column(1), tk.Padx("1m"))
-	tk.Grid(a.progress, tk.Row(0), tk.Column(2), tk.Sticky("we"))
+	tk.Grid(a.meter.frame, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"), tk.Pady("0.5m 0"))
 	mk := bar.TButton(tk.Txt("Make a flow"), tk.Command(func() { a.makeFlow() }))
 	tip(mk, "branch on the answers: these questions and inputs as a flow, in the Flows tab, to add what happens after each answer")
 	tk.Grid(mk, tk.Row(0), tk.Column(3), tk.Padx("1m 0"))
-	tk.Grid(a.why, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
+	tk.Grid(a.why, tk.Row(2), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
 	tk.GridColumnConfigure(bar, 2, tk.Weight(1))
-	tk.GridRemove(a.progress.Window)
+	tk.GridRemove(a.meter.frame.Window)
 	tk.Grid(bar, tk.Row(3), tk.Column(0), tk.Sticky("we"))
 	tk.GridRowConfigure(m, 0, tk.Weight(1))
 	tk.GridColumnConfigure(m, 0, tk.Weight(1))
@@ -270,7 +271,8 @@ func (a *askView) run() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancelRun = cancel
 	a.busy(true)
-	a.why.Configure(tk.Txt("Asking…"), tk.Style("Muted.TLabel"))
+	ctx = a.meter.begin(ctx, "starting")
+	a.why.Configure(tk.Txt(""), tk.Style("Muted.TLabel"))
 	settings := a.w.settingsNow()
 	began := time.Now()
 	sources := work.Job.Sources
@@ -352,12 +354,11 @@ func (a *askView) busy(on bool) {
 	if on {
 		a.runBtn.Configure(tk.State("disabled"))
 		a.cancelBtn.Configure(tk.State("normal"))
-		tk.Grid(a.progress)
-		a.progress.Start(15)
+		tk.Grid(a.meter.frame)
 		return
 	}
-	a.progress.Stop()
-	tk.GridRemove(a.progress.Window)
+	a.meter.end()
+	tk.GridRemove(a.meter.frame.Window)
 	a.runBtn.Configure(tk.State("normal"))
 	a.cancelBtn.Configure(tk.State("disabled"))
 }
@@ -581,6 +582,7 @@ func (a *askView) runEach(work session.Work, qs []prompt.Named) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancelRun = cancel
 	a.busy(true)
+	ctx = a.meter.begin(ctx, "starting")
 	a.perFile = map[string]*fileAnswer{}
 	a.in.clearAnswers()
 	a.res.message("", "Asking about each file…")
@@ -595,7 +597,8 @@ func (a *askView) runEach(work session.Work, qs []prompt.Named) {
 			})
 			w := work
 			w.Job.Sources = jobs[i]
-			res, aerr := asker.Ask(ctx, w)
+			progress.Count(ctx, "file", i, len(jobs), filepath.Base(paths[i]))
+			res, aerr := asker.Ask(progress.Inside(ctx), w)
 			if ctx.Err() != nil {
 				err = ctx.Err()
 				break
