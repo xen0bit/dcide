@@ -167,6 +167,25 @@ func TestAskKeepsTheQuestionsOrder(t *testing.T) {
 	}
 }
 
+func TestAskReadsAVideoInSegments(t *testing.T) {
+	isolate(t)
+	base := t.TempDir()
+	clip, err := os.ReadFile(filepath.Join("..", "audio", "testdata", "h264+sound.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "clip.mp4"), clip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakemodel.Model{}
+	cs := connect(t, fake, base, true)
+	q := map[string]any{"seen": map[string]any{"type": "noul", "instructions": "Is it a test card?"}}
+	out := call(t, cs, "ask", map[string]any{"questions": q, "files": []string{"clip.mp4"}, "no_audio": true, "segment": "1"}, false)
+	if !strings.Contains(out, `"segments"`) || fake.Stats().Asks != 3 {
+		t.Errorf("segment 1: %d asks, %s", fake.Stats().Asks, out)
+	}
+}
+
 func TestAskInputs(t *testing.T) {
 	isolate(t)
 	base := t.TempDir()
@@ -198,6 +217,7 @@ func TestAskInputs(t *testing.T) {
 		"empty":          {"questions": map[string]any{}, "text": "hi"},
 		"bad base64":     {"questions": q, "data": []map[string]any{{"base64": "%%%"}}},
 		"a folder named": {"questions": q, "files": []string{"."}},
+		"bad segment":    {"questions": q, "text": "hi", "segment": "soon"},
 	} {
 		t.Run(name, func(t *testing.T) { call(t, cs, "ask", args, true) })
 	}

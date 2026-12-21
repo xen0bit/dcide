@@ -8,6 +8,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/session"
 )
 
@@ -32,6 +33,9 @@ type Prefs struct {
 	Daemon    string `json:"daemon,omitempty"` // auto, never; "" is $DCIDE_DAEMON, else auto
 	Socket    string `json:"socket,omitempty"`
 	Theme     string `json:"theme,omitempty"` // system (""), light, dark
+	// MinFrameSide is the short side, in pixels, auto segments keep a
+	// video's frames at; 0 is $DCIDE_MIN_FRAME_SIDE, else 360.
+	MinFrameSide int `json:"min_frame_side,omitempty"`
 	// RecentFlows are the flow files opened or saved last, newest first.
 	RecentFlows []string `json:"recent_flows,omitempty"`
 }
@@ -89,6 +93,17 @@ func (p Prefs) save() error {
 		return err
 	}
 	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// minFrameSide is the short side auto segments keep frames at, in effect.
+func (p Prefs) minFrameSide() int {
+	if p.MinFrameSide > 0 {
+		return p.MinFrameSide
+	}
+	if n := input.MinFrameSideFromEnv(); n > 0 {
+		return n
+	}
+	return input.DefaultMinFrameSide
 }
 
 // daemonMode is the daemon mode in effect.

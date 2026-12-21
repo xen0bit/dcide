@@ -93,6 +93,14 @@ func newSettingsView(w *window, parent *tk.Window) *settingsView {
 		{"ort-lib", "ONNX Runtime library", "ort-lib", "ORT_LIB", p.ORTLib, "file"},
 	})
 
+	vid := section("Video")
+	vf := vid.TFrame()
+	tk.Grid(vf, tk.Row(0), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
+	tk.GridColumnConfigure(vf, 1, tk.Weight(1))
+	addFields(vf.Window, []field{{"min-frame-side", "Smallest frame, short side in pixels", "min-frame-side", "MIN_FRAME_SIDE", itoaOrEmpty(p.MinFrameSide), ""}})
+	tk.Grid(label(vid, "A long video is read in segments, one pass each, so that its frames keep this size (360 when empty); the Ask tab can read it whole instead.", "Muted", tk.Wraplength("150m")),
+		tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"))
+
 	sp := section("Speech")
 	addCombo(sp, 0, "asr-device", "Runs on", "asr-device", "ASR_DEVICE", orEnv(p.ASRDevice), "environment", "auto", "cpu", "gpu", "cuda", "webgpu")
 	langs := append([]string{"environment", "detect"}, asr.Languages...)
@@ -172,6 +180,7 @@ func (s *settingsView) save() {
 		p.Language = ""
 	}
 	p.Threads, p.GPUID, p.MaxTokens = num("threads"), num("gpu-id"), num("max-tokens")
+	p.MinFrameSide = num("min-frame-side")
 	p.ModelDir, p.CacheDir, p.ORTLib, p.ASRDir, p.Socket = str("model-dir"), str("cache-dir"), str("ort-lib"), str("asr-dir"), str("socket")
 	p.Offline = checked(s.checks["offline"].Variable())
 	p.FetchGPU = checked(s.checks["fetch-gpu"].Variable())
@@ -180,6 +189,7 @@ func (s *settingsView) save() {
 	if p.Theme == "system" {
 		p.Theme = ""
 	}
+	p.RecentFlows = s.w.prefs.RecentFlows
 	if len(bad) > 0 {
 		s.note.Configure(tk.Txt(strings.Join(bad, "; ")), tk.Style("Error.TLabel"))
 		return
@@ -199,6 +209,9 @@ func (s *settingsView) save() {
 		s.w.applyThemePref()
 	}
 	s.note.Configure(tk.Txt("Saved. The next question uses these settings."), tk.Style("OK.TLabel"))
+	if s.w.ask != nil {
+		s.w.ask.in.showSelected() // a video's frames, at the size now kept
+	}
 	s.w.refreshStatus()
 }
 

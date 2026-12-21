@@ -144,6 +144,12 @@ Input (stdin is read when piped and no -f or --state is given):
                            video, audio
       --start S, --end S   the seconds of each video and sound to read
       --no-audio           leave videos' sound tracks unread
+      --segment S          how a long video is read: auto (default: in equal
+                           segments, one pass each, so frames stay sharp;
+                           answers then carry .segments), whole (or 0: one
+                           pass), or seconds a segment
+      --min-frame-side PX  the short side auto keeps each frame at (default
+                           $DCIDE_MIN_FRAME_SIDE, else 360)
       --language L         the language spoken (default: detected)
       --asr-device D       auto (default: the GPU when d1 is on it), cpu, gpu,
                            cuda or webgpu

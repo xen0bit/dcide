@@ -106,6 +106,12 @@ func (a *askView) curl(served string) (cmds, notes []string, err error) {
 	if checked(a.in.noAudio.Variable()) {
 		notes = append(notes, `the HTTP API reads videos' sound tracks: "frames only" is left out`)
 	}
+	if seg, err := a.in.segment(); err == nil && seg != input.SegmentAuto {
+		notes = append(notes, "the HTTP API reads long videos in auto segments: how this one is read is left out")
+	}
+	if a.w.prefs.MinFrameSide > 0 {
+		notes = append(notes, "the HTTP API keeps frames at the daemon's smallest size ($DCIDE_MIN_FRAME_SIDE, else 360): the setting is left out")
+	}
 	if checked(a.uncal.Variable()) {
 		notes = append(notes, "the HTTP API answers calibrated: uncalibrated is left out")
 	}

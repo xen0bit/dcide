@@ -200,6 +200,31 @@ func TestSoundThroughTheDaemon(t *testing.T) {
 	if r.code != ExitOK || fake.Stats().LastState != "yes, 1.0 seconds of sound" {
 		t.Errorf("piped m4a: exit %d, state %#v, %s", r.code, fake.Stats().LastState, r.stderr)
 	}
+	// --segment reaches the daemon: a video cut in three is three passes,
+	// from a path or piped (spooled until its last segment is read).
+	clip := filepath.Join(audioTestdata, "h264+sound.mp4")
+	before := fake.Stats().Asks
+	r = runSpeech(t, nil, nil, "--no-audio", "--segment", "1", "-f", clip, "Q?")
+	if r.code != ExitOK || fake.Stats().Asks-before != 3 || !strings.Contains(r.stdout, `"segments"`) {
+		t.Errorf("--segment 1: exit %d, %d asks, %s %s", r.code, fake.Stats().Asks-before, r.stdout, r.stderr)
+	}
+	data, err := os.ReadFile(clip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = fake.Stats().Asks
+	r = runSpeech(t, bytes.NewReader(data), nil, "-a", "--no-audio", "--segment", "1", "Q?")
+	if r.code != ExitOK || fake.Stats().Asks-before != 3 {
+		t.Errorf("piped, --segment 1: exit %d, %d asks, %s", r.code, fake.Stats().Asks-before, r.stderr)
+	}
+	before = fake.Stats().Asks
+	r = runSpeech(t, nil, nil, "-a", "--no-audio", "--segment", "whole", "-f", clip, "Q?")
+	if r.code != ExitOK || fake.Stats().Asks-before != 1 {
+		t.Errorf("--segment whole: exit %d, %d asks, %s", r.code, fake.Stats().Asks-before, r.stderr)
+	}
+	if r = runSpeech(t, nil, nil, "-a", "--segment", "soon", "-f", clip, "Q?"); r.code == ExitOK || !strings.Contains(r.stderr, "--segment") {
+		t.Errorf("--segment soon: exit %d, %s", r.code, r.stderr)
+	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, "dcide-*")); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
 	}

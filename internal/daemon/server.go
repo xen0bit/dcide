@@ -379,7 +379,7 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, errorf(CodeModel, "%v", err))
 		return
 	}
-	writeJSON(w, http.StatusOK, AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback})
+	writeJSON(w, http.StatusOK, AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments})
 }
 
 // run asks the loaded model a job, waiting for it to load and for a free
@@ -478,7 +478,14 @@ func jobOf(req AskRequest) (engine.Job, *Error) {
 		}
 		job.Sources = append(job.Sources, src)
 	}
-	job.Input = input.Options{Start: req.Start, End: req.End, NoAudio: req.NoAudio}
+	seg, err := input.ParseSegment(req.Segment)
+	if err != nil {
+		return job, errorf(CodeBadRequest, "%v", err)
+	}
+	if req.MinFrameSide < 0 {
+		return job, errorf(CodeBadRequest, "min_frame_side is a positive number of pixels, not %d", req.MinFrameSide)
+	}
+	job.Input = input.Options{Start: req.Start, End: req.End, NoAudio: req.NoAudio, Segment: seg, MinFrameSide: req.MinFrameSide}
 	job.Options = req.Options
 	return job, nil
 }

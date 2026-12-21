@@ -43,6 +43,12 @@ type inputsPanel struct {
 	start   *tk.TEntryWidget
 	end     *tk.TEntryWidget
 	noAudio *tk.TCheckbuttonWidget
+	// segMode is how a long video is cut into passes (auto, whole clip,
+	// every N s), segSecs the N, and segNote what that makes of the video
+	// shown.
+	segMode *tk.TComboboxWidget
+	segSecs *tk.TEntryWidget
+	segNote *tk.TLabelWidget
 	note    *tk.TLabelWidget
 	preview *picture
 	// shown is the video whose frames the preview is waiting for or
@@ -137,6 +143,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	row++
 
 	p.preview = newPicture(f, 300, 150)
+	p.preview.videoHeight, p.preview.baseHeight = 230, 150
 	grid(p.preview.c)
 	tk.TclAfterIdle(func() {
 		if p.preview.img == nil && p.shown.path == "" {
@@ -167,9 +174,27 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	tk.Grid(p.end, tk.Row(0), tk.Column(3), tk.Padx("0.5m"))
 	tk.Grid(p.noAudio, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"))
 	tip(p.end, "Empty: to the end")
+	segs := media.TFrame()
+	p.segMode = combo(segs.Window, segAuto, 11, segAuto, segWhole, segEvery)
+	p.segSecs = segs.TEntry(tk.Width(5), tk.Textvariable("10"))
+	tk.Grid(label(segs.Window, "Long videos, read", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(p.segMode, tk.Row(0), tk.Column(1), tk.Padx("0.5m"))
+	tk.Grid(p.segSecs, tk.Row(0), tk.Column(2))
+	tk.Grid(label(segs.Window, "s", ""), tk.Row(0), tk.Column(3))
+	tk.Grid(segs, tk.Row(2), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"), tk.Pady("0.3m 0"))
+	tip(p.segMode, "auto: in equal segments, one pass each, so each frame keeps its minimum size (Settings); whole clip: one pass, frames shrinking as the clip gets longer")
+	p.segNote = label(media.Window, "", "Muted", tk.Wraplength("75m"))
+	tk.Grid(p.segNote, tk.Row(3), tk.Column(0), tk.Columnspan(4), tk.Sticky("w"))
+	p.showSegSecs()
+	tk.Bind(p.segMode, "<<ComboboxSelected>>", tk.Command(func() {
+		p.showSegSecs()
+		if p.shown.path != "" {
+			p.showSelected()
+		}
+	}))
 	// The frames shown are the frames read: they follow the times, once
 	// typing pauses.
-	for _, e := range []*tk.TEntryWidget{p.start, p.end} {
+	for _, e := range []*tk.TEntryWidget{p.start, p.end, p.segSecs} {
 		tk.Bind(e, "<KeyRelease>", tk.Command(func() {
 			p.retime++
 			n := p.retime
@@ -400,6 +425,7 @@ func (p *inputsPanel) clear() {
 // first video.
 func (p *inputsPanel) showSelected() {
 	p.shown = frameKey{}
+	p.segNote.Configure(tk.Txt(""))
 	idx := p.selectedIndexes()
 	if p.onSelect != nil {
 		path := ""
@@ -434,38 +460,112 @@ func (p *inputsPanel) showSelected() {
 }
 
 // showVideo shows the frames a question reads of a video, between the
-// start and end, decoding them in the background.
+// start and end and cut into passes as asked, decoding them in the
+// background.
 func (p *inputsPanel) showVideo(path string) {
 	start, end, _, err := p.mediaWindow()
+	if err == nil {
+		_, err = p.segment()
+	}
 	if err != nil {
 		p.shown = frameKey{path: path} // still following the times
+		p.segNote.Configure(tk.Txt(""))
 		p.preview.message(err.Error())
 		return
 	}
-	st, err := os.Stat(path)
+	k, err := p.frameKey(path, start, end)
 	if err != nil {
 		p.preview.message(err.Error())
 		return
-	}
-	k := frameKey{path: path, size: st.Size(), mod: st.ModTime(), start: start, end: end}
-	if _, v, err := assets.DecisionVariantOf(p.w.prefs.settings().D1.Model); err == nil {
-		k.rules = d1.VideoRules(v.Family)
 	}
 	if k == p.shown {
 		return
 	}
 	p.shown = k
 	p.preview.message("Reading the frames d1 reads of " + filepath.Base(path) + "…")
-	sampleVideo(k, func(s *sampledVideo) {
+	p.preview.sizeFor(true)
+	planVideo(k, func(vp *videoPlan) {
 		if p.shown != k {
 			return // another file, or other times, since
 		}
-		if s.err != nil {
-			p.preview.message(s.err.Error())
+		if vp.err != nil {
+			p.segNote.Configure(tk.Txt(""))
+			p.preview.message(vp.err.Error())
 			return
 		}
-		p.preview.showFrames(s)
+		p.segNote.Configure(tk.Txt(planNote(vp.plan)))
+		p.preview.showVideo(k, vp.plan)
 	})
+}
+
+// frameKey is how a question reads the video at path, by the form and
+// the settings.
+func (p *inputsPanel) frameKey(path string, start, end float64) (frameKey, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return frameKey{}, err
+	}
+	seg, _ := p.segment()
+	k := frameKey{path: path, size: st.Size(), mod: st.ModTime(), start: start, end: end, segment: seg, minSide: p.w.prefs.minFrameSide()}
+	if _, v, err := assets.DecisionVariantOf(p.w.prefs.settings().D1.Model); err == nil {
+		k.rules = d1.VideoRules(v.Family)
+	}
+	return k, nil
+}
+
+// planNote says how a video is read: in how many passes, and how large
+// its frames are, beside how large they would be read whole.
+func planNote(pl input.Plan) string {
+	if pl.Whole {
+		return fmt.Sprintf("One pass: frames %d×%d", pl.Width, pl.Height)
+	}
+	return fmt.Sprintf("%d segments of %.1fs: frames %d×%d (whole, %d×%d)", pl.Len(), pl.Ends[0]-pl.Starts[0], pl.Width, pl.Height, pl.WholeWidth, pl.WholeHeight)
+}
+
+// The choices of how a long video is read.
+const (
+	segAuto  = "auto"
+	segWhole = "whole clip"
+	segEvery = "every"
+)
+
+// showSegSecs enables the seconds a segment when they are asked for.
+func (p *inputsPanel) showSegSecs() {
+	if p.segMode.Textvariable() == segEvery {
+		p.segSecs.Configure(tk.State("normal"))
+	} else {
+		p.segSecs.Configure(tk.State("disabled"))
+	}
+}
+
+// segment is input.Options.Segment, as the form says.
+func (p *inputsPanel) segment() (float64, error) {
+	switch p.segMode.Textvariable() {
+	case segWhole:
+		return input.SegmentWhole, nil
+	case segEvery:
+		s := strings.TrimSpace(p.segSecs.Textvariable())
+		f, err := atof(s)
+		if err != nil || !(f > 0) {
+			return 0, fmt.Errorf("a segment is a positive number of seconds, not %q", s)
+		}
+		return f, nil
+	}
+	return input.SegmentAuto, nil
+}
+
+// setSegment shows a saved input.Options.Segment in the form.
+func (p *inputsPanel) setSegment(seg float64) {
+	switch {
+	case seg == input.SegmentAuto:
+		p.segMode.Configure(tk.Textvariable(segAuto))
+	case seg < 0:
+		p.segMode.Configure(tk.Textvariable(segWhole))
+	default:
+		p.segMode.Configure(tk.Textvariable(segEvery))
+		p.segSecs.Configure(tk.Textvariable(fmtNum(seg)))
+	}
+	p.showSegSecs()
 }
 
 func (p *inputsPanel) firstVideo() string {
@@ -622,14 +722,20 @@ func (p *inputsPanel) mediaWindow() (start, end float64, noAudio bool, err error
 // picture is a canvas showing a picture scaled to fit, with boxes drawn
 // over it.
 type picture struct {
-	c      *tk.CanvasWidget
-	path   string
-	img    image.Image
-	boxes  []drawnBox
-	video  *sampledVideo // a video's frames, shown instead of img
-	photo  *tk.Img
-	width  int
-	height int
+	c     *tk.CanvasWidget
+	path  string
+	img   image.Image
+	boxes []drawnBox
+	video *videoView // a video's frames, shown instead of img
+	photo *tk.Img
+	strip *tk.Img // a video's frames, small
+	// videoBound: the keys and clicks that move through a video are bound.
+	videoBound bool
+	// videoHeight, when set, is the canvas's height while it shows a
+	// video, and baseHeight otherwise.
+	videoHeight, baseHeight int
+	width                   int
+	height                  int
 	// maxHeight, when set, makes the canvas as tall as the picture needs
 	// at its width, up to this many pixels: the picture fills its space.
 	maxHeight func() int
@@ -701,6 +807,7 @@ func (p *picture) show(path string, boxes []drawnBox) {
 		return
 	}
 	p.path, p.img, p.boxes, p.video = path, img, boxes, nil
+	p.sizeFor(false)
 	if !p.fit() {
 		p.redraw()
 	}
@@ -708,8 +815,23 @@ func (p *picture) show(path string, boxes []drawnBox) {
 
 func (p *picture) clear() { p.path, p.img, p.boxes, p.video = "", nil, nil, nil; p.c.Delete("all") }
 
+// sizeFor makes the canvas as tall as a video, or anything else, wants.
+func (p *picture) sizeFor(video bool) {
+	if p.videoHeight == 0 {
+		return
+	}
+	h := p.baseHeight
+	if video {
+		h = p.videoHeight
+	}
+	if atoi(p.c.Height()) != h {
+		p.c.Configure(tk.Height(h))
+	}
+}
+
 func (p *picture) message(s string) {
 	p.clear()
+	p.sizeFor(false)
 	p.c.CreateText(p.width/2, p.height/2, tk.Txt(s), tk.Fill(pal.muted), tk.Width(max(p.width-20, 50)), tk.Justify("center"))
 }
 

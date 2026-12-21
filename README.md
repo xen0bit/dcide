@@ -84,6 +84,28 @@ sounds, and any number of pictures and videos. `--start`/`--end` choose the
 seconds of video and sound to read. `-t` forces what stdin is: `text`,
 `json`, `image`, `video` or `audio`.
 
+A pass of d1 reads a video within one pixel budget, so the longer the clip
+the smaller its frames: 90 seconds of 1080p read whole are frames of
+256×160. dcide therefore reads a long video in segments by default
+(`--segment auto`). It cuts the video into the fewest equal segments whose
+frames keep 360 pixels on their short side (`--min-frame-side`, or
+`$DCIDE_MIN_FRAME_SIDE`), asks each segment in a pass of its own, and
+combines the answers:
+
+- a yes or no is the largest of the segments' ("does it happen anywhere"),
+  with `.all` the smallest and `.mean` the average over the video;
+- a choice averages each option's probability, weighted by segment length
+  (a multiple choice takes each option's largest);
+- a score averages its levels' probabilities;
+- a read (text, number, date) takes the segment most sure it found one.
+
+Each answer then carries `.segments`: every segment's `start`, `end` and
+own answer, which says when in the video something happens. A clip short
+enough to keep its frames that large is read in one pass, as before.
+`--segment whole` (or `0`) always reads in one pass, and `--segment 10`
+cuts the video every 10 seconds. The sound track is written down once for
+the whole video; a model that hears sound gets each segment's share.
+
 ## Models
 
 dcide runs one decision model at a time. `dcide models` lists those it can

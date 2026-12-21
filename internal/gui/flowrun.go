@@ -32,7 +32,7 @@ func (v *flowsView) flowRunner(ctx context.Context) (flow.Runner, error) {
 		model = humanDevice
 	}
 	w := v.w
-	in := input.Options{Warn: func(f string, args ...any) {
+	in := input.Options{MinFrameSide: w.prefs.minFrameSide(), Warn: func(f string, args ...any) {
 		s := fmt.Sprintf(f, args...)
 		post(func() { w.warnf("%s", s) })
 	}}

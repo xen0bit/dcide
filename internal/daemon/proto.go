@@ -103,6 +103,12 @@ type AskRequest struct {
 	End       float64         `json:"end,omitempty"`
 	// NoAudio leaves videos' sound tracks unread.
 	NoAudio bool `json:"no_audio,omitempty"`
+	// Segment is how a video is cut into passes: auto (empty), whole, or
+	// seconds a pass (see input.ParseSegment).
+	Segment string `json:"segment,omitempty"`
+	// MinFrameSide is the short side auto segments keep frames at (0: the
+	// daemon's $DCIDE_MIN_FRAME_SIDE, else 360).
+	MinFrameSide int `json:"min_frame_side,omitempty"`
 	engine.Options
 }
 
@@ -114,6 +120,8 @@ type AskResponse struct {
 	Seconds     float64         `json:"seconds"`
 	Device      string          `json:"device"`
 	Fallback    string          `json:"fallback,omitempty"`
+	// Segments is how many passes read a video in segments (0: none was).
+	Segments int `json:"segments,omitempty"`
 }
 
 // Error codes.

@@ -188,6 +188,8 @@ type options struct {
 	start    float64
 	end      float64
 	noAudio  bool
+	segment  string
+	minSide  int
 
 	daemon   string
 	noDaemon bool
@@ -427,6 +429,8 @@ func newFlags(o *options) *pflag.FlagSet {
 	fs.Float64Var(&o.start, "start", 0, "read videos and sound from this many seconds in")
 	fs.Float64Var(&o.end, "end", 0, "read videos and sound up to this many seconds in (0: the end)")
 	fs.BoolVar(&o.noAudio, "no-audio", false, "leave videos' sound tracks unread (sound files are still read)")
+	fs.StringVar(&o.segment, "segment", "auto", "how a long video is read: auto (in segments whose frames keep --min-frame-side), whole (or 0: one pass), or seconds a segment")
+	fs.IntVar(&o.minSide, "min-frame-side", 0, "the short side, in pixels, auto segments keep each frame at (default $DCIDE_MIN_FRAME_SIDE, else 360)")
 
 	fs.BoolVar(&o.raw, "raw", false, "print only the answers object")
 	fs.BoolVarP(&o.answer, "answer", "a", false, "print each answer's bare value, one a line")
@@ -530,8 +534,16 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	if err != nil {
 		return ExitError, usageError{Err: err}
 	}
+	segment, err := input.ParseSegment(o.segment)
+	if err != nil {
+		return ExitError, usageError{Err: fmt.Errorf("--segment: %w", err)}
+	}
+	if o.minSide < 0 {
+		return ExitError, usagef("--min-frame-side is a positive number of pixels, not %d", o.minSide)
+	}
 	jobOf := func(sources []input.Source) work {
-		j := engine.Job{Questions: qs, Sources: sources, Input: input.Options{Start: o.start, End: o.end, NoAudio: o.noAudio, Warn: warnTo(env)},
+		j := engine.Job{Questions: qs, Sources: sources,
+			Input:   input.Options{Start: o.start, End: o.end, NoAudio: o.noAudio, Segment: segment, MinFrameSide: o.minSide, Warn: warnTo(env)},
 			Options: engine.Options{SetSize: o.setSize, Uncalibrated: o.uncalibrated, ScoreReadout: o.scoreReadout}}
 		if fs.Lookup("abstain-below").Changed {
 			j.Options.AbstainBelow = &o.abstainBelow
@@ -613,7 +625,7 @@ func ask(ctx context.Context, args []string, env Env) (int, error) {
 	case o.exitCode:
 		// grep -q: the status is the answer.
 	default:
-		out := session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback}
+		out := session.Envelope{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments}
 		if err := writeJSON(env.Stdout, out, env.StdoutTTY); err != nil {
 			return ExitError, err
 		}

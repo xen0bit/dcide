@@ -61,6 +61,9 @@ type SavedInputs struct {
 	Start   float64  `json:"start,omitempty"`
 	End     float64  `json:"end,omitempty"`
 	NoAudio bool     `json:"no_audio,omitempty"`
+	// Segment is how a long video is cut into passes: "" (auto), "whole",
+	// or seconds a pass (input.ParseSegment).
+	Segment string `json:"segment,omitempty"`
 }
 
 // Where a batch's items come from.

@@ -161,6 +161,19 @@ func (c *Clip) SampleBy(rules vision.VideoRules, start, end float64) ([]Frame, e
 	return frames, nil
 }
 
+// FrameSize is the size of the clip's pictures, upright, as decoded: its
+// first frame is decoded to tell.
+func (c *Clip) FrameSize() (w, h int, err error) {
+	if len(c.order) == 0 {
+		return 0, 0, fmt.Errorf("the clip has no frames")
+	}
+	f, err := c.Frames([]int{0}, func(w, h int) (int, int) { return w, h })
+	if err != nil {
+		return 0, 0, err
+	}
+	return f[0].Picture.W, f[0].Picture.H, nil
+}
+
 // first is the presentation-order index of the first frame shown at or
 // after start seconds.
 func (c *Clip) first(start float64) int { return sort.SearchFloat64s(c.times, start-1e-9) }

@@ -506,6 +506,56 @@ func (r VideoRules) Video(frames []*Picture, fps float64, videoToken string) (Me
 	return VideoAt(sampled, times, videoToken)
 }
 
+// SegmentFor is how many seconds of a clip one pass reads so that every
+// frame keeps at least minSide pixels on its short side (or the most the
+// model gives a frame, or the clip's own, when that is smaller) and the frames are sampled at the full two a second:
+// duration itself when the whole clip reads so, else duration cut into the
+// fewest equal pieces that do, none shorter than the two seconds four frames
+// take. The clip's frames are height x width, upright, at fps.
+func (r VideoRules) SegmentFor(duration, fps float64, height, width, minSide int) float64 {
+	r = r.orD1()
+	if fps <= 0 {
+		fps = videoFPS
+	}
+	// No frame is asked to be larger than the clip's own, nor than the
+	// fewest frames a pass reads are made: VLX-Decide caps each frame's
+	// pixels however few there are.
+	target := min(minSide, min(height, width)/factor*factor)
+	if h, w, err := r.Size(minFrames, height, width); err == nil {
+		target = min(target, min(h, w))
+	}
+	target = max(target, factor)
+	ok := func(d float64) bool {
+		total := int(math.Round(d * fps))
+		if total < 2 {
+			return true
+		}
+		if float64(total)/fps*videoFPS > float64(r.MaxFrames) {
+			return false // sampled more thinly than two a second
+		}
+		h, w, err := r.Size(len(r.Sample(total, fps)), height, width)
+		return err != nil || min(h, w) >= target
+	}
+	if !(duration > 0) || ok(duration) {
+		return duration
+	}
+	shortest := float64(minFrames) / videoFPS
+	most := max(int(duration/shortest), 1)
+	if !ok(duration / float64(most)) {
+		return duration / float64(most)
+	}
+	lo, hi := 1, most // ok(duration/hi), not ok(duration/lo)
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if ok(duration / float64(mid)) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return duration / float64(hi)
+}
+
 // SampleFrames is D1Video.Sample.
 func SampleFrames(total int, fps float64) []int { return D1Video.Sample(total, fps) }
 
