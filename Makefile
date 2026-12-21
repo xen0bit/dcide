@@ -58,6 +58,16 @@ test-coverage:
 	DCIDE_OFFLINE=1 go test -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
 
+# mcp.claude and mcp.opencode install dcide, then register it (and its
+# agent skill) with Claude Code or opencode.
+.PHONY: mcp.claude
+mcp.claude: install
+	"$$(go env GOBIN | grep . || echo "$$(go env GOPATH)/bin")/dcide" mcp install claude
+
+.PHONY: mcp.opencode
+mcp.opencode: install
+	"$$(go env GOBIN | grep . || echo "$$(go env GOPATH)/bin")/dcide" mcp install opencode
+
 .PHONY: lint
 lint:
 	go vet ./...
@@ -103,6 +113,8 @@ help:
 	@echo "make test         - offline tests (no model download)"
 	@echo "make test-model   - also run the tests that need the real model"
 	@echo "make lint         - go vet and golangci-lint"
+	@echo "make mcp.claude   - install, then register dcide (and its skill) with Claude Code"
+	@echo "make mcp.opencode - install, then register dcide (and its skill) with opencode"
 	@echo "make snapshot     - goreleaser dry run into dist/"
 	@echo "make d1.lock      - re-pin the model and runtime downloads"
 	@echo "make d1.fixtures  - regenerate internal/d1/testdata from d1-2B's Python code"

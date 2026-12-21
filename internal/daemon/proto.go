@@ -81,6 +81,8 @@ type Status struct {
 	// HTTP is the TCP address the System One API is served on, if any.
 	HTTP  string `json:"http,omitempty"`
 	Paths Paths  `json:"paths"`
+	// MCP says MCP is served at /mcp of HTTP.
+	MCP bool `json:"mcp,omitempty"`
 }
 
 // Input is one input of a request: a file the daemon reads, or bytes sent

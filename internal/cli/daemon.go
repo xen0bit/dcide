@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/mcpserver"
 	"github.com/xen0bit/dcide/internal/session"
 )
 
@@ -29,6 +32,7 @@ type serveFlags struct {
 	socket        string
 	help          bool
 
+	mcp                  bool
 	httpAddr, apiKeyFile string
 	httpOrigins          []string
 	httpMaxBody          int64
@@ -47,6 +51,7 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.StringVar(&f.httpAddr, "http", "", "also serve the System One API (POST /v1/systemone, as llama-server) on this address, e.g. 127.0.0.1:8080 (default $DCIDE_HTTP; none)")
 	fs.StringVar(&f.apiKeyFile, "api-key-file", "", "a file of API keys, one a line, that HTTP requests must carry as Authorization: Bearer KEY (else $DCIDE_API_KEY, comma-separated); needed beyond 127.0.0.1")
 	fs.StringSliceVar(&f.httpOrigins, "http-allow-origin", nil, "a web page's origin allowed to call the HTTP API, e.g. https://app.example (repeat; * is any)")
+	fs.BoolVar(&f.mcp, "mcp", false, "with --http, also serve dcide's MCP tools (dcide mcp) at /mcp, for agents elsewhere; behind the same API keys")
 	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
 	fs.BoolVarP(&f.help, "help", "h", false, "show this help")
 	return fs, f
@@ -73,6 +78,10 @@ for decision models: POST /v1/systemone, GET /v1/models, GET /health. The
 TypeSafe SDKs reach it with TYPESAFE_BASE_URL=http://ADDR. Beyond
 127.0.0.1 it needs an API key (DCIDE_API_KEY or --api-key-file), sent as
 Authorization: Bearer KEY.
+
+With --mcp it also serves dcide's MCP tools (dcide mcp --help) at /mcp,
+over streamable HTTP, for agents on other machines: inputs come in the
+request (text, base64), never by path. It is behind the same API keys.
 
 It also serves POST /v1/flows/run: {"flow": FLOW, "inputs": [{"text": ...}
 or {"data": BASE64, "kind": "image"}], "subflows": {"file.flow.json": FLOW}}
@@ -131,11 +140,15 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	if err != nil {
 		return usageError{Err: err}
 	}
-	err = daemon.Serve(ctx, daemon.Config{
+	cfg := daemon.Config{
 		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR, ASRModel: asrModel, HTTP: hc,
 		IdleTimeout: f.idleTimeout, MaxConcurrent: f.maxConcurrent,
 		Version: env.Version, Log: log,
-	})
+	}
+	if f.mcp {
+		cfg.MCP = mcpHandler(env.Version, f.model.verbose)
+	}
+	err = daemon.Serve(ctx, cfg)
 	if errors.Is(err, daemon.ErrRunning) {
 		c := daemon.NewClient(paths)
 		if pid, perr := c.PID(); perr == nil {
@@ -185,10 +198,35 @@ func runLoad(ctx context.Context, args []string, env Env) error {
 
 // sameHTTP refuses a running daemon that does not serve HTTP as asked.
 func sameHTTP(st *daemon.Status, hc *daemon.HTTPConfig) error {
-	if hc == nil || st.HTTP != "" {
+	if hc == nil {
 		return nil
 	}
-	return fmt.Errorf("a model is already loaded (pid %d) without --http; `dcide unload` first to serve it over HTTP", st.PID)
+	if st.HTTP == "" {
+		return fmt.Errorf("a model is already loaded (pid %d) without --http; `dcide unload` first to serve it over HTTP", st.PID)
+	}
+	if hc.MCP && !st.MCP {
+		return fmt.Errorf("a model is already loaded (pid %d) without --mcp; `dcide unload` first to serve MCP at /mcp", st.PID)
+	}
+	return nil
+}
+
+// mcpHandler serves the MCP tools at /mcp of the daemon's HTTP listener,
+// with the model the daemon holds.
+func mcpHandler(version string, verbose bool) func(daemon.MCPModel) http.Handler {
+	return func(m daemon.MCPModel) http.Handler {
+		level := slog.LevelWarn
+		if verbose {
+			level = slog.LevelInfo
+		}
+		return mcpserver.Handler(mcpserver.Options{
+			Version: version, Logger: mcpserver.NewLogger(level),
+			Backend: mcpserver.FuncBackend{
+				AskFunc:    m.Ask,
+				StatusFunc: func(context.Context) (any, error) { return m.Status(), nil },
+				ModelFunc:  m.Model,
+			},
+		})
+	}
 }
 
 // waitLoaded waits for the daemon's model, drawing its downloads, and
@@ -227,6 +265,9 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 	_, _ = fmt.Fprintf(env.Stderr, "dcide: %s loaded on %s (pid %d); `dcide unload` frees it\n", name, dev, st.PID)
 	if st.HTTP != "" {
 		_, _ = fmt.Fprintf(env.Stderr, "dcide: the System One API is served on http://%s/v1/systemone\n", st.HTTP)
+		if st.MCP {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: MCP is served on http://%s/mcp\n", st.HTTP)
+		}
 	}
 	return writeJSON(env.Stdout, st, env.StdoutTTY)
 }
@@ -241,12 +282,12 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 		addr = os.Getenv("DCIDE_HTTP")
 	}
 	if addr == "" {
-		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 {
-			return nil, errors.New("--api-key-file and --http-allow-origin go with --http")
+		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp {
+			return nil, errors.New("--api-key-file, --http-allow-origin and --mcp go with --http")
 		}
 		return nil, nil
 	}
-	c := &daemon.HTTPConfig{Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20}
+	c := &daemon.HTTPConfig{Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp}
 	c.APIKeys = apiKeys(os.Getenv("DCIDE_API_KEY"), ",")
 	if f.apiKeyFile != "" {
 		raw, err := os.ReadFile(f.apiKeyFile)

@@ -81,6 +81,12 @@ These are linked into the binary under their own licenses:
 - github.com/icza/bitio (Apache-2.0)
 - github.com/dlclark/regexp2 (MIT)
 - github.com/spf13/pflag (BSD-3-Clause)
-- golang.org/x/image, golang.org/x/sys, golang.org/x/text (BSD-3-Clause)
+- github.com/modelcontextprotocol/go-sdk (Apache-2.0, with earlier
+  contributions under MIT)
+- github.com/google/jsonschema-go (MIT)
+- github.com/yosida95/uritemplate/v3 (BSD-3-Clause)
+- github.com/segmentio/encoding (MIT), github.com/segmentio/asm (MIT-0)
+- golang.org/x/image, golang.org/x/sys, golang.org/x/text, golang.org/x/oauth2,
+  golang.org/x/sync, golang.org/x/time (BSD-3-Clause)
 
 Each release's SBOMs (`*.sbom.json`) list the exact versions.
