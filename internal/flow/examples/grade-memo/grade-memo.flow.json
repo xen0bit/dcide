@@ -1,0 +1,40 @@
+{
+  "name": "grade-memo",
+  "summary": "Grade a decision memo against a rubric: is it clear, does it back its claims with figures, does it end in a recommendation. Each missing item counts as an issue; a memo with issues, or one that is hard to follow, goes back for revision.",
+  "start": "start",
+  "nodes": [
+    {"id": "start", "kind": "start", "x": 40, "y": 160, "next": "rubric"},
+    {
+      "id": "rubric", "kind": "ask", "title": "Read against the rubric", "x": 240, "y": 140,
+      "questions": {
+        "clarity": {"type": "score", "instructions": "How easy is the memo to follow for a busy reader?", "criteria": ["confusing", "rambling", "clear", "crisp"]},
+        "evidence": {"type": "noul", "instructions": "Does the memo back its main claims with concrete figures or data?"},
+        "recommendation": {"type": "noul", "instructions": "Does the memo end with a clear recommendation of what to do?"}
+      },
+      "next": "check-evidence"
+    },
+    {
+      "id": "check-evidence", "kind": "rule", "title": "Evidence?", "x": 480, "y": 60,
+      "branches": [{"when": [{"ref": "rubric.evidence", "is": "no"}], "to": "no-evidence"}],
+      "next": "check-recommendation"
+    },
+    {"id": "no-evidence", "kind": "set", "title": "+1 issue", "x": 480, "y": 220, "add": {"issues": 1}, "set": {"missing_evidence": true}, "next": "check-recommendation"},
+    {
+      "id": "check-recommendation", "kind": "rule", "title": "Recommendation?", "x": 720, "y": 60,
+      "branches": [{"when": [{"ref": "rubric.recommendation", "is": "no"}], "to": "no-recommendation"}],
+      "next": "verdict"
+    },
+    {"id": "no-recommendation", "kind": "set", "title": "+1 issue", "x": 720, "y": 220, "add": {"issues": 1}, "set": {"missing_recommendation": true}, "next": "verdict"},
+    {
+      "id": "verdict", "kind": "rule", "title": "Verdict", "x": 960, "y": 140,
+      "branches": [
+        {"when": [{"ref": "rubric.clarity", "below": 1.5}], "to": "revise"},
+        {"when": [{"ref": "vars.issues", "above": 0}], "to": "revise"}
+      ],
+      "next": "pass"
+    },
+    {"id": "pass", "kind": "end", "ending": "pass", "x": 1200, "y": 60},
+    {"id": "revise", "kind": "end", "ending": "revise", "x": 1200, "y": 220}
+  ],
+  "inputs": [{"path": "memos/move-to-annual.txt"}]
+}

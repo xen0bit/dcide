@@ -1,0 +1,9 @@
+Subject: Exporting reports to CSV?
+
+Hi there,
+
+Is there a way to export the monthly report as a CSV file? I found the PDF export
+but our finance tool only imports CSV. No rush, just wondering.
+
+Cheers,
+Sam

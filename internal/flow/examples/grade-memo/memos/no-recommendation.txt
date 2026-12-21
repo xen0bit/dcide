@@ -1,0 +1,11 @@
+Memo: Support hours
+
+Tickets that arrive outside office hours wait 14 hours on average for a first
+reply, against 2 hours during the day. They are 31% of all tickets, and their
+satisfaction score is 3.2 out of 5 against 4.4 for the rest.
+
+A second shift would cost about $9,000 a month. An on-call rota would cost about
+$3,500. Outsourcing nights would cost $5,000 and needs a month of training.
+
+There are arguments for each of these options and the team has mixed feelings
+about them.

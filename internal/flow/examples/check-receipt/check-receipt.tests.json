@@ -1,0 +1,8 @@
+{
+  "flow": "check-receipt.flow.json",
+  "cases": [
+    {"name": "lunch", "inputs": [{"path": "photos/lunch.png"}], "expect": "approved"},
+    {"name": "laptop-stand", "inputs": [{"path": "photos/laptop-stand.png"}], "expect": "needs-approval"},
+    {"name": "not-a-receipt", "inputs": [{"path": "photos/hills.png"}], "expect": "not-a-receipt"}
+  ]
+}

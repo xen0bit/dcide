@@ -29,6 +29,15 @@ prompt, readout, parsing and vision code is a Go port of d1-2B's own Python
 `media.py`). The fixtures in `internal/d1/testdata` were generated from that
 Python code.
 
+## Ideas from switch
+
+Flows (`internal/flow`) take ideas from switch, a harness for decision
+models (<https://github.com/osolmaz/switch>, MIT License, Copyright (c) 2026
+Onur Solmaz): questions as a graph whose answers pick the next step, runs
+kept step by step, replayed and forked from any step, and sets of cases with
+the outcome each should reach. The readers of Word, Excel, PowerPoint and
+email files in `internal/input/docs` are ported from its rubric judge.
+
 ## The model
 
 dcide does not include d1-2B. The first run, or `dcide fetch`, downloads it

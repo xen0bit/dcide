@@ -143,8 +143,9 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /models", s.handleModels)
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) { s.handleSystemOne(w, r, c.MaxBody) })
+	mux.HandleFunc("POST /v1/flows/run", func(w http.ResponseWriter, r *http.Request) { s.handleFlowRun(w, r, c.MaxBody) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "%s %s: dcide serves POST /v1/systemone, GET /v1/models and GET /health", r.Method, r.URL.Path)
+		fail(w, http.StatusNotFound, "%s %s: dcide serves POST /v1/systemone, POST /v1/flows/run, GET /v1/models and GET /health", r.Method, r.URL.Path)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {

@@ -1,0 +1,10 @@
+{
+  "flow": "support-triage.flow.json",
+  "cases": [
+    {"name": "outage", "inputs": [{"path": "emails/outage.txt"}], "expect": "escalate"},
+    {"name": "refund", "inputs": [{"path": "emails/refund.txt"}], "expect": "refund"},
+    {"name": "invoice", "inputs": [{"path": "emails/invoice.txt"}], "expect": "billing"},
+    {"name": "spam", "inputs": [{"path": "emails/spam.txt"}], "expect": "ignore"},
+    {"name": "how-to", "inputs": [{"path": "emails/howto.txt"}], "expect": "queue"}
+  ]
+}

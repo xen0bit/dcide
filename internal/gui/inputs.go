@@ -54,6 +54,23 @@ type inputsPanel struct {
 	mode    *tk.TComboboxWidget
 	// onSelect is called with the selected file's path ("" for none).
 	onSelect func(path string)
+	// flow: the inputs of a flow run, which each Ask node picks from by
+	// name; media holds the video times, which flows do not take.
+	flow    bool
+	media   *tk.TFrameWidget
+	heading *tk.TLabelWidget
+}
+
+// flowMode makes the panel a flow's inputs: every input goes to the run,
+// and each Ask node reads the ones it names.
+func (p *inputsPanel) flowMode() {
+	p.flow = true
+	tk.GridRemove(p.media.Window)
+	tk.GridRemove(p.preview.c.Window)
+	tk.GridRemove(p.heading.Window)
+	p.state.t.Configure(tk.Height(3))
+	p.showMode()
+	p.check()
 }
 
 // previewHint is the preview with nothing to show.
@@ -73,7 +90,8 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 		tk.Grid(wd, append([]tk.Opt{tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m")}, opts...)...)
 		row++
 	}
-	grid(label(f, "Inputs", "Heading"))
+	p.heading = label(f, "Inputs", "Heading")
+	grid(p.heading)
 
 	bar := f.TFrame()
 	bar.TButton(tk.Txt("Add files…"), tk.Command(func() { p.addDialog() }))
@@ -163,6 +181,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 		}))
 	}
 	grid(media)
+	p.media = media
 
 	p.note = label(f, "Add files or type text; then ask with Ctrl+Enter.", "Muted", tk.Wraplength("75m"))
 	grid(p.note)
@@ -174,7 +193,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 // showMode shows the choice of how several files are asked about, when
 // there are several.
 func (p *inputsPanel) showMode() {
-	if len(p.files) > 1 {
+	if len(p.files) > 1 && !p.flow {
 		tk.Grid(p.modeF)
 	} else {
 		tk.GridRemove(p.modeF.Window)
@@ -183,7 +202,7 @@ func (p *inputsPanel) showMode() {
 
 // eachMode reports whether each file is asked about on its own.
 func (p *inputsPanel) eachMode() bool {
-	return len(p.files) > 1 && p.mode.Textvariable() == modeEach
+	return !p.flow && len(p.files) > 1 && p.mode.Textvariable() == modeEach
 }
 
 // setAnswer shows file i's answer beside it in the list.
@@ -516,6 +535,19 @@ func (p *inputsPanel) check() string {
 	}
 	msg, style := "", "Muted"
 	inline := strings.TrimSpace(p.state.text()) != ""
+	if p.flow {
+		n := len(p.files) + boolInt(inline)
+		switch n {
+		case 0:
+			msg = "Add the files to run the flow over, or type text; then ▶ Run (Ctrl+Enter)."
+		case 1:
+			msg = "Every Ask node reads this input."
+		default:
+			msg = fmt.Sprintf("%d inputs: each Ask node reads the ones it names under Reads (a file's name, or text), or all of them. A node can read one text at a time, beside pictures and sound.", n)
+		}
+		p.note.Configure(tk.Txt(msg), tk.Style("Muted.TLabel"))
+		return ""
+	}
 	textFiles := states
 	if inline {
 		textFiles--

@@ -1,0 +1,36 @@
+{
+  "name": "support-triage",
+  "summary": "Sort a support email: ignore spam, escalate outages, send money questions to billing and refunds to a person, the rest to the support queue.",
+  "start": "start",
+  "nodes": [
+    {"id": "start", "kind": "start", "x": 40, "y": 160, "next": "read"},
+    {
+      "id": "read", "kind": "ask", "title": "Read the email", "x": 250, "y": 140,
+      "questions": {
+        "spam": {"type": "noul", "instructions": "Is this email spam, a scam or a marketing blast rather than a customer asking for help?"},
+        "urgent": {"type": "noul", "instructions": "Is the sender blocked right now: the service is down, data is lost, or they cannot work at all?"},
+        "topic": {"type": "choice", "instructions": "What is the email mainly about?", "criteria": {"billing": "invoices, charges, payments, refunds or plans", "bug": "something in the product that does not work as it should", "account": "logging in, passwords, users or settings", "question": "how to do something"}}
+      },
+      "branches": [
+        {"when": [{"ref": "spam", "is": "yes"}], "to": "ignore"},
+        {"when": [{"ref": "urgent", "is": "yes"}], "to": "escalate"},
+        {"when": [{"ref": "topic", "is": "billing"}], "to": "money"}
+      ],
+      "next": "queue"
+    },
+    {
+      "id": "money", "kind": "ask", "title": "Money back?", "x": 500, "y": 250,
+      "questions": {
+        "refund": {"type": "noul", "instructions": "Does the sender ask to get money back, or to cancel a charge?"}
+      },
+      "branches": [{"when": [{"ref": "refund", "is": "yes"}], "to": "refund"}],
+      "next": "billing"
+    },
+    {"id": "ignore", "kind": "end", "ending": "ignore", "x": 500, "y": 20},
+    {"id": "escalate", "kind": "end", "ending": "escalate", "x": 500, "y": 130},
+    {"id": "refund", "kind": "end", "ending": "refund", "x": 750, "y": 210},
+    {"id": "billing", "kind": "end", "ending": "billing", "x": 750, "y": 320},
+    {"id": "queue", "kind": "end", "ending": "queue", "x": 500, "y": 400}
+  ],
+  "inputs": [{"path": "emails/outage.txt"}]
+}

@@ -74,6 +74,11 @@ TypeSafe SDKs reach it with TYPESAFE_BASE_URL=http://ADDR. Beyond
 127.0.0.1 it needs an API key (DCIDE_API_KEY or --api-key-file), sent as
 Authorization: Bearer KEY.
 
+It also serves POST /v1/flows/run: {"flow": FLOW, "inputs": [{"text": ...}
+or {"data": BASE64, "kind": "image"}], "subflows": {"file.flow.json": FLOW}}
+runs a flow (dcide help flow) with the loaded model and answers with the
+run: each step, its answers, the branch taken, and the ending.
+
 `
 
 func logTo(w io.Writer) func(string, ...any) {

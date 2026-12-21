@@ -37,7 +37,18 @@ type window struct {
 	tr       *transcribeView
 	models   *modelsView
 	settings *settingsView
+	flows    *flowsView
 	log      *logView
+
+	// human: the person at the window answers the questions, in a
+	// dialog, instead of the model. humanBoxes and humanVar show it.
+	human      bool
+	humanBoxes []*tk.TCheckbuttonWidget
+	humanVar   string
+
+	// scripted: a smoke test or screenshots drive the window, so quitting
+	// asks nothing.
+	scripted bool
 
 	statusModel *tk.TLabelWidget
 	statusRun   *tk.TLabelWidget
@@ -91,6 +102,11 @@ func Run(args []string, app session.App) error {
 			w.openSaved(f)
 			continue
 		}
+		if strings.HasSuffix(f, ".flow.json") {
+			w.flows.open(f)
+			w.selectView(w.flows.frame)
+			continue
+		}
 		w.ask.addFile(f)
 	}
 	w.watchModel()
@@ -106,6 +122,7 @@ func Run(args []string, app session.App) error {
 			}
 		}
 	})
+	w.scripted = *smoke != "" || *shots != ""
 	switch {
 	case *smoke != "":
 		w.runSmoke(*smoke, *shots)
@@ -155,11 +172,10 @@ func (w *window) build() {
 	w.tr = newTranscribeView(w, w.nb.Window)
 	w.models = newModelsView(w, w.nb.Window)
 	w.settings = newSettingsView(w, w.nb.Window)
-	w.nb.Add(w.ask.frame, tk.Txt(" Ask "), tk.Underline(1))
-	w.nb.Add(w.batch.frame, tk.Txt(" Batch "), tk.Underline(1))
-	w.nb.Add(w.tr.frame, tk.Txt(" Transcribe "), tk.Underline(1))
-	w.nb.Add(w.models.frame, tk.Txt(" Models "), tk.Underline(1))
-	w.nb.Add(w.settings.frame, tk.Txt(" Settings "), tk.Underline(1))
+	w.flows = newFlowsView(w, w.nb.Window)
+	for _, v := range w.views() {
+		w.nb.Add(v.frame, tk.Txt(" "+v.name+" "), tk.Underline(1))
+	}
 	tk.Bind(w.nb, "<<NotebookTabChanged>>", tk.Command(func() {
 		if w.current() == w.models.frame.String() {
 			w.models.refresh(false)
@@ -230,12 +246,29 @@ func (w *window) menus() {
 	file.AddCommand(tk.Lbl("Save questions…"), tk.Command(func() { w.ask.q.exportSchema() }))
 	file.AddCommand(tk.Lbl("Save answer…"), tk.Accelerator("Ctrl+S"), tk.Command(func() { w.ask.saveResult() }))
 	file.AddSeparator()
+	file.AddCommand(tk.Lbl("Make a flow from these questions"), tk.Command(func() { w.ask.makeFlow() }))
+	file.AddCommand(tk.Lbl("Open flow…"), tk.Command(func() {
+		openFiles("Open flow", false, flowFilters, func(p []string) { w.selectView(w.flows.frame); w.flows.open(p[0]) })
+	}))
+	file.AddCommand(tk.Lbl("Save flow"), tk.Command(func() { w.flows.save() }))
+	file.AddCommand(tk.Lbl("History…"), tk.Command(func() {
+		w.selectView(w.flows.frame)
+		w.flows.bottom.Select(w.flows.histTab)
+		w.flows.hist.all.Configure(tk.Variable(true))
+		w.flows.hist.refresh()
+	}))
+	file.AddSeparator()
 	file.AddCommand(tk.Lbl("Quit"), tk.Accelerator("Ctrl+Q"), tk.Command(func() { w.quit() }))
 	bar.AddCascade(tk.Lbl("File"), tk.Underline(0), tk.Mnu(file))
 
 	run := bar.Menu()
 	run.AddCommand(tk.Lbl("Run"), tk.Accelerator("Ctrl+Enter"), tk.Command(func() { w.runCurrent() }))
 	run.AddCommand(tk.Lbl("Cancel"), tk.Accelerator("Esc"), tk.Command(func() { w.cancelCurrent() }))
+	run.AddSeparator()
+	w.humanVar = "::dcideHuman"
+	tcl("set %s 0", w.humanVar)
+	run.AddCheckbutton(tk.Lbl("Answer questions myself"), tk.Command(func() { w.setHuman(checked(tcl("set %s", w.humanVar))) }))
+	tcl("%s entryconfigure end -variable %s", run, w.humanVar)
 	run.AddSeparator()
 	run.AddCommand(tk.Lbl("Copy as command"), tk.Accelerator("Ctrl+Shift+C"), tk.Command(func() { w.ask.copyCommand() }))
 	run.AddCommand(tk.Lbl("Copy as curl"), tk.Command(func() { w.ask.copyCurl() }))
@@ -248,15 +281,20 @@ func (w *window) menus() {
 	bar.AddCascade(tk.Lbl("Examples"), tk.Underline(0), tk.Mnu(examples))
 
 	view := bar.Menu()
-	for i, name := range []string{"Ask", "Batch", "Transcribe", "Models", "Settings"} {
-		view.AddCommand(tk.Lbl(name), tk.Accelerator(fmt.Sprintf("Ctrl+%d", i+1)), tk.Command(func() { w.nb.Select(i) }))
+	for i, v := range w.views() {
+		acc := ""
+		if i < 9 {
+			acc = fmt.Sprintf("Ctrl+%d", i+1)
+		}
+		view.AddCommand(tk.Lbl(v.name), tk.Accelerator(acc), tk.Command(func() { w.nb.Select(i) }))
 	}
 	view.AddSeparator()
 	view.AddCommand(tk.Lbl("Log"), tk.Accelerator("Ctrl+L"), tk.Command(func() { w.log.toggle(nil) }))
 	bar.AddCascade(tk.Lbl("View"), tk.Underline(0), tk.Mnu(view))
 
 	help := bar.Menu()
-	help.AddCommand(tk.Lbl("Keyboard shortcuts"), tk.Accelerator("F1"), tk.Command(func() { w.showShortcuts() }))
+	help.AddCommand(tk.Lbl("This tab"), tk.Accelerator("F1"), tk.Command(func() { w.showHelp() }))
+	help.AddCommand(tk.Lbl("Keyboard shortcuts"), tk.Command(func() { w.showShortcuts() }))
 	help.AddCommand(tk.Lbl("About dcide"), tk.Command(func() {
 		tk.MessageBox(tk.Title("About dcide"), tk.Msg("dcide "+w.app.Version),
 			tk.Detail("Typed questions about text, pictures, video and sound, answered on this machine by a decision model (LiquidAI's d1-2B unless another is picked); sound heard by d1-Omni-2B, or written down by Cohere Transcribe 2 for the others.\n\nEverything here is also on the command line: dcide --help."))
@@ -272,10 +310,14 @@ Ctrl+S          save the answer
 Ctrl+Shift+O    open a saved ask or batch
 Ctrl+Shift+S    save the ask (on the Batch tab: the batch)
 Ctrl+Shift+C    copy the question as a dcide command
-Ctrl+1 … 5      Ask, Batch, Transcribe, Models, Settings
+Ctrl+1 … 6      Ask, Flows, Batch, Transcribe, Models, Settings
 Ctrl+L          show or hide the log
 Ctrl+Q          quit
-F1              this list`
+F1              help on the tab shown
+Flows tab       Ctrl+S saves the flow, Delete removes the node
+                selected, Esc stops wiring,
+                Ctrl+Z and Ctrl+Y undo and redo, Ctrl+wheel zooms,
+                the middle button drags the view`
 
 func (w *window) showShortcuts() {
 	tk.MessageBox(tk.Title("Keyboard shortcuts"), tk.Msg("Keyboard shortcuts"), tk.Detail(shortcutsText))
@@ -287,14 +329,21 @@ func (w *window) shortcuts() {
 	bind("<Control-KP_Enter>", w.runCurrent)
 	bind("<Escape>", w.cancelCurrent)
 	bind("<Control-o>", func() { w.ask.addFiles() })
-	bind("<Control-s>", func() { w.ask.saveResult() })
+	bind("<Control-s>", func() {
+		switch w.current() {
+		case w.flows.frame.String():
+			w.flows.save()
+		default:
+			w.ask.saveResult()
+		}
+	})
 	bind("<Control-O>", func() { w.openWork() })
 	bind("<Control-S>", func() { w.saveWork(w.current() == w.batch.frame.String()) })
 	bind("<Control-C>", func() { w.ask.copyCommand() })
 	bind("<Control-l>", func() { w.log.toggle(nil) })
 	bind("<Control-q>", w.quit)
-	bind("<F1>", w.showShortcuts)
-	for i := range 5 {
+	bind("<F1>", w.showHelp)
+	for i := range min(len(w.views()), 9) {
 		bind(fmt.Sprintf("<Control-Key-%d>", i+1), func() { w.nb.Select(i) })
 	}
 }
@@ -307,6 +356,8 @@ func (w *window) runCurrent() {
 		w.batch.run()
 	case w.tr.frame.String():
 		w.tr.run()
+	case w.flows.frame.String():
+		w.flows.run()
 	default:
 		w.nb.Select(0)
 		w.ask.run()
@@ -318,9 +369,13 @@ func (w *window) cancelCurrent() {
 	w.batch.cancel()
 	w.tr.cancel()
 	w.models.cancel()
+	w.flows.cancel()
 }
 
 func (w *window) quit() {
+	if !w.scripted && !w.flows.confirmLeave() {
+		return
+	}
 	w.cancelCurrent()
 	tk.Destroy(tk.App)
 }
@@ -375,6 +430,9 @@ func (w *window) getAsker(ctx context.Context, s session.Settings) (session.Aske
 	key := fmt.Sprintf("%+v|%v|%s|%s|%v", s.D1, s.ASR.Dir+s.ASR.Device+s.ASR.Language, s.Daemon, s.Socket, s.Explicit)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.human {
+		return humanAsker{w}, nil
+	}
 	if w.asker != nil && w.askerKey == key {
 		return w.asker, nil
 	}
@@ -460,6 +518,9 @@ func (w *window) localDevice() string {
 }
 
 func (w *window) setLocalDevice(dev string) {
+	if dev == humanDevice {
+		return
+	}
 	w.mu.Lock()
 	w.local = dev
 	w.mu.Unlock()

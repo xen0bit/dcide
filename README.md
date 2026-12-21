@@ -375,6 +375,57 @@ To have it loaded from login, the packages install a systemd user unit:
 `systemctl --user enable --now dcide`. On macOS, see
 `contrib/launchd/io.github.xen0bit.dcide.plist` in the release archive.
 
+## Flows: Ask with branches
+
+One ask is one pass of the model. Often the answer decides what to ask next,
+or what to do: is this email spam? if not, is it about billing? then does
+the sender want money back? A **flow** is such questions drawn as a graph.
+**Ask** nodes ask typed questions (any of the types above) about the run's
+inputs; their **branches** test the answers ("topic is billing", "total is
+above 100", "where is not found") and go to the next node; **End** nodes say
+how the run ended. **Rule** nodes branch on answers already given, **Set**
+nodes keep counts and flags in variables, and **Sub-flow** nodes run another
+flow file. A flow is a JSON file, `NAME.flow.json`.
+
+```bash
+dcide flow examples ./examples            # three flows, their inputs and tests
+dcide flow run examples/support-triage/support-triage.flow.json \
+    examples/support-triage/emails/refund.txt
+dcide flow test examples/support-triage/support-triage.tests.json
+dcide flow history                        # every run, the GUI's too
+dcide flow replay RUN --fork 3 --answers '{"refund": {"type": "noul", "noul": 0.1}}'
+```
+
+`flow run` prints each step, its answers and the branch taken, and the
+ending; `--json` prints the whole run, and `--expect ENDING` exits 1 when
+the run ends otherwise, for scripts. Inputs are files (text, Word, Excel,
+PowerPoint, PDF with pdftotext installed, email, pictures, video, sound) or
+`--state` text; an Ask node reads all of them, or the ones it names. Every run is kept in the
+history (`DCIDE_HISTORY`, else your config folder), so `replay` can run it
+again through the flow as it is now, with its answers, asking the model only
+where the flow has changed; `--fork N` asks again from step N, and
+`--answers` changes that step's answers first.
+
+A **test set**, `NAME.tests.json` beside the flow, lists inputs and the
+ending each should reach. `dcide flow test` runs them all and says which
+pass, and which changed since the last test: run it after changing the flow,
+or with another model. `flow check` lists what would stop a flow running,
+`flow show` prints it as an outline, `flow export` as SVG or Graphviz DOT,
+and `flow new` writes a starter. `dcide help flow` lists all of it.
+
+The examples run offline, and their tests pass with d1-2B:
+
+- **support-triage** sorts support emails into ignore, escalate, refund,
+  billing and queue.
+- **grade-memo** grades a decision memo, as text or a Word file, against a
+  rubric, counting what is missing.
+- **check-receipt** checks expense photos: is it a receipt, is the total
+  over $100, and where is it printed.
+
+Over HTTP, `dcide serve --http ADDR` runs a flow sent in the request body:
+`POST /v1/flows/run` with `{"flow": {...}, "inputs": [{"text": "..."}]}`
+(pictures as base64 `data`), and returns the run.
+
 ## The window
 
 ```bash
@@ -410,8 +461,23 @@ question asked there and on the command line gets the same answer.
   object, so `dcide -s FILE.dcide` asks them from the command line.
 - **Settings**: the model flags, kept in your config folder
   (`~/.config/dcide/gui.json`); empty fields take the `DCIDE_*` environment.
+- **Flows**: flows, drawn and run. Open an example from the library on the
+  left and press **▶ Run**: the path the run takes lights up on the graph,
+  and the **Result** tab lists each step with its answers, drawn as the Ask
+  tab draws them. Select a node to edit it on the right: an Ask node's
+  questions in the Ask tab's question builder (every type, or JSON), and its
+  branches picked from its questions and their options, never typed.
+  **+ Ask**, **+ Rule** and the others add nodes, wired from the selected
+  one; drag a port (●) onto a node to wire it. The status above the graph
+  says what would stop the flow running. **Fork here** and **Edit answers…**
+  run on from any step; **I answer** has you answer the questions in a
+  dialog instead of the model, to try every branch. **Save as test** keeps a
+  run's inputs and ending in the test set, and the **Tests** tab runs it.
+  **History** lists past runs, the Ask tab's included: show one, replay it
+  through the flow as it is now, run it again, or compare two. On the Ask
+  tab, **Make a flow** turns the questions into a flow to add branches to.
 
-Ctrl+Enter runs, Esc cancels, F1 lists the rest. The packages add dcide to
+Ctrl+Enter runs, Esc cancels, and F1 shows help for the tab in view, with what dcide's words mean. The packages add dcide to
 the desktop's menus and "Open with" lists.
 
 On Linux the window is an X11 client (XWayland is fine), and needs libX11,
