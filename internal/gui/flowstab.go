@@ -32,7 +32,7 @@ type flowsView struct {
 	stop   *tk.TButtonWidget
 	zoomL  *tk.TLabelWidget
 
-	c     *tk.CanvasWidget
+	c *tk.CanvasWidget
 
 	insp      *tk.TFrameWidget
 	inspOf    string
