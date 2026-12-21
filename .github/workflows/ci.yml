@@ -139,6 +139,36 @@ jobs:
           done
           exit $fail
 
+  # The web page's browser-side code has its own tests, and it is not Go.
+  # Building it here is what stops a release finding a broken bundle:
+  # .goreleaser.yaml runs `make web.build` as a before-hook, so a failure
+  # there fails the release after the tag exists.
+  web:
+    name: web (bun)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      # The page's tests, its build, and the check that the build dcide
+      # embeds loads only files that are there.
+      - name: Test and build the page
+        run: make test-web
+
+      - name: Vet with the page embedded
+        run: go vet -tags embed_web ./...
+
   govulncheck:
     name: govulncheck
     runs-on: ubuntu-latest
@@ -184,6 +214,12 @@ jobs:
 
       - name: Install apt repository tooling
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
+
+      # The before-hook builds the web page with bun, as release.yml does.
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
 
       # Pinned to the same versions as release.yml. cosign is what
       # goreleaser-action verifies its own download with; syft builds the
@@ -255,3 +291,17 @@ jobs:
             echo "::error::an offline ask with no model succeeded"; exit 1
           fi
           grep -q "not available offline" err.txt
+
+      # The package carries the web page: the daemon serves it even with no
+      # model to load, and the script it names is there too.
+      - name: Serve the web page from the amd64 package
+        run: |
+          set -euo pipefail
+          sock="$RUNNER_TEMP/dcide.sock"
+          dcide serve --offline --http 127.0.0.1:18080 --socket "$sock" > serve.log 2>&1 &
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:18080/ui/ -o page.html && break; sleep 0.2; done
+          script=$(grep -o 'src="\./[^"]*\.js"' page.html | head -1 | sed 's/src="\.\///; s/"$//')
+          test -n "$script" || { echo "::error::the page names no script"; cat page.html serve.log; exit 1; }
+          curl -sf "http://127.0.0.1:18080/ui/$script" -o /dev/null
+          curl -sf http://127.0.0.1:18080/ui/api/info | grep -q '"version"'
+          dcide unload --socket "$sock"

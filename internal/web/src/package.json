@@ -1,0 +1,10 @@
+{
+  "name": "dcide-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build index.html --outdir ../dist --target browser --minify",
+    "test": "bun test"
+  }
+}

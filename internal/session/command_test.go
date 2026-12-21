@@ -1,4 +1,4 @@
-package gui
+package session
 
 import (
 	"encoding/base64"
@@ -35,8 +35,8 @@ func TestCurlCommand(t *testing.T) {
 		{Key: "state", Value: state},
 		{Key: "questions", Value: prompt.Object{{Key: "q", Value: prompt.Object{{Key: "type", Value: "noul"}, {Key: "instructions", Value: "Is it $5?"}}}}},
 	}
-	for _, files := range [][]curlFile{nil, {{pic, input.Image}}} {
-		cmd, err := curlCommand("http://127.0.0.1:8080/v1/systemone", true, body, files)
+	for _, files := range [][]CurlFile{nil, {{pic, input.Image}}} {
+		cmd, err := CurlCommand("http://127.0.0.1:8080/v1/systemone", true, body, files)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,16 +73,16 @@ func TestCurlCommand(t *testing.T) {
 
 func TestCurlMediaType(t *testing.T) {
 	for _, c := range []struct {
-		f    curlFile
+		f    CurlFile
 		want string
 	}{
-		{curlFile{"a.PNG", input.Image}, "image/png"},
-		{curlFile{"a.mkv", input.Video}, "video/"},
-		{curlFile{"a.m4a", input.Audio}, "audio/"},
-		{curlFile{"a.mp4", input.Audio}, "audio/mp4"},
+		{CurlFile{"a.PNG", input.Image}, "image/png"},
+		{CurlFile{"a.mkv", input.Video}, "video/"},
+		{CurlFile{"a.m4a", input.Audio}, "audio/"},
+		{CurlFile{"a.mp4", input.Audio}, "audio/mp4"},
 	} {
-		if got := c.f.mediaType(); !strings.HasPrefix(got, c.want) {
-			t.Errorf("%s as %s: %s", c.f.path, c.f.kind, got)
+		if got := c.f.MediaType(); !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s as %s: %s", c.f.Path, c.f.Kind, got)
 		}
 	}
 }

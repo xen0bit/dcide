@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -47,6 +48,9 @@ type Config struct {
 	// listener: it is given the loaded model and returns the endpoint,
 	// which the System One API's guards wrap.
 	MCP func(MCPModel) http.Handler
+	// Web, when set, serves the web page at WebPrefix of the HTTP
+	// listener, behind the same guards.
+	Web func(WebModel) http.Handler
 }
 
 // MCPModel is the loaded model as the MCP endpoint asks it.
@@ -82,8 +86,16 @@ type server struct {
 	// speech is opened by the first request with sound, and kept.
 	speech *engine.Speech
 
-	ready    chan struct{} // closed when loading ends, either way
-	stop     chan string   // why to stop
+	ready chan struct{} // closed when loading ends, either way
+	// use is held for reading while a request uses the model, and for
+	// writing while a reload closes it.
+	use sync.RWMutex
+	// baseCtx is what a reload's load runs in; cancelLoad stops it.
+	baseCtx    context.Context
+	cancelLoad context.CancelFunc
+	// webUI is the web page's handler, closed when the daemon stops.
+	webUI    http.Handler
+	stop     chan string // why to stop
 	sem      chan struct{}
 	requests atomic.Int64
 	inFlight atomic.Int64
@@ -176,10 +188,16 @@ func Serve(ctx context.Context, cfg Config) error {
 			auth = "no API key: any program on this machine may ask"
 		}
 		s.logf("serving the System One API on http://%s/v1/systemone (%s)", s.httpAddr, auth)
+		if cfg.Web != nil {
+			s.logf("serving the web page on http://%s%s", s.httpAddr, WebPrefix)
+		}
 	}
 
 	loadCtx, cancelLoad := context.WithCancel(ctx)
 	defer cancelLoad()
+	s.mu.Lock()
+	s.baseCtx = loadCtx
+	s.mu.Unlock()
 	loadErr := make(chan error, 1)
 	go func() { loadErr <- s.load(loadCtx) }()
 
@@ -233,6 +251,9 @@ wait:
 	if web != nil {
 		_ = web.Shutdown(context.Background())
 	}
+	if c, ok := s.webUI.(io.Closer); ok {
+		_ = c.Close()
+	}
 	if loadErr != nil {
 		<-loadErr // the load goroutine has seen cancelLoad
 	}
@@ -254,7 +275,10 @@ wait:
 }
 
 func (s *server) load(ctx context.Context) error {
-	defer close(s.ready)
+	s.mu.Lock()
+	ready, opts := s.ready, s.cfg.Options
+	s.mu.Unlock()
+	defer close(ready)
 	stopWatch := d1.Watch(func(st d1.Status) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -265,7 +289,7 @@ func (s *server) load(ctx context.Context) error {
 		}
 	})
 	defer stopWatch()
-	m, err := s.cfg.Open(ctx, s.cfg.Options)
+	m, err := s.cfg.Open(ctx, opts)
 	if err != nil {
 		s.setState(StateError, err.Error())
 		return err
@@ -314,6 +338,7 @@ func (s *server) status() Status {
 		Started: s.started, LastUsed: time.Unix(0, s.lastUsed.Load()),
 		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths, HTTP: s.httpAddr,
 		MCP: s.httpAddr != "" && s.cfg.MCP != nil,
+		Web: s.httpAddr != "" && s.cfg.Web != nil,
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()
@@ -389,21 +414,37 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 	if s.currentState() == StateStopping {
 		return nil, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading")
 	}
-	// A request made while the model loads waits for it.
-	select {
-	case <-s.ready:
-	case <-ctx.Done():
-		return nil, 0, errorf(CodeCanceled, "canceled")
+	// A request made while the model loads waits for it; one made while
+	// another model loads in its place waits for that one.
+	var m engine.Model
+	for {
+		s.mu.Lock()
+		ready := s.ready
+		s.mu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil, 0, errorf(CodeCanceled, "canceled")
+		}
+		s.use.RLock()
+		s.mu.Lock()
+		var state, loadErr string
+		m, state, loadErr = s.model, s.state, s.err
+		s.mu.Unlock()
+		switch {
+		case state == StateLoading:
+			s.use.RUnlock()
+			continue
+		case state == StateError:
+			s.use.RUnlock()
+			return nil, http.StatusServiceUnavailable, errorf(CodeModel, "the model did not load: %s", loadErr)
+		case m == nil:
+			s.use.RUnlock()
+			return nil, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading")
+		}
+		break
 	}
-	s.mu.Lock()
-	m, state, loadErr := s.model, s.state, s.err
-	s.mu.Unlock()
-	switch {
-	case state == StateError:
-		return nil, http.StatusServiceUnavailable, errorf(CodeModel, "the model did not load: %s", loadErr)
-	case m == nil:
-		return nil, http.StatusServiceUnavailable, errorf(CodeStopping, "the model is unloading")
-	}
+	defer s.use.RUnlock()
 
 	select {
 	case s.sem <- struct{}{}:

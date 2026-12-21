@@ -130,7 +130,7 @@ func (w *window) runSmoke(scenario, shots string) {
 			w.ask.addFile(f)
 		}
 		w.ask.in.mode.Configure(tk.Textvariable(modeEach))
-		w.ask.loadExample(example{schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
+		w.ask.loadExample(example{Schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
 		start = w.ask.run
 		done = func() (bool, error) { return w.ask.cancelRun == nil && len(w.ask.perFile) == len(files), nil }
 		report = func() {
@@ -183,7 +183,7 @@ func (w *window) runSmoke(scenario, shots string) {
 				"label fg", tcl("%s cget -foreground", w.ask.in.note), "style", tcl("%s cget -style", w.ask.in.note))
 		}
 	case "batch":
-		w.ask.loadExample(example{schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
+		w.ask.loadExample(example{Schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
 		w.batch.list.set(strings.ReplaceAll(arg, ",", "\n"))
 		w.batch.filter.Configure(tk.Textvariable("Every answer"))
 		view = w.viewIndex(w.batch.frame)

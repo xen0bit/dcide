@@ -18,8 +18,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xen0bit/dcide/internal/d1/prompt"
+	"github.com/xen0bit/dcide/internal/engine"
 )
 
 // Node kinds.
@@ -549,6 +551,24 @@ func FromQuestions(name string, schema []byte, inputs []Input) *Flow {
 			{ID: "start", Kind: KindStart, Next: "ask", X: 40, Y: 120},
 			{ID: "ask", Kind: KindAsk, Title: name, Questions: json.RawMessage(schema), Next: "done", X: 240, Y: 110},
 			{ID: "done", Kind: KindEnd, Ending: "done", X: 480, Y: 120},
+		},
+	}
+}
+
+// AskRun is an ask - questions answered once - as a run of the flow
+// FromQuestions makes of them, which is how the history keeps it.
+func AskRun(name string, res *engine.Result, schema []byte, inputs []Input, model string, began time.Time) *Run {
+	answers, err := res.MarshalAnswers()
+	if err != nil {
+		answers = []byte("{}")
+	}
+	return &Run{
+		ID: NewID(began), Kind: RunAsk, Name: name, Flow: FromQuestions(name, schema, inputs), Inputs: inputs, Model: model,
+		Started: began, Seconds: time.Since(began).Seconds(), Ending: "done",
+		Steps: []Step{
+			{Node: "start", Kind: KindStart, Took: "next", Next: "ask"},
+			{Node: "ask", Kind: KindAsk, Title: name, Answers: json.RawMessage(bytes.TrimSpace(answers)), Took: "next", Next: "done", Tokens: res.InputTokens, Seconds: res.Seconds},
+			{Node: "done", Kind: KindEnd, Ending: "done"},
 		},
 	}
 }

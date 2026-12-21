@@ -14,6 +14,16 @@ import (
 //go:embed examples
 var examplesFS embed.FS
 
+// ExamplesFS is the built-in flows: a folder an example, holding its flow,
+// test set and sample inputs.
+func ExamplesFS() fs.FS {
+	sub, err := fs.Sub(examplesFS, "examples")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
 // Example is a built-in flow, with its inputs and test set.
 type Example struct {
 	Name    string

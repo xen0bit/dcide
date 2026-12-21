@@ -1,0 +1,721 @@
+/* The Flows tab: a library of flows (the built-in examples, and those kept
+ * in this browser), the graph to build one on, the inspector beside it,
+ * and under it the inputs, the result of a run, the tests and the
+ * history. The same as dcide flow run and dcide flow test. */
+
+import { APIError, call, stream, withMedia } from "../api.js";
+import { app, error, info, status, warn } from "../app.js";
+import { button, confirmDialog, copy, debounce, download, fill, h, pickFiles, prompt, select, tabs } from "../dom.js";
+import { answerDialog } from "../human.js";
+import { Inputs, Picture } from "../inputs.js";
+import { parse, stringify, toPlain } from "../ojson.js";
+import * as store from "../store.js";
+import { Graph } from "./graph.js";
+import { Inspector, kindLabel } from "./inspector.js";
+import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflowNames } from "./model.js";
+import { HistoryPane, RunPane, TestsPane, toWire } from "./runs.js";
+
+const UNDO = 100;
+
+export class FlowsView {
+    constructor() {
+        this.flow = null;
+        this.examples = [];
+        this.undo = [];
+        this.redo = [];
+        this.resultPicture = new Picture();
+        this.graph = new Graph({
+            geometry: app.info.node,
+            onselect: (id) => this.select(id),
+            onchange: () => this.edited(true),
+            onwire: (from, port, to) => this.wire(from, port, to),
+        });
+        this.inspector = new Inspector(this);
+        this.inputs = new Inputs({ flow: true });
+        this.result = new RunPane(this);
+        this.tests = new TestsPane(this);
+        this.history = new HistoryPane(this);
+        this.lib = h("ul.library");
+        this.title = h("span.flowtitle");
+        this.checkNote = h("span.checknote");
+        this.runBtn = button("▶ Run", () => this.run(), { class: "accent", title: "run the flow over the inputs below (Ctrl+Enter); the path it takes lights up" });
+        this.stopBtn = button("Stop", () => this.cancel(), { disabled: true, title: "stop the run (Esc)" });
+        this.humanBox = h("input", { type: "checkbox", title: "answer every question yourself in a dialog instead of the model, to try a flow's branches", onchange: (e) => import("../app.js").then((m) => m.setHuman(e.target.checked)) });
+        app.onHuman.add((on) => (this.humanBox.checked = on));
+        const group = (name, ...kids) => h("div.group", h("div.muted.small", name), h("div.row", kids));
+        const exportSel = select([["", "Export ▾"], ["svg", "SVG drawing"], ["dot", "Graphviz DOT"], ["text", "As text"]], "", {
+            class: "menu",
+            onchange: (e) => {
+                const v = e.target.value;
+                e.target.value = "";
+                if (v) this.export(v);
+            },
+        });
+        const toolbar = h(
+            "div.toolbar",
+            group("File",
+                button("New", () => this.newFlow(), { title: "a new flow: a start, one question, an end for each answer" }),
+                button("Open…", () => this.importFiles(), { title: "read a NAME.flow.json, with the sample files it names (pick them together)" }),
+                button("Save", () => this.save(), { title: "keep the flow in this browser (Ctrl+S)" }),
+                button("Save as…", () => this.saveAs(), { title: "keep the flow in this browser under another name" }),
+                button("Download", () => this.download(), { title: "save NAME.flow.json, as dcide flow run reads it" }),
+            ),
+            group("Build: add a node, then wire it",
+                ["ask", "rule", "set", "flow", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
+                button("Arrange", () => this.arrange(), { class: "small", title: "place the nodes in columns from the start" }),
+                button("Fit", () => this.graph.fit(), { class: "small", title: "fit the flow in the view" }),
+                button("−", () => this.graph.zoomBy(1 / 1.2), { class: "small icon", title: "zoom out (Ctrl+wheel)" }),
+                button("+", () => this.graph.zoomBy(1.2), { class: "small icon", title: "zoom in (Ctrl+wheel)" }),
+                button("↶", () => this.doUndo(), { class: "small icon", title: "undo (Ctrl+Z)" }),
+                button("↷", () => this.doRedo(), { class: "small icon", title: "redo (Ctrl+Y)" }),
+            ),
+            group("Run", this.runBtn, this.stopBtn, h("label.inline", this.humanBox, " I answer")),
+            group("Share",
+                button("Copy command", () => this.copyCommand(), { title: "the dcide flow run command that runs this flow over these inputs" }),
+                exportSel,
+            ),
+        );
+        this.bottom = tabs([
+            { name: "Inputs", content: this.inputs.el },
+            { name: "Result", content: this.result.el },
+            { name: "Tests", content: this.tests.el },
+            { name: "History", content: this.history.el },
+        ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
+        const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
+        const center = h("div.col.canvas", h("div.row", this.title, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        this.el = h("div.view.flows", left, center, h("div.col.insp", this.inspector.el));
+        this.checkSoon = debounce(() => this.runCheck(), 300);
+        this.commitSoon = debounce(() => this.commit(), 400);
+        this.el.addEventListener("keydown", (e) => this.key(e));
+    }
+
+    async init() {
+        try {
+            this.examples = await call("examples");
+        } catch (e) {
+            warn(`examples: ${e.message}`);
+        }
+        await this.refreshLibrary();
+        const last = localStorage.getItem("dcide.flow");
+        const saved = last && (await store.get("flows", last));
+        if (saved) await this.setFlow(normFlow(saved.flow), { savedText: this.text(normFlow(saved.flow)) });
+        else if (this.examples.length) await this.openExample(this.examples[0].name, { quiet: true });
+        else await this.newFlow();
+    }
+
+    /* text is the flow as it is kept, to tell when it changed. */
+    text(f = this.flow) {
+        return f ? stringify(forServer(f, { keepBlobs: true })) : "";
+    }
+
+    dirty() {
+        return this.flow && this.text() !== this.savedText;
+    }
+
+    renderTitle() {
+        if (!this.flow) return;
+        this.title.textContent = `${this.flow.name}${this.dirty() ? " •" : ""}`;
+        this.title.title = this.dirty() ? "changed since it was saved: Save (Ctrl+S) keeps it in this browser" : "";
+    }
+
+    async refreshLibrary() {
+        const saved = (await store.all("flows")).sort((a, b) => a.name.localeCompare(b.name));
+        this.savedNames = saved.map((s) => s.name);
+        const item = (name, sub, open, del) =>
+            h("li", { class: this.flow?.name === name ? "on" : "", onclick: open, title: sub },
+                h("span.name", name), h("span.muted.small", sub), del ? button("×", (e) => {
+                    e.stopPropagation();
+                    del();
+                }, { class: "icon", title: "remove from this browser" }) : null);
+        fill(
+            this.lib,
+            h("li.head", "Examples"),
+            this.examples.map((e) => item(e.name, e.summary, () => this.openExample(e.name))),
+            h("li.head", "In this browser"),
+            saved.length ? saved.map((s) => item(s.name, s.flow?.summary || "", () => this.openSaved(s.name), () => this.deleteSaved(s.name))) : h("li.muted.small", "None yet: Save keeps the open flow here."),
+        );
+    }
+
+    flowNames() {
+        return [...new Set([...(this.savedNames || []), ...this.examples.map((e) => e.name)])];
+    }
+
+    async confirmLeave() {
+        if (!this.dirty()) return true;
+        return confirmDialog("Unsaved changes", `${this.flow.name} has changes that are not saved. Leave them?`, "Leave them");
+    }
+
+    async setFlow(f, { savedText, select: sel = "", quiet = false } = {}) {
+        this.flow = f;
+        this.savedText = savedText ?? "";
+        this.undo = [];
+        this.redo = [];
+        this.committed = this.text();
+        this.graph.lit = [];
+        this.graph.litProb = new Map();
+        this.graph.selected = "";
+        this.result.clear();
+        localStorage.setItem("dcide.flow", f.name);
+        this.draw();
+        this.unfitted = true;
+        this.shown();
+        this.select(sel);
+        this.renderTitle();
+        await this.tests.load();
+        await this.runCheck();
+        await this.refreshLibrary();
+        if (!this.inputs.files.length && !this.inputs.hasText() && f.inputs?.length) await this.loadSampleInputs(true);
+        this.history.refresh();
+        if (!quiet) status(`Opened ${f.name}`);
+    }
+
+    async openFlow(v, { select: sel = "", unsaved = false } = {}) {
+        if (!(await this.confirmLeave())) return;
+        const f = normFlow(v);
+        if (unsaved && f.inputs?.length) await this.inputs.restore(f.inputs);
+        await this.setFlow(f, { select: sel, savedText: unsaved ? "" : undefined });
+        if (unsaved) {
+            const n = f.nodes.find((x) => x.kind === sel) || f.nodes.find((x) => x.kind === "ask");
+            if (n) this.select(n.id);
+        }
+    }
+
+    async openSaved(name) {
+        if (name === this.flow?.name && !this.dirty()) return;
+        if (!(await this.confirmLeave())) return;
+        const rec = await store.get("flows", name);
+        if (!rec) return warn(`${name} is not kept in this browser any more`);
+        const f = normFlow(rec.flow);
+        this.inputs.clear();
+        await this.setFlow(f, { savedText: this.text(f) });
+    }
+
+    /* openByName opens a flow by name: kept, an example, or fallback (a
+     * run's copy of it). */
+    async openByName(name, fallback) {
+        if (this.savedNames?.includes(name)) return this.openSaved(name);
+        if (this.examples.some((e) => e.name === name)) return this.openExample(name);
+        if (fallback && (await this.confirmLeave())) await this.setFlow(normFlow(fallback), { savedText: "" });
+    }
+
+    async deleteSaved(name) {
+        if (!(await confirmDialog("Remove the flow", `Remove ${name} from this browser, with its tests? Download it first to keep a copy.`, "Remove"))) return;
+        await store.del("flows", name);
+        await store.del("tests", name);
+        await store.del("reports", name);
+        await store.removeUnusedBlobs();
+        if (this.flow?.name === name) this.savedText = "";
+        await this.refreshLibrary();
+        this.renderTitle();
+    }
+
+    /* exampleFile is a built-in example's file, kept in this browser. */
+    async exampleFile(ex, rel) {
+        const resp = await call(`examples/${encodeURIComponent(ex)}/${rel.split("/").map(encodeURIComponent).join("/")}`, { raw: true });
+        const blob = await resp.blob();
+        const base = rel.split("/").pop();
+        return store.putBlob(new File([blob], base, { type: blob.type }), base);
+    }
+
+    async exampleInputs(ex, ins) {
+        const out = [];
+        for (const i of ins || []) {
+            if (i.path) {
+                const base = i.path.split("/").pop();
+                out.push({ name: i.name || base, path: base, kind: i.kind, blob: await this.exampleFile(ex, i.path) });
+            } else out.push({ ...i });
+        }
+        return out;
+    }
+
+    async openExample(name, { quiet = false } = {}) {
+        const ex = this.examples.find((e) => e.name === name);
+        if (!ex) return;
+        if (!(await this.confirmLeave())) return;
+        try {
+            const text = await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text());
+            const f = parseFlow(text);
+            f.inputs = await this.exampleInputs(name, f.inputs);
+            if (ex.tests && !(await store.get("tests", f.name))) {
+                const suite = toPlain(parse(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.tests)}`, { raw: true }).then((r) => r.text())));
+                const cases = [];
+                for (const c of suite.cases || []) cases.push({ name: c.name, expect: c.expect, inputs: await this.exampleInputs(name, c.inputs) });
+                await store.put("tests", f.name, { flow: f.name, cases });
+            }
+            this.inputs.clear();
+            await this.setFlow(f, { savedText: this.text(f), quiet });
+            this.example = name;
+        } catch (e) {
+            error(`example ${name}: ${e.message}`);
+        }
+    }
+
+    async newFlow() {
+        if (!(await this.confirmLeave())) return;
+        const name = await prompt("New flow", "Name", "my-flow");
+        if (!name?.trim()) return;
+        try {
+            const r = await callFlow("flows/edit", { op: "new", name: name.trim() });
+            this.inputs.clear();
+            await this.setFlow(r.flow, { select: "" });
+        } catch (e) {
+            error(e.message);
+        }
+    }
+
+    async save() {
+        if (!this.flow) return false;
+        this.commit();
+        if (!this.flow.name) {
+            status("Give the flow a name first");
+            return false;
+        }
+        const kept = this.examples.some((e) => e.name === this.flow.name) && !this.savedNames?.includes(this.flow.name);
+        if (kept) info(`${this.flow.name} is kept in this browser now; the built-in example stays as it was`);
+        await store.put("flows", this.flow.name, { name: this.flow.name, flow: forServer(this.flow, { keepBlobs: true }), saved: new Date().toISOString() });
+        this.savedText = this.text();
+        localStorage.setItem("dcide.flow", this.flow.name);
+        await this.refreshLibrary();
+        this.renderTitle();
+        status(`Saved ${this.flow.name} in this browser`);
+        return true;
+    }
+
+    async saveAs() {
+        const name = await prompt("Save as", "Name", this.flow.name);
+        if (!name?.trim()) return;
+        const old = this.flow.name;
+        this.flow.name = name.trim();
+        if (await store.get("flows", this.flow.name)) {
+            if (!(await confirmDialog("Replace", `${this.flow.name} is kept already: replace it?`, "Replace"))) {
+                this.flow.name = old;
+                return;
+            }
+        }
+        const tests = await store.get("tests", old);
+        if (tests && !(await store.get("tests", this.flow.name))) await store.put("tests", this.flow.name, { ...tests, flow: this.flow.name });
+        await this.save();
+        await this.tests.load();
+        this.inspector.show(this.graph.selected);
+    }
+
+    download() {
+        this.commit();
+        download(`${this.flow.name}${EXT}`, fileText(this.flow), "application/json");
+        if (this.flow.inputs?.some((i) => i.blob)) info("the flow's sample files are named by their names: put them beside the flow file to run it with dcide flow run");
+    }
+
+    async importFiles() {
+        const files = await pickFiles({ accept: ".json,image/*,audio/*,video/*,text/*,.pdf,.docx" });
+        const ff = files.find((f) => f.name.endsWith(EXT)) || files.find((f) => f.name.endsWith(".json"));
+        if (!ff) return;
+        if (!(await this.confirmLeave())) return;
+        try {
+            const f = parseFlow(await ff.text());
+            const byName = new Map(files.map((x) => [x.name, x]));
+            const missing = [];
+            for (const i of f.inputs || []) {
+                if (!i.path) continue;
+                const base = i.path.split("/").pop();
+                const file = byName.get(base);
+                if (file) {
+                    i.name = i.name || base;
+                    i.path = base;
+                    i.blob = await store.putBlob(file, base);
+                } else missing.push(base);
+            }
+            f.inputs = (f.inputs || []).filter((i) => !i.path || i.blob);
+            if (missing.length) warn(`the flow names sample files not picked with it: ${missing.join(", ")}`);
+            this.inputs.clear();
+            await this.setFlow(f, { savedText: "" });
+            status(`Read ${ff.name}: Save keeps it in this browser`);
+        } catch (e) {
+            error(`open ${ff.name}: ${e.message}`);
+        }
+    }
+
+    /* shown is called when the tab shows: a graph drawn while hidden is
+     * fitted to the view now. */
+    shown() {
+        if (this.unfitted) requestAnimationFrame(() => {
+            if (this.graph.svg.getBoundingClientRect().width) {
+                this.graph.fit();
+                this.unfitted = false;
+            }
+        });
+    }
+
+    /* Editing. */
+
+    draw() {
+        this.graph.draw(this.flow);
+    }
+
+    select(id) {
+        this.graph.selected = id || "";
+        this.draw();
+        this.inspector.show(this.graph.selected);
+    }
+
+    /* edited is called after any change to the flow: it is kept for undo
+     * once things are quiet (at once when now), and checked. */
+    edited(now = false) {
+        if (now) this.commit();
+        else this.commitSoon();
+        this.checkSoon();
+        this.renderTitle();
+        if (now) this.draw();
+    }
+
+    commit() {
+        const t = this.text();
+        if (t === this.committed) return;
+        this.undo.push(this.committed);
+        if (this.undo.length > UNDO) this.undo.shift();
+        this.redo = [];
+        this.committed = t;
+        this.renderTitle();
+    }
+
+    restore(text) {
+        this.flow = parseFlow(text);
+        this.committed = text;
+        if (!this.flow.nodes.some((n) => n.id === this.graph.selected)) this.graph.selected = "";
+        this.draw();
+        this.inspector.show(this.graph.selected);
+        this.renderTitle();
+        this.checkSoon();
+    }
+
+    doUndo() {
+        this.commit();
+        if (!this.undo.length) return status("Nothing to undo");
+        this.redo.push(this.committed);
+        this.restore(this.undo.pop());
+    }
+
+    doRedo() {
+        if (!this.redo.length) return status("Nothing to redo");
+        this.undo.push(this.committed);
+        this.restore(this.redo.pop());
+    }
+
+    async runCheck() {
+        if (!this.flow) return;
+        try {
+            this.check = await call("flows/check", { body: { flow: forServer(this.flow) } });
+        } catch (e) {
+            this.check = { issues: [{ message: e.message }], runs: false, endings: [] };
+        }
+        const issues = new Map();
+        for (const i of this.check.issues || []) if (i.node && (!i.warning || !issues.has(i.node))) issues.set(i.node, i.warning ? "warning" : "error");
+        this.graph.issues = issues;
+        this.draw();
+        const errs = (this.check.issues || []).filter((i) => !i.warning).length;
+        const warns = (this.check.issues || []).length - errs;
+        this.checkNote.textContent = errs ? `✗ ${errs} problem${errs === 1 ? "" : "s"} stop it running` : warns ? `✓ runs · ${warns} warning${warns === 1 ? "" : "s"}` : "✓ runs";
+        this.checkNote.className = errs ? "checknote error" : "checknote ok";
+        this.checkNote.title = (this.check.issues || []).map((i) => `${i.node ? `${i.node}: ` : ""}${i.message}`).join("\n");
+        this.checkNote.onclick = () => this.select("");
+        if (this.graph.selected) this.inspector.showIssues();
+        else this.inspector.show("");
+    }
+
+    /* change sends the flow to flows/edit for op, and takes back what it
+     * answers. */
+    async change(op, extra) {
+        this.commit();
+        try {
+            const r = await callFlow("flows/edit", { op, flow: forServer(this.flow, { keepBlobs: true }), ...extra });
+            const blobs = new Map((this.flow.inputs || []).map((i) => [i.name, i.blob]));
+            r.flow.inputs = (r.flow.inputs || []).map((i) => ({ ...i, blob: blobs.get(i.name) }));
+            this.flow = r.flow;
+            this.edited(true);
+            return r;
+        } catch (e) {
+            warn(`${op}: ${e.message}`);
+            return null;
+        }
+    }
+
+    async addNode(kind) {
+        const c = this.graph.center();
+        const r = await this.change("add", { kind, id: this.graph.selected, x: c.x - app.info.node.width / 2, y: c.y - app.info.node.height / 2 });
+        if (r) this.select(r.id);
+    }
+
+    async removeNode(id) {
+        const n = this.flow.nodes.find((x) => x.id === id);
+        if (!n || n.kind === "start") return;
+        if (await this.change("remove", { id })) this.select("");
+    }
+
+    async renameNode(id, to) {
+        const r = await this.change("rename", { id, to });
+        if (r) this.select(to);
+        return !!r;
+    }
+
+    wire(from, port, to) {
+        const n = this.flow.nodes.find((x) => x.id === from);
+        if (!n) return;
+        if (port === -1 || !n.branches || port >= n.branches.length) n.next = to || undefined;
+        else n.branches[port].to = to;
+        this.edited(true);
+        this.inspector.show(this.graph.selected);
+    }
+
+    async arrange() {
+        this.commit();
+        try {
+            const f = await callFlow("flows/layout", { flow: forServer(this.flow, { keepBlobs: true }), force: true }, null);
+            for (const n of f.nodes) {
+                const m = this.flow.nodes.find((x) => x.id === n.id);
+                if (m) [m.x, m.y] = [n.x, n.y];
+            }
+            this.edited(true);
+            this.graph.fit();
+        } catch (e) {
+            warn(`arrange: ${e.message}`);
+        }
+    }
+
+    subflowEndings(n) {
+        if (!n?.flow) return [];
+        const name = n.flow.split("/").pop().replace(/\.flow\.json$|\.json$/, "");
+        return this.subflowCache?.get(name)?.nodes.filter((m) => m.kind === "end" && m.ending).map((m) => m.ending) || [];
+    }
+
+    async loadSubflows() {
+        this.subflowCache = this.subflowCache || new Map();
+        const out = {};
+        const seen = new Set();
+        const want = [...subflowNames(this.flow)];
+        while (want.length) {
+            const file = want.shift();
+            const name = file.replace(/\.flow\.json$|\.json$/, "");
+            if (seen.has(name)) continue;
+            seen.add(name);
+            let f = null;
+            const rec = await store.get("flows", name);
+            if (rec) f = normFlow(rec.flow);
+            else if (this.examples.some((e) => e.name === name)) {
+                const ex = this.examples.find((e) => e.name === name);
+                f = parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text()));
+            }
+            if (!f) continue;
+            this.subflowCache.set(name, f);
+            out[`${name}${EXT}`] = forServer(f);
+            want.push(...subflowNames(f));
+        }
+        return out;
+    }
+
+    async flowRequest() {
+        this.commit();
+        return { flow: forServer(this.flow), subflows: await this.loadSubflows(), ...this.inputs.mediaOptions() };
+    }
+
+    /* apiInputs are kept inputs as a request takes them. */
+    async apiInputs(records, id) {
+        const out = [];
+        for (const i of records || []) {
+            if (i.blob) {
+                const f = await store.getBlob(i.blob);
+                if (!f) throw new Error(`${i.name || i.path} is no longer kept in this browser`);
+                out.push({ name: i.name || i.path, media: await id(f, i.name || i.path), kind: i.kind });
+            } else if (i.path) throw new Error(`${i.path} is a file this browser does not have: open the flow again with its files`);
+            else out.push({ name: i.name || "text", text: i.text ?? "", kind: i.kind });
+        }
+        return out;
+    }
+
+    async loadSampleInputs(quiet = false) {
+        const missing = await this.inputs.restore(this.flow.inputs || []);
+        if (missing.length) warn(`sample inputs no longer kept in this browser: ${missing.join(", ")}`);
+        if (!quiet) this.showPane("Inputs");
+    }
+
+    async saveSampleInputs() {
+        const rec = await this.inputs.record();
+        if (!rec.length) return warn("add inputs first: files, or text");
+        this.flow.inputs = rec;
+        this.edited(true);
+        this.inspector.show(this.graph.selected);
+        status(`The flow keeps ${rec.length} sample inputs; Save keeps them in this browser`);
+    }
+
+    showPane(name) {
+        this.bottom.select(name);
+    }
+
+    /* Running. */
+
+    busy(on) {
+        this.runBtn.disabled = on;
+        this.stopBtn.disabled = !on;
+        this.tests.runBtn.disabled = on;
+    }
+
+    cancel() {
+        this.ctl?.abort();
+        this.tests.ctl?.abort();
+    }
+
+    run() {
+        return this.runScript(null, null, "");
+    }
+
+    /* runScript runs the flow over records (null: the Inputs list),
+     * replaying script first: a fork, or a replay of parent. */
+    async runScript(script, records, parent) {
+        if (this.ctl) return;
+        this.commit();
+        await this.runCheck();
+        if (!this.check?.runs) {
+            const first = (this.check?.issues || []).find((i) => !i.warning);
+            if (first?.node) this.select(first.node);
+            return status(`The flow does not run yet: ${first?.message || "see its checks"}`);
+        }
+        if (!records) {
+            const msg = this.inputs.check();
+            if (msg) {
+                this.showPane("Inputs");
+                return status(msg);
+            }
+            await this.inputs.ready();
+            records = await this.inputs.record();
+        }
+        if (!records.length) {
+            this.showPane("Inputs");
+            return status("Add the inputs to run the flow over: files, or text");
+        }
+        this.ctl = new AbortController();
+        this.busy(true);
+        this.lastInputs = records;
+        this.result.start(records);
+        this.showPane("Result");
+        this.graph.lit = [];
+        this.graph.litProb = new Map();
+        this.draw();
+        status(`Running ${this.flow.name}…`);
+        let human = app.human ? [...(script || [])] : null;
+        let run = null;
+        try {
+            const base = await this.flowRequest();
+            for (;;) {
+                let pending = null;
+                await withMedia(async (id) => {
+                    const inputs = await this.apiInputs(records, id);
+                    this.result.start(records);
+                    this.graph.lit = [];
+                    await stream("flows/run", { ...base, inputs, script: human || script || undefined, human: !!human, parent: parent || undefined, fork_step: parent ? (script || []).length : undefined }, (m) => {
+                        if (m.step) this.onStep(m.step);
+                        if (m.run) [run, pending] = [m.run, m.pending || null];
+                        if (m.error) throw new Error(m.error);
+                    }, this.ctl.signal);
+                });
+                if (!pending) break;
+                if (!this.flow.nodes.some((n) => n.id === pending.node)) throw new Error(`answering a sub-flow's questions yourself is not supported here: ${pending.node} is in a sub-flow`);
+                const answers = await answerDialog(`Answer: ${pending.title || pending.node}`, `You answer for the ${pending.node} node (I answer); the run goes on from your answers.${pending.inputs?.length ? ` It reads ${pending.inputs.join(", ")}.` : ""}`, this.flow.nodes.find((n) => n.id === pending.node).questions, { about: pending.about });
+                if (!answers) {
+                    run.error = "not answered: the question dialog was closed";
+                    run.stopped = true;
+                    break;
+                }
+                human = [...run.steps, { node: pending.node, kind: "ask", answers: toPlain(answers), edited: true }];
+            }
+            if (human && run) for (const s of run.steps) if (s.kind === "ask" && s.replayed) s.replayed = false;
+            run.inputs = records;
+            await store.keepRun(run);
+            this.result.show(run);
+            this.light(run, 0);
+            this.history.refresh();
+            if (run.error) {
+                status(`${this.flow.name} stopped: ${run.error}`);
+                if (!run.stopped) error(`flow ${this.flow.name}: ${run.error}`);
+            } else status(`${this.flow.name} ended ${run.ending} after ${run.steps.length} steps (${Number(run.seconds).toFixed(1)} s)`);
+        } catch (e) {
+            if (e.name === "AbortError") {
+                this.result.failed("Stopped.");
+                status("Stopped");
+            } else {
+                this.result.failed(e.message);
+                if (!(e instanceof APIError && e.body?.input)) error(`flow: ${e.message}`);
+                else warn(e.message);
+            }
+        } finally {
+            this.ctl = null;
+            this.busy(false);
+            this.graph.running = "";
+            this.draw();
+            app.refreshStatus?.();
+        }
+    }
+
+    onStep(s) {
+        this.result.addStep(s);
+        this.graph.lit.push(s.node);
+        if (s.prob != null && s.next) this.graph.litProb.set(`${s.node}>${s.next}`, s.prob);
+        this.graph.running = s.next || "";
+        this.draw();
+    }
+
+    /* light lights a run's path, up to step upto (0: all of it). */
+    light(run, upto) {
+        const steps = upto > 0 ? run.steps.slice(0, upto) : run.steps;
+        this.graph.lit = steps.map((s) => s.node);
+        this.graph.litProb = new Map();
+        for (const s of steps) if (s.prob != null && s.next) this.graph.litProb.set(`${s.node}>${s.next}`, s.prob);
+        this.graph.running = "";
+        this.draw();
+    }
+
+    showRunResult(run) {
+        this.lastInputs = run.inputs;
+        this.result.show(run);
+        this.light(run, 0);
+        this.showPane("Result");
+    }
+
+    async copyCommand() {
+        const parts = ["dcide", "flow", "run", shq(`${this.flow.name}${EXT}`)];
+        for (const i of await this.inputs.record()) parts.push(i.blob ? shq(i.name) : `--state ${shq(i.text)}`);
+        const cmd = parts.join(" ");
+        if (await copy(cmd)) status(`Copied: ${cmd}`);
+    }
+
+    async export(format) {
+        try {
+            const resp = await call("flows/export", { body: { flow: forServer(this.flow), format, path: this.graph.lit }, raw: true });
+            const ext = { svg: "svg", dot: "dot", text: "txt" }[format];
+            download(`${this.flow.name}.${ext}`, await resp.blob());
+        } catch (e) {
+            error(`export: ${e.message}`);
+        }
+    }
+
+    key(e) {
+        if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+        const mod = e.ctrlKey || e.metaKey;
+        if ((e.key === "Delete" || e.key === "Backspace") && this.graph.selected) {
+            this.removeNode(this.graph.selected);
+        } else if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) this.doUndo();
+        else if (mod && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) this.doRedo();
+        else return;
+        e.preventDefault();
+    }
+
+    /* For saving a flow with an ask (.dcide): not needed; a clone. */
+    snapshot() {
+        return clone(this.flow);
+    }
+
+    toWire(run) {
+        return toWire(run);
+    }
+}
+
+function shq(s) {
+    return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
+}

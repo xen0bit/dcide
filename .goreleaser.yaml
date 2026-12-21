@@ -25,6 +25,9 @@ before:
   hooks:
     - go mod tidy
     - go vet ./...
+    # The web page `dcide serve --http` serves, embedded by the embed_web tag
+    # below. Needs bun; release.yml and ci.yml's dry run install it.
+    - make web.build
 
 builds:
   - id: dcide
@@ -38,6 +41,9 @@ builds:
       - goos: darwin
         goarch: amd64
     mod_timestamp: "{{ .CommitTimestamp }}"
+    # embed_web puts the web page (internal/web/dist) inside the binary.
+    tags:
+      - embed_web
     flags:
       - -trimpath
     ldflags:

@@ -21,6 +21,8 @@ import (
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/mcpserver"
 	"github.com/xen0bit/dcide/internal/session"
+	"github.com/xen0bit/dcide/internal/web"
+	"github.com/xen0bit/dcide/internal/webui"
 )
 
 // serveFlags are the flags `load` and `serve` share: the model's, and the
@@ -32,7 +34,7 @@ type serveFlags struct {
 	socket        string
 	help          bool
 
-	mcp                  bool
+	mcp, noWeb           bool
 	httpAddr, apiKeyFile string
 	httpOrigins          []string
 	httpMaxBody          int64
@@ -52,6 +54,7 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.StringVar(&f.apiKeyFile, "api-key-file", "", "a file of API keys, one a line, that HTTP requests must carry as Authorization: Bearer KEY (else $DCIDE_API_KEY, comma-separated); needed beyond 127.0.0.1")
 	fs.StringSliceVar(&f.httpOrigins, "http-allow-origin", nil, "a web page's origin allowed to call the HTTP API, e.g. https://app.example (repeat; * is any)")
 	fs.BoolVar(&f.mcp, "mcp", false, "with --http, also serve dcide's MCP tools (dcide mcp) at /mcp, for agents elsewhere; behind the same API keys")
+	fs.BoolVar(&f.noWeb, "no-web", false, "with --http, leave out the web page served at /ui/ (default $DCIDE_WEB=0 leaves it out too)")
 	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
 	fs.BoolVarP(&f.help, "help", "h", false, "show this help")
 	return fs, f
@@ -64,7 +67,8 @@ background process that keeps it, so later dcide calls skip loading it.
 They use it on their own; --no-daemon opts a call out.
 'dcide unload' frees it. The model stays loaded until then, unless
 --idle-timeout says otherwise. --http 127.0.0.1:8080 also serves it as a
-System One API, POST /v1/systemone (see dcide serve --help).
+System One API, POST /v1/systemone, and a web page at /ui/ for asking it
+in a browser (see dcide serve --help).
 
 `
 
@@ -78,6 +82,13 @@ for decision models: POST /v1/systemone, GET /v1/models, GET /health. The
 TypeSafe SDKs reach it with TYPESAFE_BASE_URL=http://ADDR. Beyond
 127.0.0.1 it needs an API key (DCIDE_API_KEY or --api-key-file), sent as
 Authorization: Bearer KEY.
+
+It serves a web page at http://ADDR/ui/ too (/ redirects there), which
+does everything dcide gui does, in a browser, with the model this process
+holds: ask, flows, batches, transcripts, and loading another model in
+place. What the page makes (flows, tests, history) is kept in the browser.
+With API keys the page asks for one (or takes ?key=KEY once). --no-web,
+or DCIDE_WEB=0, leaves the page out.
 
 With --mcp it also serves dcide's MCP tools (dcide mcp --help) at /mcp,
 over streamable HTTP, for agents on other machines: inputs come in the
@@ -148,6 +159,9 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	if f.mcp {
 		cfg.MCP = mcpHandler(env.Version, f.model.verbose)
 	}
+	if hc != nil && hc.Web {
+		cfg.Web = webHandler(env.Version, hc, log)
+	}
 	err = daemon.Serve(ctx, cfg)
 	if errors.Is(err, daemon.ErrRunning) {
 		c := daemon.NewClient(paths)
@@ -207,7 +221,25 @@ func sameHTTP(st *daemon.Status, hc *daemon.HTTPConfig) error {
 	if hc.MCP && !st.MCP {
 		return fmt.Errorf("a model is already loaded (pid %d) without --mcp; `dcide unload` first to serve MCP at /mcp", st.PID)
 	}
+	if hc.Web && !st.Web {
+		return fmt.Errorf("a model is already loaded (pid %d) without the web page; `dcide unload` first to serve it at /ui/", st.PID)
+	}
 	return nil
+}
+
+// webHandler serves the web page at /ui/ of the daemon's HTTP listener,
+// with the model the daemon holds.
+func webHandler(version string, hc *daemon.HTTPConfig, log func(string, ...any)) func(daemon.WebModel) http.Handler {
+	return func(m daemon.WebModel) http.Handler {
+		maxBody := hc.MaxBody
+		if maxBody <= 0 {
+			maxBody = daemon.DefaultMaxBody
+		}
+		return webui.New(webui.Options{
+			Version: version, Model: m, MaxBody: maxBody, Auth: len(hc.APIKeys) > 0,
+			Files: web.Files(), Log: log,
+		})
+	}
 }
 
 // mcpHandler serves the MCP tools at /mcp of the daemon's HTTP listener,
@@ -268,6 +300,9 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 		if st.MCP {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: MCP is served on http://%s/mcp\n", st.HTTP)
 		}
+		if st.Web {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the web page is served on http://%s%s\n", st.HTTP, daemon.WebPrefix)
+		}
 	}
 	return writeJSON(env.Stdout, st, env.StdoutTTY)
 }
@@ -282,12 +317,17 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 		addr = os.Getenv("DCIDE_HTTP")
 	}
 	if addr == "" {
-		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp {
-			return nil, errors.New("--api-key-file, --http-allow-origin and --mcp go with --http")
+		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp || f.noWeb {
+			return nil, errors.New("--api-key-file, --http-allow-origin, --mcp and --no-web go with --http")
 		}
 		return nil, nil
 	}
-	c := &daemon.HTTPConfig{Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp}
+	withWeb := !f.noWeb
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DCIDE_WEB"))) {
+	case "0", "false", "no", "off":
+		withWeb = false
+	}
+	c := &daemon.HTTPConfig{Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp, Web: withWeb}
 	c.APIKeys = apiKeys(os.Getenv("DCIDE_API_KEY"), ",")
 	if f.apiKeyFile != "" {
 		raw, err := os.ReadFile(f.apiKeyFile)

@@ -1,0 +1,177 @@
+/* A flow as the page holds it: a plain object, as NAME.flow.json writes it,
+ * with each ask node's questions a Map so their order survives (see
+ * ojson.js). Inputs the page keeps carry the hash their file is kept under
+ * ("blob"), which the file written out leaves out. */
+
+import { call } from "../api.js";
+import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
+
+function get(v, k) {
+    return v instanceof Map ? v.get(k) : v?.[k];
+}
+
+function plainOf(v) {
+    return v instanceof Map || Array.isArray(v) ? toPlain(v) : v;
+}
+
+export function normInput(i) {
+    i = plainOf(i) || {};
+    const out = {};
+    for (const k of ["name", "path", "text", "kind", "blob"]) if (i[k] !== undefined && i[k] !== "") out[k] = i[k];
+    return out;
+}
+
+export function normNode(n) {
+    const q = get(n, "questions");
+    const node = {
+        id: get(n, "id") || "",
+        kind: get(n, "kind") || "",
+        title: get(n, "title") || undefined,
+        x: Number(get(n, "x")) || 0,
+        y: Number(get(n, "y")) || 0,
+        questions: q === undefined || q === null ? undefined : q instanceof Map ? q : fromPlain(q),
+        inputs: plainOf(get(n, "inputs")) || undefined,
+        branches: (plainOf(get(n, "branches")) || []).map((b) => ({ when: (b.when || []).map((c) => ({ ...c })), to: b.to || "" })),
+        next: get(n, "next") || undefined,
+        set: plainOf(get(n, "set")) || undefined,
+        add: plainOf(get(n, "add")) || undefined,
+        flow: get(n, "flow") || undefined,
+        ending: get(n, "ending") || undefined,
+    };
+    if (!node.branches.length) node.branches = undefined;
+    return node;
+}
+
+/* normFlow is a parsed flow (Maps, or a plain object) as the page holds it. */
+export function normFlow(v) {
+    return {
+        name: get(v, "name") || "",
+        summary: get(v, "summary") || undefined,
+        start: get(v, "start") || "",
+        max_steps: Number(get(v, "max_steps")) || undefined,
+        nodes: (get(v, "nodes") || []).map(normNode),
+        inputs: (get(v, "inputs") || []).map(normInput),
+    };
+}
+
+export function parseFlow(text) {
+    return normFlow(parse(text));
+}
+
+/* forServer is the flow as the server reads it: no kept hashes. */
+export function forServer(f, { keepBlobs = false } = {}) {
+    const nodes = f.nodes.map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        title: n.title || undefined,
+        x: n.x || undefined,
+        y: n.y || undefined,
+        questions: n.questions,
+        inputs: n.inputs?.length ? n.inputs : undefined,
+        branches: n.branches?.length ? n.branches : undefined,
+        next: n.next || undefined,
+        set: n.set && Object.keys(n.set).length ? n.set : undefined,
+        add: n.add && Object.keys(n.add).length ? n.add : undefined,
+        flow: n.flow || undefined,
+        ending: n.ending || undefined,
+    }));
+    const inputs = (f.inputs || []).map((i) => {
+        const o = { name: i.name, path: i.path, text: i.text, kind: i.kind };
+        if (keepBlobs) o.blob = i.blob;
+        return o;
+    });
+    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, nodes, inputs: inputs.length ? inputs : undefined };
+}
+
+/* fileText is NAME.flow.json, as dcide flow run reads it. */
+export function fileText(f) {
+    return stringify(forServer(f), 2) + "\n";
+}
+
+export function clone(f) {
+    return parseFlow(stringify(forServer(f, { keepBlobs: true })));
+}
+
+/* callFlow posts to path and reads the flow it answers, order kept. */
+export async function callFlow(path, body, key = "flow") {
+    const text = await call(path, { body, raw: true }).then((r) => r.text());
+    const v = parse(text);
+    if (!key) return normFlow(v);
+    const out = toPlain(v);
+    out[key] = normFlow(v.get(key));
+    return out;
+}
+
+/* condLabel is a condition as words, as flow.Cond.String writes it. */
+export function condLabel(c) {
+    const parts = [];
+    if (c.is) parts.push(`is ${c.is}`);
+    if (c.above != null) parts.push(`above ${c.above}`);
+    if (c.below != null) parts.push(`below ${c.below}`);
+    if (c.found != null) parts.push(c.found ? "found" : "not found");
+    let s = c.ref + (parts.length ? ` ${parts.join(", ")}` : "");
+    if (c.not) s = `not (${s})`;
+    return s;
+}
+
+export function branchLabel(b) {
+    return b.when?.length ? b.when.map(condLabel).join(" and ") : "always";
+}
+
+export const takesBranches = (kind) => kind === "ask" || kind === "rule" || kind === "flow";
+
+/* ports are a node's ways out: its branches, then next ("otherwise"
+ * after branches). An end node has none. */
+export function ports(n) {
+    if (n.kind === "end") return [];
+    const out = [];
+    if (takesBranches(n.kind)) (n.branches || []).forEach((b, i) => out.push({ index: i, label: branchLabel(b), to: b.to }));
+    out.push({ index: -1, label: out.length ? "otherwise" : "next", to: n.next || "" });
+    return out;
+}
+
+export function setTarget(n, i, to) {
+    if (i === -1 || !n.branches || i >= n.branches.length) n.next = to || undefined;
+    else n.branches[i].to = to;
+}
+
+/* questionTypes are an ask node's questions as conditions see them. */
+export function questionTypes(n) {
+    if (!(n.questions instanceof Map)) return [];
+    return [...n.questions].map(([name, q]) => {
+        const type = q instanceof Map ? q.get("type") : "";
+        const c = q instanceof Map ? q.get("criteria") : null;
+        let values = [];
+        if (type === "noul") values = ["yes", "no"];
+        else if (type === "choice" && c instanceof Map) values = [...c.keys()];
+        else if (type === "score" && Array.isArray(c)) values = c.map(String);
+        return { name, type: type === "number" && Array.isArray(q.get("range")) ? "estimate" : type, text: q instanceof Map ? q.get("instructions") || "" : "", values, multiple: q instanceof Map && q.get("multiple") === true };
+    });
+}
+
+/* refs are what a node's conditions can test: its own questions, earlier
+ * ask nodes' (node.name), sub-flow endings, and the variables set nodes
+ * set (vars.name). */
+export function refs(f, n) {
+    const out = [];
+    const add = (ref, type, values, label) => out.push({ ref, type, values: values || [], label: label || ref });
+    if (n.kind === "ask") for (const q of questionTypes(n)) add(q.name, q.type, q.values, `${q.name} (${q.type})`);
+    if (n.kind === "flow") add("ending", "ending", [], "ending (of the sub-flow)");
+    for (const m of f.nodes) {
+        if (m.id === n.id) continue;
+        if (m.kind === "ask") for (const q of questionTypes(m)) add(`${m.id}.${q.name}`, q.type, q.values, `${m.id}.${q.name} (${q.type})`);
+        if (m.kind === "flow") add(`${m.id}.ending`, "ending", [], `${m.id}.ending`);
+    }
+    const vars = new Set();
+    for (const m of f.nodes) for (const k of [...Object.keys(m.set || {}), ...Object.keys(m.add || {})]) vars.add(k);
+    for (const v of vars) add(`vars.${v}`, "var", [], `vars.${v}`);
+    return out;
+}
+
+/* subflowNames are the flow files a flow's sub-flow nodes run. */
+export function subflowNames(f) {
+    return [...new Set(f.nodes.filter((n) => n.kind === "flow" && n.flow).map((n) => n.flow.split("/").pop()))];
+}
+
+export const EXT = ".flow.json";
+export const TESTS_EXT = ".tests.json";

@@ -9,6 +9,10 @@
 # GoReleaser output
 /dist/
 
+# The web page's build (make web.build) and anything bun installs.
+/internal/web/dist/
+/internal/web/src/node_modules/
+
 # Coverage files
 coverage.out
 coverage.html
