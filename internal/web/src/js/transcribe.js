@@ -5,6 +5,7 @@ import { stream, withMedia } from "./api.js";
 import { app, error, status, warn } from "./app.js";
 import { button, download, fill, h, humanBytes, pickFiles, seconds } from "./dom.js";
 import { tsvEscape } from "./formats.js";
+import { ProgressBar } from "./progress.js";
 
 export class TranscribeView {
     constructor() {
@@ -15,7 +16,7 @@ export class TranscribeView {
         this.end = h("input.small", { type: "text", placeholder: "end" });
         this.runBtn = button("Transcribe  (Ctrl+Enter)", () => this.run(), { class: "accent" });
         this.cancelBtn = button("Cancel", () => this.cancel(), { disabled: true });
-        this.progress = h("progress", { max: 1, value: 0 });
+        this.progress = new ProgressBar();
         this.note = h("div.note");
         this.out = h("div.transcripts");
         const speech = app.info.speech;
@@ -29,7 +30,8 @@ export class TranscribeView {
             h("div.muted.small", "Drop files here."),
             h("div.row", h("label.inline", "From ", this.start, "s"), h("label.inline", "to ", this.end, "s")),
             h("div.muted.small", "The language and device are the server's (dcide serve --language, --asr-device)."),
-            h("div.row", this.runBtn, this.cancelBtn, this.progress),
+            h("div.row", this.runBtn, this.cancelBtn),
+            this.progress.el,
             this.note,
         );
         drop.addEventListener("dragover", (e) => e.preventDefault());
@@ -90,8 +92,6 @@ export class TranscribeView {
         this.busy(true);
         this.results = [];
         fill(this.out);
-        this.progress.max = this.files.length;
-        this.progress.value = 0;
         try {
             await withMedia(async (id) => {
                 const inputs = [];
@@ -103,10 +103,10 @@ export class TranscribeView {
                     else if (m.item) {
                         const r = m.item;
                         this.results.push(r);
-                        this.progress.value = this.results.length;
                         this.out.append(h("div.card", h("h4", r.input), h("div.muted.small", `${seconds(r.duration)} of sound, written down in ${seconds(r.seconds)}`), h("p.transcript", r.text || "(nothing said)")));
                         this.note.textContent = `Written down ${this.results.length} of ${this.files.length}…`;
-                    } else if (m.error) throw new Error(m.error);
+                    } else if (m.progress) this.progress.show(m.progress);
+                    else if (m.error) throw new Error(m.error);
                 }, this.ctl.signal);
             });
             this.note.textContent = `Done: ${this.results.length} written down.`;
@@ -130,6 +130,8 @@ export class TranscribeView {
     busy(on) {
         this.runBtn.disabled = on || !app.info.speech;
         this.cancelBtn.disabled = !on;
+        if (on) this.progress.start("sending the files");
+        else this.progress.stop();
     }
 
     cancel() {

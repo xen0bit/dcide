@@ -17,6 +17,7 @@ import (
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Work is one request: the job, and its questions as written, which is
@@ -83,6 +84,7 @@ func (l *localAsker) model(ctx context.Context) (engine.Model, error) {
 	if l.m != nil || l.err != nil {
 		return l.m, l.err
 	}
+	progress.Stage(ctx, progress.Loading)
 	var stop func()
 	if l.hooks.WatchModel != nil {
 		stop = l.hooks.WatchModel()
@@ -108,7 +110,8 @@ func (l *localAsker) model(ctx context.Context) (engine.Model, error) {
 func (l *localAsker) Ask(ctx context.Context, w Work) (*engine.Result, error) {
 	w.Job.Input.Transcribe = l.speech.Func(ctx)
 	ReadAs(&w.Job.Input, l.opts.Model)
-	req, err := engine.Prepare(w.Job)
+	progress.Stage(ctx, progress.Reading)
+	req, err := engine.PrepareCached(ctx, w.Job)
 	if err != nil {
 		return nil, err
 	}

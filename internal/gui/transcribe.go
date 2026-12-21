@@ -16,6 +16,7 @@ import (
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/audio"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 var languageNames = map[string]string{"ar": "Arabic", "de": "German", "el": "Greek", "en": "English", "es": "Spanish", "fr": "French",
@@ -51,7 +52,7 @@ type transcribeView struct {
 
 	runBtn    *tk.TButtonWidget
 	cancelBtn *tk.TButtonWidget
-	progress  *tk.TProgressbarWidget
+	meter     *meterBar
 	note      *tk.TLabelWidget
 	out       *textBox
 	results   []transcribed
@@ -114,8 +115,8 @@ func newTranscribeView(w *window, parent *tk.Window) *transcribeView {
 	tk.Grid(t.runBtn, tk.Row(0), tk.Column(0))
 	tk.Grid(t.cancelBtn, tk.Row(0), tk.Column(1), tk.Padx("1m"))
 	tk.Grid(rb, tk.Row(5), tk.Column(0), tk.Sticky("w"))
-	t.progress = l.TProgressbar(tk.Mode("determinate"))
-	tk.Grid(t.progress, tk.Row(6), tk.Column(0), tk.Sticky("we"), tk.Pady("1m"))
+	t.meter = newMeterBar(l, 120)
+	tk.Grid(t.meter.frame, tk.Row(6), tk.Column(0), tk.Sticky("we"), tk.Pady("1m"))
 	t.note = label(l, "", "Muted", tk.Wraplength("70m"))
 	tk.Grid(t.note, tk.Row(7), tk.Column(0), tk.Sticky("we"))
 	tk.GridRowConfigure(l, 3, tk.Weight(1))
@@ -244,7 +245,7 @@ func (t *transcribeView) run() {
 	paths := append([]string(nil), t.paths...)
 	speech := t.speech
 	verbose := t.w.prefs.Verbose
-	t.progress.Configure(tk.Maximum(len(paths)), tk.Value(0))
+	ctx = t.meter.begin(ctx, progress.Reading)
 	go func() {
 		// Every input is decoded before the model loads, so a bad one is
 		// refused before a download.
@@ -258,7 +259,9 @@ func (t *transcribeView) run() {
 		}
 		var tr engine.Transcriber
 		if err == nil {
-			post(func() { t.note.Configure(tk.Txt("Loading the speech model…"), tk.Style("Muted.TLabel")) })
+			if _, ok := speech.Loaded(); !ok {
+				progress.Stage(ctx, progress.Loading)
+			}
 			if tr, err = speech.Get(ctx); err != nil {
 				err = fmt.Errorf("loading the speech model: %w", err)
 			} else if verbose {
@@ -270,11 +273,10 @@ func (t *transcribeView) run() {
 		}
 		for i := 0; err == nil && i < len(paths); i++ {
 			began := time.Now()
-			post(func() {
-				t.note.Configure(tk.Txt(fmt.Sprintf("Transcribing %s (%d of %d)…", filepath.Base(paths[i]), i+1, len(paths))), tk.Style("Muted.TLabel"))
-			})
+			progress.Count(ctx, "file", i, len(paths), filepath.Base(paths[i]))
+			progress.Stage(progress.Inside(ctx), progress.Transcribe)
 			var x asr.Transcript
-			if x, err = tr.Transcribe(ctx, pcms[i]); err != nil {
+			if x, err = tr.Transcribe(progress.Inside(ctx), pcms[i]); err != nil {
 				err = fmt.Errorf("%s: %w", filepath.Base(paths[i]), err)
 				break
 			}
@@ -285,7 +287,6 @@ func (t *transcribeView) run() {
 				t.out.appendLine(filepath.Base(rec.Input), "file")
 				t.out.appendLine(fmt.Sprintf("%.1f s of sound, written down in %.1f s", dur, rec.Seconds), "meta")
 				t.out.appendLine(rec.Text + "\n")
-				t.progress.Configure(tk.Value(len(t.results)))
 			})
 		}
 		post(func() {
@@ -312,6 +313,7 @@ func (t *transcribeView) busy(on bool) {
 		t.cancelBtn.Configure(tk.State("normal"))
 		return
 	}
+	t.meter.end()
 	t.runBtn.Configure(tk.State("normal"))
 	t.cancelBtn.Configure(tk.State("disabled"))
 }

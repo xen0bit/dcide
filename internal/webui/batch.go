@@ -135,9 +135,14 @@ func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 		j.Sources = sources
 		return session.Work{Job: j}
 	}
+	if spec.Mode != session.EachFiles {
+		spec.Total = countItems(req.List)
+	}
 	s := newStream(w)
+	ctx, stop := s.meter(r.Context())
+	defer stop()
 	done, failed, marked := 0, 0, 0
-	err = session.RunBatch(r.Context(), asker{h.o.Model.Ask}, spec, work, func(oc session.Outcome) {
+	err = session.RunBatch(ctx, asker{h.o.Model.Ask}, spec, work, func(oc session.Outcome) {
 		if n, ok := names[oc.Shown]; ok {
 			oc.Shown = n
 			oc.Name = n
@@ -181,11 +186,24 @@ func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 		}
 		s.send(map[string]any{"row": row})
 	})
+	stop()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.send(map[string]any{"error": err.Error()})
 		return
 	}
 	s.send(map[string]any{"done": map[string]int{"done": done, "failed": failed, "marked": marked}})
+}
+
+// countItems is how many items a list of lines holds: its lines that are
+// not blank, for progress.
+func countItems(list string) int {
+	n := 0
+	for l := range strings.Lines(list) {
+		if strings.TrimSpace(l) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // readSmall reads a file of at most a megabyte.

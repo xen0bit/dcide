@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Suite is a test set, NAME.tests.json: saved inputs, each with the ending
@@ -136,6 +138,13 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 	sem := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	// Progress: a loop of cases; one at a time, each case's run inside it.
+	finished := 0
+	progress.Count(ctx, "case", 0, len(s.Cases), "")
+	caseCtx := progress.Inside(ctx)
+	if jobs > 1 {
+		caseCtx = progress.Detach(ctx)
+	}
 	for i, c := range s.Cases {
 		wg.Add(1)
 		go func() {
@@ -149,7 +158,12 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 			if ctx.Err() != nil {
 				res.Got, res.Error = "stopped", ctx.Err().Error()
 			} else {
-				run = runner.Run(ctx, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
+				if jobs == 1 {
+					mu.Lock()
+					progress.Count(ctx, "case", finished, len(s.Cases), c.Name)
+					mu.Unlock()
+				}
+				run = runner.Run(caseCtx, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
 				run.Test = c.Name
 				res.Got, res.Error, res.RunID, res.Path = run.Outcome(), run.Error, run.ID, run.PathIDs()
 			}
@@ -157,6 +171,8 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 			mu.Lock()
 			defer mu.Unlock()
 			rep.Results[i] = res
+			finished++
+			progress.Count(ctx, "case", finished, len(s.Cases), "")
 			if done != nil {
 				done(res, run)
 			}

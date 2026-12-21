@@ -15,6 +15,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/fakemodel"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // shortDir is a temporary folder with a path short enough for a unix
@@ -428,5 +429,50 @@ func TestEnsureRefusesASharedFolder(t *testing.T) {
 	}
 	if err := (Paths{Dir: dir}).Ensure(); err != nil {
 		t.Errorf("a private folder: %v", err)
+	}
+}
+
+func TestAskWithProgress(t *testing.T) {
+	r := start(t, nil)
+	r.waitReady(t)
+	var mu sync.Mutex
+	var events []progress.Event
+	ctx := progress.With(context.Background(), func(e progress.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	})
+	ctx = progress.Inside(ctx) // the daemon's events nest under the caller's
+	resp, err := r.c.Ask(ctx, AskRequest{Questions: json.RawMessage(twoQuestions), Inputs: []Input{{Name: "inline", Data: []byte("yes please")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(resp.Answers), `"noul":0.9`) {
+		t.Errorf("answers %s", resp.Answers)
+	}
+	mu.Lock()
+	var sawReading, sawDone bool
+	for _, e := range events {
+		if e.Depth < 1 {
+			t.Errorf("event %+v not nested", e)
+		}
+		sawReading = sawReading || e.Stage == progress.Reading
+		sawDone = sawDone || (e.Unit == "ask" && e.Done == 1 && e.Total == 1)
+	}
+	if !sawReading || !sawDone {
+		t.Errorf("events %+v", events)
+	}
+	mu.Unlock()
+
+	// An input error still comes back as one.
+	_, err = r.c.Ask(ctx, AskRequest{Questions: json.RawMessage(twoQuestions), Inputs: []Input{{Name: "bad", Data: []byte("{nope"), Kind: "json"}}})
+	if !IsInput(err) {
+		t.Errorf("bad input: %v", err)
+	}
+	// And a bad request is refused before anything streams.
+	_, err = r.c.Ask(ctx, AskRequest{Inputs: []Input{{Data: []byte("x")}}})
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeBadRequest {
+		t.Errorf("no questions: %v", err)
 	}
 }

@@ -21,6 +21,7 @@ import (
 type flowsView struct {
 	w     *window
 	frame *tk.TFrameWidget
+	meter *meterBar // a run's progress
 
 	lib     *tree
 	libPath map[string]string // library row → flow file
@@ -224,6 +225,10 @@ func (v *flowsView) toolbar(f *tk.Window) {
 		tcl("tk_popup %s [winfo pointerx .] [winfo pointery .]", m)
 	})
 
+	// A run's progress, under the groups, across them.
+	v.meter = newMeterBar(bar.Window, 120)
+	tk.Grid(v.meter.frame, tk.Row(1), tk.Column(0), tk.Columnspan(col+1), tk.Sticky("we"), tk.Pady("0.5m 0"))
+	tk.GridRemove(v.meter.frame.Window)
 	tk.GridColumnConfigure(bar, col, tk.Weight(1))
 	tk.Grid(bar, tk.Row(0), tk.Column(0), tk.Sticky("we"))
 }

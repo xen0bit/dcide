@@ -17,6 +17,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Input is one of a run's inputs: a file, or text given inline.
@@ -230,6 +231,9 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Clone(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}}
 	k := facts{answers: map[string]map[string]any{}, vars: run.Vars}
 	script := r.Script
+	// Each input is read once a run, however many nodes ask about it.
+	ctx, done := engine.WithReadCache(ctx)
+	defer done()
 	err := r.walk(ctx, f, path, inputs, run, k, &script, 0)
 	run.Seconds = time.Since(run.Started).Seconds()
 	if err != nil {
@@ -269,6 +273,11 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 		}
 		step := Step{Node: n.ID, Kind: n.Kind, Title: n.Title}
 		began := time.Now()
+		label := n.Title
+		if label == "" {
+			label = n.ID
+		}
+		progress.Count(ctx, "step", len(run.Steps), 0, label)
 		// The script's step for this node, while the run follows it.
 		var scripted *Step
 		if len(*script) > 0 {
@@ -296,7 +305,7 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 			if scripted != nil && len(scripted.Answers) > 0 {
 				step.Answers, step.Replayed, step.Edited = scripted.Answers, !scripted.Edited, scripted.Edited
 			} else {
-				res, err := r.ask(ctx, *n, inputs)
+				res, err := r.ask(progress.Inside(ctx), *n, inputs)
 				if err != nil {
 					return fmt.Errorf("%s: %w", n.ID, err)
 				}
@@ -328,7 +337,7 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 				subScript = scripted.Sub.Steps
 			}
 			sk := facts{answers: map[string]map[string]any{}, vars: sub.Vars}
-			err = r.walk(ctx, sf, subPath, inputs, sub, sk, &subScript, depth+1)
+			err = r.walk(progress.Inside(ctx), sf, subPath, inputs, sub, sk, &subScript, depth+1)
 			sub.Seconds = time.Since(sub.Started).Seconds()
 			if err != nil {
 				return fmt.Errorf("%s (%s): %w", n.ID, sf.Name, err)

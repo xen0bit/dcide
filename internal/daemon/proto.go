@@ -9,6 +9,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // ProtocolVersion changes when a client and a daemon of different versions
@@ -111,7 +112,19 @@ type AskRequest struct {
 	// MinFrameSide is the short side auto segments keep frames at (0: the
 	// daemon's $DCIDE_MIN_FRAME_SIDE, else 360).
 	MinFrameSide int `json:"min_frame_side,omitempty"`
+	// Progress asks for the answer as newline-delimited JSON: a
+	// {"progress": progress.Event} line as the work moves on, then one
+	// {"result": AskResponse} or {"error": Error}. The status is 200 once
+	// the request is read, whatever becomes of it.
+	Progress bool `json:"progress,omitempty"`
 	engine.Options
+}
+
+// AskLine is one line of a POST /v1/ask that asked for progress.
+type AskLine struct {
+	Progress *progress.Event `json:"progress,omitempty"`
+	Result   *AskResponse    `json:"result,omitempty"`
+	Error    *Error          `json:"error,omitempty"`
 }
 
 // AskResponse is a successful POST /v1/ask.

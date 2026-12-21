@@ -7,6 +7,7 @@ import { app, error, status, warn } from "./app.js";
 import { exportRows, folderFiles } from "./formats.js";
 import { button, download, field, fill, h, humanBytes, pickFiles, select } from "./dom.js";
 import { toPlain } from "./ojson.js";
+import { ProgressBar } from "./progress.js";
 
 const SOURCES = [
     ["files", "Files"],
@@ -33,7 +34,7 @@ export class BatchView {
         this.filter = select([["", "Every answer"], ["yes", "Mark yes"], ["no", "Mark no"]], "", { title: "Mark the items answered yes (or no): one yes/no question only, as -e and --invert-match pick them" });
         this.runBtn = button("Run batch  (Ctrl+Enter)", () => this.run(), { class: "accent" });
         this.cancelBtn = button("Cancel", () => this.cancel(), { disabled: true });
-        this.progress = h("progress", { max: 1, value: 0 });
+        this.progress = new ProgressBar();
         this.stats = h("div.note");
         this.table = h("table.rows");
         this.detail = h("pre.code.detail");
@@ -76,7 +77,7 @@ export class BatchView {
                 if (f) this.export(f);
             },
         });
-        const right = h("div.col.right.wide", h("div.row", h("h3", "Results"), this.progress, h("span.grow"), exp), this.stats, h("div.tablewrap", this.table), this.detail);
+        const right = h("div.col.right.wide", h("div.row", h("h3", "Results"), h("span.grow"), exp), this.progress.el, this.stats, h("div.tablewrap", this.table), this.detail);
         this.el = h("div.view.batch", left, right);
         this.rows = [];
         this.sourceChanged();
@@ -180,7 +181,8 @@ export class BatchView {
                         if (m.row.marked) marked++;
                         this.addRow(m.row);
                         this.showStats(done, failed, marked, began);
-                    } else if (m.error) throw new Error(m.error);
+                    } else if (m.progress) this.progress.show(m.progress);
+                    else if (m.error) throw new Error(m.error);
                 }, this.ctl.signal);
             });
             status(`Batch: ${done} done, ${failed} failed in ${((Date.now() - began) / 1000).toFixed(1)} s`);
@@ -226,13 +228,11 @@ export class BatchView {
 
     showStats(done, failed, marked, began) {
         let s = this.total ? `${done} of ${this.total} done` : `${done} done`;
-        if (this.total) this.progress.value = done;
         if (failed) s += `, ${failed} failed`;
         if (this.filter.value) s += `, ${marked} marked`;
         if (done > 0) {
             const per = (Date.now() - began) / 1000 / done;
             s += ` · ${per.toFixed(2)} s an item`;
-            if (this.total > done && this.ctl) s += ` · about ${Math.round(per * (this.total - done))} s left`;
         }
         this.stats.textContent = s;
         this.stats.className = "note";
@@ -243,9 +243,8 @@ export class BatchView {
         this.cancelBtn.disabled = !on;
         if (on) {
             this.total = total;
-            this.progress.max = Math.max(1, total);
-            this.progress.value = 0;
-        }
+            this.progress.start("sending the inputs");
+        } else this.progress.stop();
     }
 
     fail(e) {

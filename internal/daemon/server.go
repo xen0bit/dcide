@@ -20,6 +20,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Config is one daemon.
@@ -392,6 +393,10 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad)
 		return
 	}
+	if req.Progress {
+		s.askStreaming(ctx, w, job)
+		return
+	}
 	res, code, e := s.run(ctx, job)
 	if e != nil {
 		if code != 0 {
@@ -405,6 +410,42 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments})
+}
+
+// askStreaming answers an ask that asked for progress: its events a line
+// each as they come, then its result or error.
+func (s *server) askStreaming(ctx context.Context, w http.ResponseWriter, job engine.Job) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	var mu sync.Mutex
+	enc := json.NewEncoder(w)
+	send := func(l AskLine) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = enc.Encode(l)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+	ctx = progress.With(ctx, func(e progress.Event) { send(AskLine{Progress: &e}) })
+	res, code, e := s.run(ctx, job)
+	if e != nil {
+		if code != 0 {
+			send(AskLine{Error: e})
+		}
+		return
+	}
+	answers, err := res.MarshalAnswers()
+	if err != nil {
+		send(AskLine{Error: errorf(CodeModel, "%v", err)})
+		return
+	}
+	send(AskLine{Result: &AskResponse{Answers: answers, InputTokens: res.InputTokens, Seconds: res.Seconds, Device: res.Device, Fallback: res.Fallback, Segments: res.Segments}})
 }
 
 // run asks the loaded model a job, waiting for it to load and for a free
@@ -421,6 +462,11 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 		s.mu.Lock()
 		ready := s.ready
 		s.mu.Unlock()
+		select {
+		case <-ready:
+		default:
+			progress.Stage(ctx, progress.Loading)
+		}
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -448,8 +494,13 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 
 	select {
 	case s.sem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, 0, errorf(CodeCanceled, "canceled")
+	default:
+		progress.Stage(ctx, progress.Queued)
+		select {
+		case s.sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, 0, errorf(CodeCanceled, "canceled")
+		}
 	}
 	defer func() { <-s.sem }()
 	s.inFlight.Add(1)

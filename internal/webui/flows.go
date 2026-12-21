@@ -337,7 +337,10 @@ func (h *Handler) flowRun(w http.ResponseWriter, r *http.Request) {
 	runner.OnStep = func(st flow.Step) { s.send(map[string]any{"step": st}) }
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	ctx, stop := s.meter(ctx)
+	defer stop()
 	run := runner.Run(ctx, req.Flow, "", ins)
+	stop()
 	scrub(run, rec)
 	if req.Parent != "" {
 		run.Parent, run.ForkStep = req.Parent, req.ForkStep
@@ -487,12 +490,15 @@ func (h *Handler) flowTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := newStream(w)
-	rep := flow.RunSuite(r.Context(), suite, "", req.Flow, "", runner, max(1, min(req.Jobs, 4)), func(res flow.Result, run *flow.Run) {
+	ctx, stop := s.meter(r.Context())
+	defer stop()
+	rep := flow.RunSuite(ctx, suite, "", req.Flow, "", runner, max(1, min(req.Jobs, 4)), func(res flow.Result, run *flow.Run) {
 		if run != nil {
 			scrub(run, recs[res.Case])
 		}
 		s.send(map[string]any{"result": res, "run": run})
 	})
+	stop()
 	if r.Context().Err() != nil {
 		return
 	}

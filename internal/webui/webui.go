@@ -13,6 +13,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,11 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // Options configure the page and its API.
@@ -218,19 +221,25 @@ func fail(w http.ResponseWriter, code int, format string, args ...any) {
 
 // failErr writes err with the status it calls for.
 func failErr(w http.ResponseWriter, err error) {
+	code, e := errorOf(err)
+	writeJSON(w, code, e)
+}
+
+// errorOf is err as the page is told it, and the status it calls for.
+func errorOf(err error) (int, apiError) {
 	var ie *engine.InputError
 	var de *daemon.Error
 	switch {
 	case errors.As(err, &ie):
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Error: err.Error(), Input: true})
+		return http.StatusUnprocessableEntity, apiError{Error: err.Error(), Input: true}
 	case errors.As(err, &de) && de.Code == daemon.CodeCanceled:
-		writeJSON(w, http.StatusRequestTimeout, apiError{Error: "cancelled"})
+		return http.StatusRequestTimeout, apiError{Error: "cancelled"}
 	case errors.As(err, &de) && (de.Code == daemon.CodeStopping || de.Code == daemon.CodeModel):
-		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: de.Message})
+		return http.StatusServiceUnavailable, apiError{Error: de.Message}
 	case errors.As(err, &de) && de.Code == daemon.CodeBadRequest:
-		writeJSON(w, http.StatusBadRequest, apiError{Error: de.Message})
+		return http.StatusBadRequest, apiError{Error: de.Message}
 	default:
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: err.Error()})
+		return http.StatusInternalServerError, apiError{Error: err.Error()}
 	}
 }
 
@@ -284,6 +293,15 @@ func newStream(w http.ResponseWriter) *stream {
 		f.Flush()
 	}
 	return s
+}
+
+// meter is ctx with what work under it reports sent on s, as
+// {"progress": progress.Snapshot} lines; stop sends the last (done) one.
+// It is safe to call stop more than once.
+func (s *stream) meter(ctx context.Context) (_ context.Context, stop func()) {
+	m := progress.NewMeter(func(p progress.Snapshot) { s.send(map[string]any{"progress": p}) })
+	m.Every = 200 * time.Millisecond
+	return progress.With(ctx, m.Event), m.Close
 }
 
 func (s *stream) send(v any) {

@@ -9,6 +9,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // A video read in segments (input.Segments) is asked about once a segment,
@@ -31,21 +32,65 @@ import (
 // Every combined answer carries .segments: [{start, end, ...}], each
 // segment's own answer, which is when in the video something happens.
 
-// askSegments asks req once a segment and combines the answers.
+// SegmentsAhead is how many segments are read ahead of the one the model
+// is asked about: reading a segment (decoding its video) takes as long as
+// asking about it, or longer, and the two run side by side. Each segment
+// read ahead is held in memory, its frames at the size the model reads.
+var SegmentsAhead = 2
+
+// askSegments asks req once a segment and combines the answers. The next
+// segments are read while the model looks at this one.
 func askSegments(ctx context.Context, m Model, req d1.Request, segs *input.Segments) (*d1.Response, error) {
 	var answers []map[string]any
 	out := &d1.Response{}
-	for k := range segs.Len() {
+	n := segs.Len()
+
+	// Segment k's media, read in the background; segment 0's is at hand.
+	type read struct {
+		media []d1.Media
+		err   error
+	}
+	reads := make([]chan read, n)
+	started := 0
+	start := func(upTo int) {
+		for ; started <= min(upTo, n-1); started++ {
+			c := make(chan read, 1)
+			reads[started] = c
+			go func(k int) {
+				media, err := segs.Media(k, req.Media)
+				c <- read{media, err}
+			}(started)
+		}
+	}
+	taken := 0
+	// The reads still running are waited for: the caller closes segs.
+	defer func() {
+		for k := taken; k < started; k++ {
+			<-reads[k]
+		}
+	}()
+
+	for k := range n {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		media, err := segs.Media(k, req.Media)
-		if err != nil {
-			return nil, &InputError{err}
+		progress.Count(ctx, "segment", k, n, fmt.Sprintf("%.0f–%.0f s", segs.Starts[k], segs.Ends[k]))
+		in := progress.Inside(ctx)
+		start(k + max(SegmentsAhead, 0))
+		var got read
+		select {
+		case got = <-reads[k]:
+		default:
+			progress.Stage(in, progress.Reading)
+			got = <-reads[k]
+		}
+		taken = k + 1
+		if got.err != nil {
+			return nil, &InputError{got.err}
 		}
 		r := req
-		r.Media = media
-		resp, err := m.Ask(ctx, r)
+		r.Media = got.media
+		resp, err := m.Ask(in, r)
 		if err != nil {
 			return nil, fmt.Errorf("%s, the segment from %.1fs to %.1fs: %w", segs.Name, segs.Starts[k], segs.Ends[k], err)
 		}
@@ -53,6 +98,7 @@ func askSegments(ctx context.Context, m Model, req d1.Request, segs *input.Segme
 		out.InputTokens += resp.InputTokens
 		out.Seconds += resp.Seconds
 	}
+	progress.Count(ctx, "segment", n, n, "")
 	out.Answers = combineSegments(answers, segs.Starts, segs.Ends, req.Answer.ScoreReadout)
 	return out, nil
 }

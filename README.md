@@ -660,6 +660,7 @@ make build-web    # ./dcide with its web page (needs bun)
 make test         # offline: never downloads the model
 make test-web     # the web page's tests, its build, and the embedded copy's check
 make test-model   # also the tests that run the real model, from dcide's or pwrq's cache
+make bench        # time the typical workflows end to end with the real model
 make lint
 make snapshot     # goreleaser dry run into dist/
 ```
@@ -670,6 +671,15 @@ While working on it, `make web.build` and
 `DCIDE_WEB_DIR=internal/web/dist dcide serve --http 127.0.0.1:8080` serve
 the fresh build without rebuilding dcide. Its server side is
 `internal/webui`, under `/ui/api/`.
+
+Long work reports how far along it is through its context
+(`internal/progress`): the stage it is in, and its counted loops (a video's
+segments, a batch's rows, a flow's steps, a test set's cases). The window,
+the web page and the daemon's socket (an ask with `"progress": true`
+answers in newline-delimited JSON) show it as a bar with the time elapsed
+and an estimate of the time left. `make bench` uses the same reports to say
+where each workflow's time goes; `BENCH_ARGS="-json before.json"`, then
+`BENCH_ARGS="-compare before.json"` after a change, measures it.
 
 The d1 runtime in `internal/d1` is vendored from pwrq. See
 [NOTICE.md](NOTICE.md) for what changed and where it came from.

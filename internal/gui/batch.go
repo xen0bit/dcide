@@ -45,7 +45,7 @@ type batchView struct {
 
 	runBtn    *tk.TButtonWidget
 	cancelBtn *tk.TButtonWidget
-	progress  *tk.TProgressbarWidget
+	meter     *meterBar
 	stats     *tk.TLabelWidget
 	tv        *tk.TTreeviewWidget
 	detail    *textBox
@@ -179,8 +179,8 @@ func newBatchView(w *window, parent *tk.Window) *batchView {
 	tk.Grid(ex, tk.Row(0), tk.Column(3))
 	tk.GridColumnConfigure(head, 2, tk.Weight(1))
 	tk.Grid(head, tk.Row(0), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
-	b.progress = r.TProgressbar(tk.Mode("determinate"), tk.Maximum(1), tk.Value(0))
-	tk.Grid(b.progress, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
+	b.meter = newMeterBar(r, 200)
+	tk.Grid(b.meter.frame, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
 
 	tf := r.TFrame()
 	var sb, sx *tk.TScrollbarWidget
@@ -413,6 +413,10 @@ func (b *batchView) run() {
 	}
 	b.setColumns(names)
 	b.busy(true, total)
+	if total > 0 {
+		spec.Total = total
+	}
+	ctx = b.meter.begin(ctx, "starting")
 	threshold := a.thresholdValue()
 	settings := b.w.settingsNow()
 	base := work.Job
@@ -477,16 +481,9 @@ func (b *batchView) busy(on bool, total int) {
 	if on {
 		b.runBtn.Configure(tk.State("disabled"))
 		b.cancelBtn.Configure(tk.State("normal"))
-		if total < 0 {
-			b.progress.Configure(tk.Mode("indeterminate"))
-			b.progress.Start(15)
-		} else {
-			b.progress.Configure(tk.Mode("determinate"), tk.Maximum(max(total, 1)), tk.Value(0))
-		}
 		return
 	}
-	b.progress.Stop()
-	b.progress.Configure(tk.Mode("determinate"))
+	b.meter.end()
 	b.runBtn.Configure(tk.State("normal"))
 	b.cancelBtn.Configure(tk.State("disabled"))
 }
@@ -501,7 +498,6 @@ func (b *batchView) showStats(done, failed, matched, total int, began time.Time,
 	s := fmt.Sprintf("%d done", done)
 	if total >= 0 {
 		s = fmt.Sprintf("%d of %d done", done, total)
-		b.progress.Configure(tk.Value(done))
 	}
 	if failed > 0 {
 		s += fmt.Sprintf(", %d failed", failed)
@@ -512,9 +508,6 @@ func (b *batchView) showStats(done, failed, matched, total int, began time.Time,
 	if done > 0 {
 		per := time.Since(began).Seconds() / float64(done)
 		s += fmt.Sprintf(" · %.2f s an item", per)
-		if total > done && b.cancelRun != nil {
-			s += fmt.Sprintf(" · about %s left", (time.Duration(per*float64(total-done)) * time.Second).Round(time.Second))
-		}
 	}
 	b.stats.Configure(tk.Txt(s), tk.Style("Muted.TLabel"))
 }

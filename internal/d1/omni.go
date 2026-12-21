@@ -11,6 +11,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/tokenizer"
 	"github.com/xen0bit/dcide/internal/d1/vision"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // omni is d1-omni-600M's prompt, as its prompt.py writes it: each question
@@ -261,12 +262,13 @@ func (m *Model) askOmni(ctx context.Context, req Request, start time.Time) (*Res
 	var prefix []float32
 	switch media {
 	case omniPictures:
-		f, err := m.features(ctx, tiles)
+		f, err := m.features(ctx, tiles, "picture")
 		if err != nil {
 			return nil, err
 		}
 		prefix = f.F32
 	case omniSound:
+		progress.Stage(ctx, progress.Hearing)
 		out, err := m.aud.Run(ctx, map[string]ort.Tensor{"input_values": ort.F32Tensor(sound, 1, int64(len(sound)))}, []string{"audio_embeds"})
 		if err != nil {
 			return nil, fmt.Errorf("audio encoder: %w", err)
@@ -297,6 +299,7 @@ func (m *Model) askOmni(ctx context.Context, req Request, start time.Time) (*Res
 
 	answers := map[string]any{}
 	tokens := 0
+	progress.Stage(ctx, progress.Thinking)
 	for _, nq := range req.Questions {
 		q := nq.Question
 		ids, markers, err := o.encode(state, q, maxLen, media)

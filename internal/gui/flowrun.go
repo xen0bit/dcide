@@ -71,6 +71,7 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancelRun = cancel
 	v.busy(true)
+	ctx = v.meter.begin(ctx, "starting")
 	f := v.f.Clone()
 	path := v.path
 	v.res.start(f, inputs)
@@ -138,8 +139,11 @@ func (v *flowsView) busy(on bool) {
 		v.runBtn.Configure(tk.State("disabled"))
 		v.stop.Configure(tk.State("normal"))
 		v.tests.runBtn.Configure(tk.State("disabled"))
+		tk.Grid(v.meter.frame)
 		return
 	}
+	v.meter.end()
+	tk.GridRemove(v.meter.frame.Window)
 	v.runBtn.Configure(tk.State("normal"))
 	v.stop.Configure(tk.State("disabled"))
 	v.tests.runBtn.Configure(tk.State("normal"))
@@ -910,6 +914,7 @@ func (t *testsPane) run() {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel, v.cancelRun = cancel, cancel
 	v.busy(true)
+	ctx = v.meter.begin(ctx, "starting")
 	f, fp, sp, suite := v.f.Clone(), v.path, t.path, t.suite
 	if fp == "" {
 		fp = suite.FlowPath(sp)

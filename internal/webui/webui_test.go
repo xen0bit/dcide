@@ -24,6 +24,7 @@ import (
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/fakemodel"
 	"github.com/xen0bit/dcide/internal/flow"
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // fake is a WebModel over the fake model, counting loads.
@@ -137,7 +138,20 @@ func upload(t *testing.T, srv *httptest.Server, name string, data []byte) map[st
 }
 
 // lines reads a newline-delimited JSON answer.
+// lines are a stream's lines, but for its progress lines (see
+// progressLines).
 func lines(t *testing.T, b []byte) []map[string]json.RawMessage {
+	t.Helper()
+	var out []map[string]json.RawMessage
+	for _, m := range allLines(t, b) {
+		if _, ok := m["progress"]; !ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func allLines(t *testing.T, b []byte) []map[string]json.RawMessage {
 	t.Helper()
 	var out []map[string]json.RawMessage
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -148,6 +162,22 @@ func lines(t *testing.T, b []byte) []map[string]json.RawMessage {
 			t.Fatalf("line %q: %v", sc.Text(), err)
 		}
 		out = append(out, m)
+	}
+	return out
+}
+
+// progressLines are a stream's progress snapshots, in order.
+func progressLines(t *testing.T, b []byte) []progress.Snapshot {
+	t.Helper()
+	var out []progress.Snapshot
+	for _, m := range allLines(t, b) {
+		if raw, ok := m["progress"]; ok {
+			var p progress.Snapshot
+			if err := json.Unmarshal(raw, &p); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -245,6 +275,38 @@ func TestAsk(t *testing.T) {
 	}
 	if res.Run == nil || res.Run.Kind != flow.RunAsk || len(res.Run.Steps) != 3 {
 		t.Errorf("run: %+v", res.Run)
+	}
+}
+
+func TestAskStreamsProgress(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	resp, body := post(t, srv, "ask", map[string]any{
+		"questions": json.RawMessage(`{"refund": {"type": "noul", "instructions": "Refund?"}}`),
+		"inputs":    []map[string]any{{"name": "text", "text": "yes, a refund please"}},
+		"stream":    true,
+	})
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/x-ndjson") {
+		t.Fatalf("ask: %d %s", resp.StatusCode, body)
+	}
+	ls := lines(t, body)
+	var res struct{ Names []string }
+	if len(ls) != 1 || json.Unmarshal(ls[0]["result"], &res) != nil || len(res.Names) != 1 {
+		t.Fatalf("result: %s", body)
+	}
+	ps := progressLines(t, body)
+	if len(ps) == 0 || !ps[len(ps)-1].Done || ps[len(ps)-1].Fraction != 1 {
+		t.Fatalf("progress: %+v", ps)
+	}
+	// An input the model cannot read fails in the stream, as an input's
+	// fault.
+	_, body = post(t, srv, "ask", map[string]any{
+		"questions": json.RawMessage(`{"a": {"type": "noul", "instructions": "x"}}`),
+		"inputs":    []map[string]any{{"text": "{nope", "kind": "json"}},
+		"stream":    true,
+	})
+	ls = lines(t, body)
+	if len(ls) != 1 || string(ls[0]["input"]) != "true" || string(ls[0]["status"]) != "422" {
+		t.Errorf("bad input: %s", body)
 	}
 }
 
@@ -364,6 +426,17 @@ func TestBatch(t *testing.T) {
 	}
 	if rows != 3 || marked != 2 || ls[len(ls)-1]["done"] == nil {
 		t.Errorf("batch: %d rows, %d marked: %s", rows, marked, body)
+	}
+	// Its progress counts the three rows, blank lines left out.
+	ps := progressLines(t, body)
+	var most progress.Level
+	for _, p := range ps {
+		if len(p.Levels) > 0 && p.Levels[0].Done >= most.Done {
+			most = p.Levels[0]
+		}
+	}
+	if most.Unit != "row" || most.Total != 3 || most.Done != 3 || !ps[len(ps)-1].Done {
+		t.Errorf("batch progress: %+v", ps)
 	}
 	// Marking needs exactly one yes-or-no question.
 	resp, body := post(t, srv, "batch", map[string]any{

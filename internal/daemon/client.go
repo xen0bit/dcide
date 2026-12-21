@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // ErrNotRunning is a client finding no daemon at its socket: none was
@@ -52,6 +54,16 @@ func NewClient(p Paths) *Client {
 func (c *Client) Close() { c.hc.CloseIdleConnections() }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	return c.stream(ctx, method, path, body, func(dec *json.Decoder) error {
+		if out == nil {
+			return nil
+		}
+		return dec.Decode(out)
+	})
+}
+
+// stream makes a request and hands a successful answer's body to read.
+func (c *Client) stream(ctx context.Context, method, path string, body any, read func(*json.Decoder) error) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -87,10 +99,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 		return eb.Error
 	}
-	if out == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return read(json.NewDecoder(resp.Body))
 }
 
 // Status is the daemon's status, or ErrNotRunning.
@@ -104,11 +113,53 @@ func (c *Client) Status(ctx context.Context) (*Status, error) {
 
 // Ask asks the daemon one request.
 func (c *Client) Ask(ctx context.Context, req AskRequest) (*AskResponse, error) {
+	if progress.On(ctx) {
+		return c.askProgress(ctx, req)
+	}
 	var out AskResponse
 	if err := c.do(ctx, http.MethodPost, "/v1/ask", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// askProgress is Ask with the daemon's progress reported to ctx as it
+// comes.
+func (c *Client) askProgress(ctx context.Context, req AskRequest) (*AskResponse, error) {
+	req.Progress = true
+	var out *AskResponse
+	var askErr error
+	err := c.stream(ctx, http.MethodPost, "/v1/ask", req, func(dec *json.Decoder) error {
+		for {
+			var l AskLine
+			if err := dec.Decode(&l); err != nil {
+				if errors.Is(err, io.EOF) {
+					return fmt.Errorf("the dcide daemon stopped answering")
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("reading the dcide daemon's answer: %w", err)
+			}
+			switch {
+			case l.Progress != nil:
+				progress.Forward(ctx, *l.Progress)
+			case l.Error != nil:
+				askErr = l.Error
+				return nil
+			case l.Result != nil:
+				out = l.Result
+				return nil
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if askErr != nil {
+		return nil, askErr
+	}
+	return out, nil
 }
 
 // Unload asks the daemon to stop. It returns once the daemon has agreed;

@@ -396,7 +396,8 @@ export class TestsPane {
                         this.note.textContent = `${m.report.passed} passed, ${m.report.failed} failed.${ch.length ? ` Since last time: ${ch.join("; ")}.` : ""}`;
                         this.note.className = m.report.failed ? "note error" : "note ok";
                         status(`Tests: ${m.report.passed} passed, ${m.report.failed} failed`);
-                    } else if (m.error) throw new Error(m.error);
+                    } else if (m.progress) this.v.bar.show(m.progress);
+                    else if (m.error) throw new Error(m.error);
                 }, this.ctl.signal);
             });
         } catch (e) {

@@ -85,6 +85,10 @@ type askRequest struct {
 	Inputs    []Input         `json:"inputs"`
 	InputOptions
 	Options engine.Options `json:"options,omitzero"`
+	// Stream asks for the answer as newline-delimited JSON: progress
+	// lines ({"progress": progress.Snapshot}) as the work moves on, then
+	// {"result": askResponse} or {"error", "input", "status"}.
+	Stream bool `json:"stream,omitempty"`
 }
 
 // job is the request as a job, and its questions as written.
@@ -145,21 +149,42 @@ func (h *Handler) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	began := time.Now()
-	res, err := h.o.Model.Ask(r.Context(), job)
+	ctx := r.Context()
+	var s *stream
+	reply := func(out *askResponse, err error) {
+		switch {
+		case s == nil && err != nil:
+			failErr(w, err)
+		case s == nil:
+			writeJSON(w, http.StatusOK, out)
+		case err != nil:
+			code, e := errorOf(err)
+			s.send(map[string]any{"error": e.Error, "input": e.Input, "status": code})
+		default:
+			s.send(map[string]any{"result": out})
+		}
+	}
+	if req.Stream {
+		s = newStream(w)
+		var stop func()
+		ctx, stop = s.meter(ctx)
+		defer stop()
+	}
+	res, err := h.o.Model.Ask(ctx, job)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the page went away, or cancelled
 		}
-		failErr(w, err)
+		reply(nil, err)
 		return
 	}
 	out, err := h.answer(res, job.Sources)
 	if err != nil {
-		failErr(w, err)
+		reply(nil, err)
 		return
 	}
 	out.Run = flow.AskRun(askName(res.Names), res, schema, recordInputs(req.Inputs, h), h.o.Model.Model(), began)
-	writeJSON(w, http.StatusOK, out)
+	reply(out, nil)
 }
 
 // answer is a result as the page draws it.

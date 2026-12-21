@@ -69,3 +69,31 @@ export function folderFiles(files, patterns, recurse) {
         return globMatch(f.name, patterns);
     });
 }
+
+/* clock is seconds as m:ss, or h:mm:ss, as progress.Clock writes it. */
+export function clock(sec) {
+    const t = Math.round(Math.max(Number(sec) || 0, 0));
+    const pad = (n) => String(n).padStart(2, "0");
+    if (t >= 3600) return `${Math.floor(t / 3600)}:${pad(Math.floor(t / 60) % 60)}:${pad(t % 60)}`;
+    return `${Math.floor(t / 60)}:${pad(t % 60)}`;
+}
+
+/* progressText is a progress snapshot (progress.Snapshot) in one line, as
+ * Snapshot.Line writes it: "segment 3/12 (24–36 s) · thinking · 0:41 ·
+ * ~1:20 left". */
+export function progressText(p) {
+    const parts = [];
+    for (const l of p.levels || []) {
+        if (!l.unit) continue;
+        let n = (l.done || 0) + 1;
+        if (l.total > 0 && n > l.total) n = l.total;
+        let s = `${l.unit} ${n}`;
+        if (l.total > 0) s += `/${l.total}`;
+        if (l.label) s += ` (${l.label})`;
+        parts.push(s);
+    }
+    if (p.stage) parts.push(p.stage);
+    parts.push(clock(p.elapsed));
+    if (p.eta >= 0) parts.push(`~${clock(p.eta)} left${p.scope ? ` in this ${p.scope}` : ""}`);
+    return parts.join(" · ");
+}

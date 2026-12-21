@@ -117,6 +117,19 @@ export async function stream(path, body, each, signal) {
     for await (const obj of lines(resp)) await each(obj);
 }
 
+/* askStream is POST ask with its progress: onProgress gets each snapshot,
+ * and it resolves to the answer, or throws as call would. */
+export async function askStream(body, signal, onProgress) {
+    let result = null;
+    await stream("ask", { ...body, stream: true }, (m) => {
+        if (m.progress) onProgress?.(m.progress);
+        else if (m.error) throw new APIError(m.error, m.status || 500, m);
+        else if (m.result) result = m.result;
+    }, signal);
+    if (!result) throw new APIError("the server stopped answering", 502);
+    return result;
+}
+
 /* Uploaded files, by the Blob: a file is sent once, and named by its id
  * after. A server that lost it (restarted, or out of room) says 410, and
  * it is sent again. */
