@@ -2,13 +2,14 @@ package gui
 
 import (
 	"fmt"
-	"github.com/xen0bit/dcide/internal/session"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	tk "modernc.org/tk9.0"
+
+	"github.com/xen0bit/dcide/internal/session"
 )
 
 // screenshots saves a picture of each view into dir, calls then (if set),
@@ -86,7 +87,7 @@ func (w *window) runSmoke(scenario, shots string) {
 	case "daemon":
 		// Load, ask through the loaded model, unload.
 		w.ask.loadExample(examples_[0])
-		view = 3
+		view = w.viewIndex(w.models.frame)
 		phase := 0
 		start = w.models.load
 		done = func() (bool, error) {
@@ -185,7 +186,7 @@ func (w *window) runSmoke(scenario, shots string) {
 		w.ask.loadExample(example{schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
 		w.batch.list.set(strings.ReplaceAll(arg, ",", "\n"))
 		w.batch.filter.Configure(tk.Textvariable("Every answer"))
-		view = 1
+		view = w.viewIndex(w.batch.frame)
 		start = w.batch.run
 		done = func() (bool, error) { return w.batch.cancelRun == nil && len(w.batch.rows) > 0, nil }
 		report = func() {
@@ -197,7 +198,7 @@ func (w *window) runSmoke(scenario, shots string) {
 		}
 	case "transcribe":
 		w.tr.add(arg)
-		view = 2
+		view = w.viewIndex(w.tr.frame)
 		start = w.tr.run
 		done = func() (bool, error) { return w.tr.cancelRun == nil && len(w.tr.results) > 0, nil }
 		report = func() {
@@ -205,13 +206,12 @@ func (w *window) runSmoke(scenario, shots string) {
 				fmt.Println(r.Text)
 			}
 		}
+	case "flow", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
+		view = w.viewIndex(w.flows.frame)
+		start, done, report = w.flowSmoke(name, arg)
 	default:
-		var ok bool
-		start, done, report, view, ok = w.harnessSmoke(name, arg)
-		if !ok {
-			fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
-			os.Exit(2)
-		}
+		fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
+		os.Exit(2)
 	}
 	if view >= 0 {
 		w.nb.Select(view)

@@ -40,9 +40,6 @@ type HTTPConfig struct {
 	APIKeys      []string // any of them is accepted; none: loopback only
 	AllowOrigins []string // web pages allowed to call it (CORS); "*" is any
 	MaxBody      int64    // a request's bytes, at most, after decompression (default 256 MiB)
-	// Runs, when set, serves the harness's /v1/runs beside the System One
-	// API, under the same keys and origins.
-	Runs http.Handler
 }
 
 // DefaultMaxBody is HTTPConfig.MaxBody's default: pictures, sounds and
@@ -146,12 +143,9 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /models", s.handleModels)
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) { s.handleSystemOne(w, r, c.MaxBody) })
-	if c.Runs != nil {
-		mux.Handle("/v1/runs", c.Runs)
-		mux.Handle("/v1/runs/", c.Runs)
-	}
+	mux.HandleFunc("POST /v1/flows/run", func(w http.ResponseWriter, r *http.Request) { s.handleFlowRun(w, r, c.MaxBody) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "%s %s: dcide serves POST /v1/systemone, GET /v1/models, GET /health and /v1/runs", r.Method, r.URL.Path)
+		fail(w, http.StatusNotFound, "%s %s: dcide serves POST /v1/systemone, POST /v1/flows/run, GET /v1/models and GET /health", r.Method, r.URL.Path)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -163,7 +157,7 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE")
+				h.Set("Access-Control-Allow-Methods", "GET, POST")
 				// The TypeSafe SDKs' own headers too, or a page using one is
 				// refused before it asks.
 				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, TypeSafe-Danger-Zone-Images, TypeSafe-Danger-Zone-Long-Context, X-TypeSafe-SDK, X-TypeSafe-Runtime, X-TypeSafe-Retry-Count")

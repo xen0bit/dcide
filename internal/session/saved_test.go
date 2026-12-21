@@ -115,27 +115,3 @@ func TestSavedRefused(t *testing.T) {
 		t.Error("saved an ask without questions")
 	}
 }
-
-func TestSavedRun(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "run.dcide")
-	s := Saved{Kind: SavedRun, Run: &RunSetup{Domain: "flow", Flags: map[string]string{"flow": "triage"},
-		Cases: []string{filepath.Join(dir, "cases")}, Set: filepath.Join(dir, "sets", "a.json"), Model: "fake/yes", Jobs: 2}}
-	if err := WriteSaved(path, s); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := os.ReadFile(path)
-	if !strings.Contains(string(raw), `"cases"`) || strings.Contains(string(raw), dir) {
-		t.Errorf("paths are not relative:\n%s", raw)
-	}
-	got, err := ReadSaved(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Run.Cases[0] != filepath.Join(dir, "cases") || got.Run.Set != filepath.Join(dir, "sets", "a.json") || got.Run.Flags["flow"] != "triage" {
-		t.Errorf("read back: %+v", got.Run)
-	}
-	if err := (&Saved{Dcide: 1, Kind: SavedRun}).Check(); err == nil {
-		t.Error("a run without its setup checked out")
-	}
-}

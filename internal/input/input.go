@@ -6,6 +6,7 @@ package input
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/d1/video"
 	"github.com/xen0bit/dcide/internal/d1/vision"
+	"github.com/xen0bit/dcide/internal/input/docs"
 )
 
 // Kind is what an input is.
@@ -148,6 +150,19 @@ func Load(sources []Source, o Options) (state any, media []d1.Media, err error) 
 		kind := src.Kind
 		if kind == "" {
 			kind = Auto
+		}
+		// A document is asked about as the text it holds.
+		if docName := firstNonEmpty(src.Path, src.Name); kind == Auto && docs.Is(docName) {
+			if data == nil {
+				if data, err = os.ReadFile(src.Path); err != nil {
+					return nil, nil, err
+				}
+			}
+			text, err := docs.Text(context.Background(), docName, data)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", src.Name, err)
+			}
+			data, kind = []byte(text), Text
 		}
 		// A video file is decoded from its path; nothing else needs it read
 		// whole first, and a video's first bytes are enough to sniff it. An
@@ -457,3 +472,16 @@ func videoBytes(name string, data []byte, o Options) (d1.Media, *part, error) {
 	}
 	return m, nil, nil
 }
+
+func firstNonEmpty(s ...string) string {
+	for _, x := range s {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
+}
+
+// IsDocument reports whether a file is a document read as its text: a
+// Word, PowerPoint or Excel file, an email, a PDF.
+func IsDocument(path string) bool { return docs.Is(path) }

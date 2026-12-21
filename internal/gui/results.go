@@ -34,6 +34,16 @@ type resultsPanel struct {
 }
 
 func newResultsPanel(w *window, parent *tk.Window) *resultsPanel {
+	return buildResultsPanel(w, parent, true)
+}
+
+// newAnswerPanel is a results panel without the Ask tab's buttons: a
+// flow step's answers.
+func newAnswerPanel(w *window, parent *tk.Window) *resultsPanel {
+	return buildResultsPanel(w, parent, false)
+}
+
+func buildResultsPanel(w *window, parent *tk.Window, buttons bool) *resultsPanel {
 	r := &resultsPanel{w: w, frame: parent.TFrame(tk.Padding("1m"))}
 	f := r.frame.Window
 	head := f.TFrame()
@@ -68,6 +78,11 @@ func newResultsPanel(w *window, parent *tk.Window) *resultsPanel {
 	r.nb.Add(r.answers.frame, tk.Txt(" Answers (-a) "))
 	tk.Grid(r.nb, tk.Row(1), tk.Column(0), tk.Sticky("news"))
 
+	tk.GridRowConfigure(f, 1, tk.Weight(1))
+	tk.GridColumnConfigure(f, 0, tk.Weight(1))
+	if !buttons {
+		return r
+	}
 	bar := f.TFrame()
 	// The answer on one row; the request, to run elsewhere, on the next.
 	curl := bar.TButton(tk.Txt("Copy as curl"), tk.Command(func() { w.ask.copyCurl() }))

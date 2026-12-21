@@ -109,7 +109,10 @@ func newAskView(w *window, parent *tk.Window) *askView {
 	tk.Grid(a.runBtn, tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	tk.Grid(a.cancelBtn, tk.Row(0), tk.Column(1), tk.Padx("1m"))
 	tk.Grid(a.progress, tk.Row(0), tk.Column(2), tk.Sticky("we"))
-	tk.Grid(a.why, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
+	mk := bar.TButton(tk.Txt("Make a flow"), tk.Command(func() { a.makeFlow() }))
+	tip(mk, "branch on the answers: these questions and inputs as a flow, in the Flows tab, to add what happens after each answer")
+	tk.Grid(mk, tk.Row(0), tk.Column(3), tk.Padx("1m 0"))
+	tk.Grid(a.why, tk.Row(1), tk.Column(0), tk.Columnspan(4), tk.Sticky("we"))
 	tk.GridColumnConfigure(bar, 2, tk.Weight(1))
 	tk.GridRemove(a.progress.Window)
 	tk.Grid(bar, tk.Row(3), tk.Column(0), tk.Sticky("we"))
@@ -266,10 +269,15 @@ func (a *askView) run() {
 	settings := a.w.settingsNow()
 	began := time.Now()
 	sources := work.Job.Sources
+	inputs := a.in.flowInputs()
 	go func() {
 		asker, err := a.w.getAsker(ctx, settings)
 		var res *engine.Result
 		fromDaemon := false
+		model := session.ModelName(settings)
+		if _, ok := asker.(humanAsker); ok {
+			model = humanDevice
+		}
 		if err == nil {
 			fromDaemon = asker.Daemon() != nil
 			if asker.Daemon() == nil && a.w.localDevice() == "" {
@@ -291,6 +299,7 @@ func (a *askView) run() {
 				return
 			}
 			a.last, a.lastErr, a.lastQs, a.lastSrc = res, nil, qs, sources
+			a.keepAsk(res, work.Schema, inputs, model, began)
 			a.why.Configure(tk.Txt(""))
 			// One picture is what the answer is about; several together
 			// are not one picture's.

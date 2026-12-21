@@ -17,11 +17,9 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/mewkiz/flac v1.0.14
 	github.com/mgvs/go-vp9 v0.2.0
-	github.com/notnil/chess v1.10.0
 	github.com/oops1/go.264 v1.14.0
 	github.com/spf13/pflag v1.1.0
 	github.com/thesyncim/govpx v0.0.0-20261018202535-159dce5b931a
-	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
@@ -30,7 +28,6 @@ require (
 
 require (
 	github.com/adrg/xdg v0.5.3 // indirect
-	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/disintegration/imaging v1.6.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -41,6 +38,7 @@ require (
 	github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/net v0.50.0 // indirect
 	modernc.org/fileutil v1.4.0 // indirect
 	modernc.org/fsm v1.4.0 // indirect

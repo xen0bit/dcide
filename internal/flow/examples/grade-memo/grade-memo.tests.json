@@ -1,0 +1,9 @@
+{
+  "flow": "grade-memo.flow.json",
+  "cases": [
+    {"name": "annual-billing", "inputs": [{"path": "memos/move-to-annual.txt"}], "expect": "pass"},
+    {"name": "annual-billing-docx", "inputs": [{"path": "memos/move-to-annual.docx"}], "expect": "pass"},
+    {"name": "no-recommendation", "inputs": [{"path": "memos/no-recommendation.txt"}], "expect": "revise"},
+    {"name": "rambling", "inputs": [{"path": "memos/rambling.txt"}], "expect": "revise"}
+  ]
+}

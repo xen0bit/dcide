@@ -1,0 +1,16 @@
+Memo: Offer annual billing
+
+Problem. 38% of the customers who left last year cancelled within their first
+three months, most of them on monthly plans. Monthly churn is 4.1%; churn on the
+few annual plans we sold by hand is 0.9%.
+
+Proposal. Offer an annual plan at a 15% discount on the pricing page. At last
+quarter's sign-up rate (1,200 a month) and a conservative 20% take-up, that moves
+240 customers a month to annual billing and lifts cash collected up front by about
+$110,000 a month.
+
+Risks. The discount lowers revenue per annual customer by 15%; at the churn rates
+above it pays for itself after five months.
+
+Recommendation. Launch the annual plan on the pricing page next month and review
+take-up and churn after one quarter.

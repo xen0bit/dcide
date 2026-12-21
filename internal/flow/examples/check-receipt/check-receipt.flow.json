@@ -1,0 +1,34 @@
+{
+  "name": "check-receipt",
+  "summary": "Check an expense photo: is it a receipt, is its total over $100, and where is the total printed. Small totals are approved; large ones need a manager; a receipt whose total cannot be found is unreadable; anything that is not a receipt is sent back. The total is asked as an estimate (a number with a range): read values come from text, and a photo has none.",
+  "start": "start",
+  "nodes": [
+    {"id": "start", "kind": "start", "x": 40, "y": 140, "next": "look"},
+    {
+      "id": "look", "kind": "ask", "title": "Is it a receipt?", "x": 240, "y": 120,
+      "questions": {
+        "receipt": {"type": "noul", "instructions": "Is this a photo of a shop receipt or an invoice?"}
+      },
+      "branches": [{"when": [{"ref": "receipt", "is": "no"}], "to": "not-a-receipt"}],
+      "next": "read"
+    },
+    {
+      "id": "read", "kind": "ask", "title": "Read the total", "x": 480, "y": 200,
+      "questions": {
+        "large": {"type": "noul", "instructions": "Is the total amount paid more than 100 US dollars?"},
+        "total": {"type": "number", "instructions": "About how much is the total amount paid, in US dollars?", "range": [0, 1000], "unit": "USD"},
+        "where": {"type": "box", "instructions": "Where is the total amount printed?"}
+      },
+      "branches": [
+        {"when": [{"ref": "where", "found": false}], "to": "unreadable"},
+        {"when": [{"ref": "large", "is": "yes"}], "to": "needs-approval"}
+      ],
+      "next": "approved"
+    },
+    {"id": "not-a-receipt", "kind": "end", "ending": "not-a-receipt", "x": 480, "y": 20},
+    {"id": "unreadable", "kind": "end", "ending": "unreadable", "x": 740, "y": 100},
+    {"id": "needs-approval", "kind": "end", "ending": "needs-approval", "x": 740, "y": 210},
+    {"id": "approved", "kind": "end", "ending": "approved", "x": 740, "y": 320}
+  ],
+  "inputs": [{"path": "photos/laptop-stand.png"}]
+}

@@ -1,1 +1,0 @@
-{"name": "flow-triage", "cases": "../cases", "ids": ["billing-angry", "feature-idea"], "expected": {"billing-angry": {"vars": {"team": "billing", "escalate": true}}, "feature-idea": {"vars": {"team": "product"}}}}

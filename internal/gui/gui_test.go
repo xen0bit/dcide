@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -125,12 +126,12 @@ func TestPrefsSettings(t *testing.T) {
 
 func TestPrefsRoundTrip(t *testing.T) {
 	t.Setenv("DCIDE_GUI_CONFIG", filepath.Join(t.TempDir(), "d", "gui.json"))
-	p := Prefs{Device: "cpu", MaxTokens: 512, Verbose: true, Theme: "dark"}
+	p := Prefs{Device: "cpu", MaxTokens: 512, Verbose: true, Theme: "dark", RecentFlows: []string{"/a/b.flow.json"}}
 	if err := p.save(); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadPrefs()
-	if err != nil || got != p {
+	if err != nil || !reflect.DeepEqual(got, p) {
 		t.Errorf("loadPrefs = %+v, %v; want %+v", got, err, p)
 	}
 }

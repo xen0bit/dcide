@@ -29,16 +29,14 @@ prompt, readout, parsing and vision code is a Go port of d1-2B's own Python
 `media.py`). The fixtures in `internal/d1/testdata` were generated from that
 Python code.
 
-## Ported from switch
+## Ideas from switch
 
-`internal/harness/` is a Go port of switch, a harness for decision models
-(<https://github.com/osolmaz/switch>, commit `69851e3`, MIT License,
-Copyright (c) 2026 Onur Solmaz). The port covers its core (questions,
-picks, rules, sessions, the loop and replay), run folders and eval sets,
-the rubric-judge, duplicates, chess and wikirace domains, and the judge
-files and examples. Traces and run folders are kept in switch's format.
-dcide adds the flow domain, the evaluation, the deciders and the command
-line and window around them.
+Flows (`internal/flow`) take ideas from switch, a harness for decision
+models (<https://github.com/osolmaz/switch>, MIT License, Copyright (c) 2026
+Onur Solmaz): questions as a graph whose answers pick the next step, runs
+kept step by step, replayed and forked from any step, and sets of cases with
+the outcome each should reach. The readers of Word, Excel, PowerPoint and
+email files in `internal/input/docs` are ported from its rubric judge.
 
 ## The model
 
@@ -82,8 +80,6 @@ These are linked into the binary under their own licenses:
 - github.com/gen2brain/aac (MIT)
 - github.com/icza/bitio (Apache-2.0)
 - github.com/dlclark/regexp2 (MIT)
-- github.com/notnil/chess (MIT)
-- github.com/zalando/go-keyring (MIT), github.com/danieljoos/wincred (MIT)
 - github.com/spf13/pflag (BSD-3-Clause)
 - golang.org/x/image, golang.org/x/sys, golang.org/x/text (BSD-3-Clause)
 

@@ -32,6 +32,20 @@ type Prefs struct {
 	Daemon    string `json:"daemon,omitempty"` // auto, never; "" is $DCIDE_DAEMON, else auto
 	Socket    string `json:"socket,omitempty"`
 	Theme     string `json:"theme,omitempty"` // system (""), light, dark
+	// RecentFlows are the flow files opened or saved last, newest first.
+	RecentFlows []string `json:"recent_flows,omitempty"`
+}
+
+// addRecentFlow puts a flow file first in RecentFlows, and saves.
+func (p *Prefs) addRecentFlow(path string) {
+	out := []string{path}
+	for _, q := range p.RecentFlows {
+		if q != path && len(out) < 12 {
+			out = append(out, q)
+		}
+	}
+	p.RecentFlows = out
+	_ = p.save()
 }
 
 // prefsPath is where Prefs are kept; DCIDE_GUI_CONFIG overrides it.

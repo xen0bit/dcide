@@ -134,6 +134,8 @@ func styles() {
 		tcl("font configure DcideHeading -size [expr {[font actual TkDefaultFont -size] + 1}]")
 	}
 	tk.StyleConfigure("Heading.TLabel", tk.Font("DcideHeading"))
+	// Small buttons, for toolbars.
+	tcl("ttk::style configure Small.TButton -padding {6 2}")
 }
 
 // textBox is a Text with a scrollbar, in a frame.

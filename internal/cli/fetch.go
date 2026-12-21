@@ -126,14 +126,16 @@ Usage:
   dcide transcribe [FILE...]     write down what a sound or a video says
   dcide status             the loaded model, the cache, where the model would run
   dcide version
-  dcide run [CASE...]      run a multi-step domain (chess, duplicates, flow,
-                           rubric-judge, wikirace) over case folders; dcide
-                           help run lists replay, runs, domains, judge, flow
+  dcide flow run FLOW [FILE...]  ask questions that branch on their answers;
+                           dcide help flow lists test, check, show, history,
+                           replay and examples
 
 Input (stdin is read when piped and no -f or --state is given):
   -f, --file FILE          text, JSON, a picture (PNG, JPEG, GIF, WebP, BMP), a
-                           video (MP4, MOV, MKV, WebM) or a sound (WAV, AIFF,
-                           FLAC, MP3, Ogg, Opus, AAC, M4A); repeat, - is stdin
+                           video (MP4, MOV, MKV, WebM), a sound (WAV, AIFF,
+                           FLAC, MP3, Ogg, Opus, AAC, M4A) or a document read
+                           as its text (Word, PowerPoint, Excel, .eml, and PDF
+                           with pdftotext); repeat, - is stdin
       --state TEXT         the text to ask about, given inline
   -t, --type KIND          what stdin is: auto (default), text, json, image,
                            video, audio
@@ -214,8 +216,8 @@ Environment: DCIDE_MODEL, DCIDE_DEVICE, DCIDE_MODEL_DIR, DCIDE_ASR_DIR, DCIDE_AS
 DCIDE_ASR_DEVICE, DCIDE_ASR_LANGUAGE, DCIDE_CACHE_DIR, DCIDE_CONFIG,
 DCIDE_ORT_LIB, DCIDE_OFFLINE, DCIDE_THREADS, DCIDE_GPU_ID, DCIDE_MAX_TOKENS,
 DCIDE_CUDA_PATH (pwrq's PWRQ_D1_* names work too), DCIDE_DAEMON,
-DCIDE_SOCKET, DCIDE_RUNTIME_DIR, DCIDE_HTTP, DCIDE_API_KEY, HF_ENDPOINT,
-HF_TOKEN.
+DCIDE_SOCKET, DCIDE_RUNTIME_DIR, DCIDE_HTTP, DCIDE_API_KEY, DCIDE_HISTORY,
+HF_ENDPOINT, HF_TOKEN.
 
 Examples:
   echo "I was charged twice" | dcide "Is this a billing issue?"

@@ -1,8 +1,0 @@
-{
- "items": [
-  {"id": "1", "category": "accuracy", "text": "States the monthly rent of $2,400."},
-  {"id": "2", "category": "accuracy", "text": "States the notice period of 60 days."},
-  {"id": "3", "category": "accuracy", "text": "Says who pays for repairs under Clause 7: the landlord for structural and heating repairs, the tenant for damage they cause."},
-  {"id": "4", "category": "style", "text": "Is under 150 words."}
- ]
-}
