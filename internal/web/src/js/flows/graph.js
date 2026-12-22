@@ -7,18 +7,24 @@
 import { h, s } from "../dom.js";
 import { ports } from "./model.js";
 
+let graphs = 0;
+
 export class Graph {
-    constructor({ geometry, onselect, onchange, onwire, onbegin }) {
+    /* readonly graphs are looked at: nodes are selected, and nothing moves. */
+    constructor({ geometry, onselect, onchange, onwire, onbegin, readonly = false }) {
+        this.readonly = readonly;
+        // Each graph its own arrowheads: those of one that is hidden do not draw.
+        this.arrow = `arrow${++graphs}`;
         this.g = geometry; // {width, height, port_top, port_row, colors}
         this.onselect = onselect;
         this.onchange = onchange; // a node moved
         this.onwire = onwire; // (from, portIndex, to)
         this.onbegin = onbegin || (() => {}); // a change is about to be made
-        this.svg = s("svg.graph", { tabindex: 0 });
+        this.svg = s("svg.graph", { tabindex: 0, class: readonly ? "readonly" : "" });
         this.layer = s("g");
         this.svg.append(
-            s("defs", s("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 10, markerHeight: 10, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, s("path", { d: "M0,0 L10,5 L0,10 z", class: "arrowhead" })),
-                s("marker", { id: "arrow-lit", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 12, markerHeight: 12, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, s("path", { d: "M0,0 L10,5 L0,10 z", class: "arrowhead lit" }))),
+            s("defs", s("marker", { id: this.arrow, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 10, markerHeight: 10, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, s("path", { d: "M0,0 L10,5 L0,10 z", class: "arrowhead" })),
+                s("marker", { id: `${this.arrow}-lit`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 12, markerHeight: 12, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, s("path", { d: "M0,0 L10,5 L0,10 z", class: "arrowhead lit" }))),
             this.layer,
         );
         this.el = h("div.graphwrap", this.svg);
@@ -113,10 +119,14 @@ export class Graph {
         this.svg.focus();
         const p = this.point(e);
         const port = e.target.closest?.("[data-port]");
-        if (port) {
+        if (port && !this.readonly) {
             this.drag = { kind: "wire", from: port.dataset.node, index: Number(port.dataset.port), start: p, at: p };
         } else {
             const n = this.nodeAt(p);
+            if (n && this.readonly) {
+                this.onselect(n.id);
+                return;
+            }
             if (n) {
                 this.drag = { kind: "node", node: n, dx: p.x - n.x, dy: p.y - n.y, moved: false };
                 if (this.selected !== n.id) this.onselect(n.id);
@@ -208,7 +218,7 @@ export class Graph {
                     const d = back
                         ? `M${x1},${y1} C${x1 + 60},${y1} ${x2 - 60},${y2 - 80} ${x2},${y2}`
                         : `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`;
-                    edges.append(s("path", { d, class: lit ? "edge lit" : "edge", "marker-end": lit ? "url(#arrow-lit)" : "url(#arrow)" }));
+                    edges.append(s("path", { d, class: lit ? "edge lit" : "edge", "marker-end": `url(#${this.arrow}${lit ? "-lit" : ""})` }));
                     const prob = this.litProb.get(`${n.id}>${to.id}`);
                     if (lit && prob != null) edges.append(s("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4, class: "prob", "text-anchor": "middle" }, `${Math.round(prob * 100)}%`));
                 }

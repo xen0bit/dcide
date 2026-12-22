@@ -1,9 +1,11 @@
-/* The page: tabs for Ask, Flows, Batch, Transcribe, Models and Settings,
+/* The page: tabs for Ask, Flows, Batch, Transcribe, Models, Settings and Agent,
  * as the window has them; a status line and a log under them; the server's
  * state polled. */
 
 import { adoptKeyFromURL, call, onAuth, setKey } from "./api.js";
 import { app, error, info, status } from "./app.js";
+import { AgentView } from "./agent/view.js";
+import { sentence, title } from "./agent/feed.js";
 import { AskView } from "./ask.js";
 import { BatchView } from "./batch.js";
 import { button, fill, h, modal, select, tabs } from "./dom.js";
@@ -44,7 +46,7 @@ onAuth(async () => {
 
 function helpText(name) {
     const help = app.info.help || {};
-    const key = { Ask: "ask", Flows: "flows", Batch: "batch", Transcribe: "transcribe", Models: "models", Settings: "settings" }[name];
+    const key = { Ask: "ask", Flows: "flows", Batch: "batch", Transcribe: "transcribe", Models: "models", Settings: "settings", Agent: "agent" }[name];
     return help[key] || "";
 }
 
@@ -62,6 +64,7 @@ function showHelp(name) {
             ["Ctrl+Shift+C", "copy the dcide command that asks the same (Ask)"],
             ["Ctrl+Z / Ctrl+Y", "undo / redo (Flows)"],
             ["Delete", "remove the selected node (Flows)"],
+            ["↑ / ↓, End", "select a call; follow the newest again (Agent)"],
             ["F1", "this help"],
         ].map(([k, v]) => [h("dt", k), h("dd", v)])),
     ], { wide: true });
@@ -85,7 +88,8 @@ async function main() {
     const transcribe = new TranscribeView();
     const models = new ModelsView();
     const settings = new SettingsView({ applyTheme });
-    app.views = { ask, flows, batch, transcribe, models, settings };
+    const agent = new AgentView();
+    app.views = { ask, flows, batch, transcribe, models, settings, agent };
 
     const views = [
         { name: "Ask", content: ask.el, tip: "ask typed questions about text, pictures, video and sound" },
@@ -94,6 +98,7 @@ async function main() {
         { name: "Transcribe", content: transcribe.el, tip: "what sound and video say, written down" },
         { name: "Models", content: models.el, tip: "the model this server holds, and loading another" },
         { name: "Settings", content: settings.el, tip: "this page, the server's settings, and what this browser keeps" },
+        { name: "Agent", content: agent.el, tip: "what AI agents do with dcide over MCP, as they do it" },
     ];
     const chip = h("span.chip.model", { title: "the model this server holds: Models for more" });
     const fileMenu = select([
@@ -115,8 +120,17 @@ async function main() {
         if (n === "Flows") flows.shown();
         if (n === "Models") models.refreshModels();
         if (n === "Settings") settings.refresh();
+        if (n === "Agent") agent.shown();
     } });
     app.select = t.select;
+    // An agent at work shows on its tab and in the status bar: the tab the
+    // person is on stays theirs.
+    const agentLine = button("", () => t.select("Agent"), { class: "small agentline", hidden: true, title: "show it in the Agent tab" });
+    agent.onnews = (c, ended) => {
+        t.tab("Agent").classList.toggle("news", !!c);
+        agentLine.hidden = !c;
+        if (c) agentLine.textContent = `${c.session.agent}: ${ended ? sentence(c) : title(c)}`;
+    };
     const logToggle = button("Log", () => setLog(!app.prefs.logOpen), { class: "small", title: "what the page did, and what went wrong" });
     const logPane = h("div.logpane", h("div.row", h("strong", "Log"), h("span.grow"), button("Clear", () => {
         fill(app.logEl);
@@ -136,7 +150,7 @@ async function main() {
         if (!app.prefs.logOpen) logToggle.textContent = `Log (${app.warnings})`;
     };
     const header = h("header.top", h("span.brand", "dcide"), t.el.querySelector(".tabstrip"), h("span.grow"), fileMenu, chip, button("?", () => showHelp(t.current()), { class: "icon", title: "how this tab works (F1)" }));
-    const footer = h("footer.bottom", app.statusEl, h("span.grow"), logToggle);
+    const footer = h("footer.bottom", app.statusEl, h("span.grow"), agentLine, logToggle);
     fill(root, header, h("main", t.el.querySelector(".tabpanes")), logPane, footer);
     setLog(!!app.prefs.logOpen);
     const want = views.find((v) => v.name.toLowerCase() === wanted);

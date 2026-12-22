@@ -379,3 +379,40 @@ button.issue.warn { color: var(--warn); }
 .progressbar[hidden] { display: none; }
 .progressbar progress { flex: 0 0 120px; }
 .progress-text { font-size: 0.85em; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+/* The Agent tab */
+.view.agent { grid-template-columns: minmax(280px, 360px) 1fr; }
+@media (max-width: 1000px) { .view.agent { grid-template-columns: 1fr; overflow: auto; } }
+.view.agent .col.feed { overflow: hidden; }
+.calls { flex: 1; min-height: 120px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.calls .session { position: sticky; top: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: var(--panel2); font-size: 12px; }
+.calls .session .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calls .quiet { padding: 8px; }
+.calls .call { display: grid; grid-template-columns: 1.3em 1fr auto; gap: 0 4px; padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--panel2); }
+.calls .call:hover { background: var(--hover); }
+.calls .call.on { background: var(--sel); }
+.calls .call .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calls .call .tail { grid-column: 2 / -1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calls .call.done .mark { color: var(--ok); }
+.calls .call.running .mark { color: var(--warn); }
+.calls .call.failed .mark, .calls .call.failed .tail { color: var(--bad); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.dot.live { background: var(--ok); }
+.note.warn { color: var(--warn); }
+.tab.news::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+button.agentline { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; border: none; background: none; color: var(--accent); }
+.pane { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1 0 auto; }
+.pane .head h2 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.pane .stage { color: var(--warn); }
+.pane .split { display: grid; grid-template-columns: 1.2fr 1fr; gap: 10px; align-items: start; }
+@media (max-width: 1300px) { .pane .split { grid-template-columns: 1fr; } }
+.flowpane .graphwrap { height: 38vh; min-height: 200px; flex: none; }
+.flowpane .cases { max-height: 26vh; flex: none; }
+.flowpane .runpane { height: auto; }
+.flowpane .issues { display: flex; flex-direction: column; align-items: flex-start; }
+svg.graph.readonly .node { cursor: pointer; }
+svg.graph.readonly .portdot { cursor: default; pointer-events: none; }
+.first { max-width: 620px; margin: 6vh auto; }
+.command { margin: 6px 0; }
+.command code { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; flex: 1; overflow-wrap: anywhere; }
+.banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--hover); border-radius: var(--radius); }
