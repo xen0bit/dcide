@@ -321,6 +321,13 @@ func (in Input) FlowInput() flow.Input {
 	return flow.Input{Name: in.Name, Path: in.Path, Text: in.Text, Kind: in.Kind, Data: in.Data}
 }
 
+// absolute reports whether p says where on a machine a file is, whichever
+// kind of machine wrote it.
+func absolute(p string) bool {
+	return filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) ||
+		len(p) > 2 && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
 // base is a path's last part, whichever machine wrote it.
 func base(p string) string {
 	if p == "" {
@@ -377,7 +384,7 @@ func (c *Call) redacted() *Call {
 	for i := range n.Inputs {
 		in := &n.Inputs[i]
 		if in.Path != "" {
-			if filepath.IsAbs(in.Name) {
+			if absolute(in.Name) {
 				in.Name = base(in.Name)
 			}
 			in.Path, in.Held = "", true
@@ -410,13 +417,13 @@ func (c *Call) redacted() *Call {
 // bareFlow is a flow whose sample inputs do not say where on this machine
 // they are.
 func bareFlow(f *flow.Flow) *flow.Flow {
-	if f == nil || !slices.ContainsFunc(f.Inputs, func(in flow.Input) bool { return filepath.IsAbs(in.Path) }) {
+	if f == nil || !slices.ContainsFunc(f.Inputs, func(in flow.Input) bool { return absolute(in.Path) }) {
 		return f
 	}
 	n := *f
 	n.Inputs = slices.Clone(f.Inputs)
 	for i := range n.Inputs {
-		if filepath.IsAbs(n.Inputs[i].Path) {
+		if absolute(n.Inputs[i].Path) {
 			n.Inputs[i].Path = base(n.Inputs[i].Path)
 		}
 	}

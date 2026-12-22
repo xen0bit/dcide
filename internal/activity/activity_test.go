@@ -282,3 +282,14 @@ func TestRedacted(t *testing.T) {
 		t.Errorf("%+v", red)
 	}
 }
+
+func TestAbsolute(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/home/a/b.png": true, `C:\a\b.png`: true, "C:/a/b.png": true, `\\server\share\b.png`: true,
+		"b.png": false, "a/b.png": false, "": false, "a:b": false,
+	} {
+		if got := absolute(p); got != want {
+			t.Errorf("absolute(%q) = %v", p, got)
+		}
+	}
+}
