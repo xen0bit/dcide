@@ -252,7 +252,7 @@ func askName(names []string) string {
 func recordInputs(ins []Input, h *Handler) []flow.Input {
 	out := make([]flow.Input, 0, len(ins))
 	for _, in := range ins {
-		fi := flow.Input{Name: in.Name, Kind: in.Kind}
+		fi := flow.Input{Name: in.Name, Kind: in.Kind, Item: in.Item}
 		if fi.Kind == "auto" {
 			fi.Kind = ""
 		}

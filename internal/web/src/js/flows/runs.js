@@ -9,6 +9,7 @@ import { button, copy, download, field, fill, h, modal, pickFiles, prompt, when 
 import { answerDialog } from "../human.js";
 import { parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
+import { readBy } from "./each.js";
 import { normFlow } from "./model.js";
 
 /* stepThen and answersLine say what a step did, as session.StepThen and
@@ -179,7 +180,7 @@ export class RunPane {
         const names = Object.keys(s.answers || {});
         const res = { names, answers: s.answers || {}, input_tokens: s.tokens || 0, seconds: s.seconds || 0, device: `step ${i + 1}`, lines: names.map((n) => scalarOf(s.answers[n])) };
         let picture = null;
-        const ins = (this.run?.inputs || this.v.lastInputs || []).filter((x) => !node?.inputs?.length || node.inputs.includes(x.name));
+        const ins = (this.run?.inputs || this.v.lastInputs || []).filter((x) => readBy(x, node?.inputs));
         const pics = ins.filter((x) => x.blob && /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(x.name || x.path || ""));
         if (pics.length === 1) {
             const b = await store.getBlob(pics[0].blob);
@@ -503,6 +504,7 @@ export class HistoryPane {
                 const o = outcome(r);
                 let name = r.kind === "ask" ? `Ask: ${r.name}` : r.name;
                 if (r.test) name += ` (test ${r.test})`;
+                if (r.batch) name += " (each file)";
                 return h("tr", { class: `${i === this.sel ? "on" : ""} ${o === "error" ? "failed" : o === "stopped" ? "dim" : ""}`, onclick: () => {
                     this.sel = i;
                     this.render();
@@ -525,7 +527,8 @@ export class HistoryPane {
         if (!run) return;
         if (run.kind === "ask") return app.views.ask.showRun(run);
         if (run.name !== this.v.flow?.name) await this.v.openByName(run.name, run.flow);
-        this.v.showRunResult(run);
+        if (run.batch) await this.v.showBatch(run);
+        else this.v.showRunResult(run);
     }
 
     async replay(fresh) {

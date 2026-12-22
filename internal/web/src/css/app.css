@@ -287,7 +287,29 @@ pre.diff .add { color: var(--ok); }
 .keptlist { display: flex; flex-direction: column; gap: 4px; }
 
 /* Flows */
-.view.flows .col.canvas { padding: 6px; gap: 6px; overflow: hidden; display: grid; grid-template-rows: auto auto minmax(200px, 1fr) minmax(180px, 38%); }
+.view.flows .col.canvas { padding: 6px; gap: 6px; overflow: hidden; display: flex; flex-direction: column; }
+.view.flows .col.canvas > * { flex: none; }
+.view.flows .col.canvas > .graphwrap { flex: 1 1 200px; min-height: 160px; }
+.view.flows .col.canvas > .tabs { flex: 0 1 38%; min-height: 180px; }
+
+/* The runs over each file: a bar a file, grouped. */
+.eachchart { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 4px 8px; min-width: 0; }
+.eachchart[hidden] { display: none; }
+.eachgroups { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 2px; }
+.eachgroup { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.eachname { font-size: 12px; white-space: nowrap; }
+.eachgroup.failed .eachname { color: var(--bad); }
+.eachgroup.none .eachname, .eachgroup.stopped .eachname { color: var(--muted); }
+.eachbars { display: flex; gap: 2px; height: 56px; }
+button.eachbar { position: relative; flex: 1 0 9px; width: 9px; max-width: 44px; height: 100%; padding: 0; border: none; border-radius: 2px; background: var(--panel2); overflow: hidden; cursor: pointer; }
+.eachgroup:has(.eachbar:nth-last-child(-n+12):first-child) .eachbar { min-width: 24px; }
+button.eachbar:hover { background: var(--hover); }
+button.eachbar.on { outline: 2px solid var(--fg); outline-offset: -2px; }
+.eachfill { position: absolute; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.eachfill.strong { background: var(--accent); }
+.eachgroup.failed .eachfill { background: var(--bad); }
+.eachgroup.none .eachfill, .eachgroup.stopped .eachfill { background: var(--line); }
+.eachlabel { position: absolute; inset: 2px 0 auto; font-size: 10px; text-align: center; overflow: hidden; white-space: nowrap; color: var(--fg); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .toolbar .group .row { gap: 3px; flex-wrap: wrap; }
 .flowtitle { font-weight: 600; font-size: 15px; }
@@ -304,7 +326,7 @@ ul.library li.head { cursor: default; font-size: 12px; color: var(--muted); text
 ul.library li.head:hover { background: none; }
 
 .graphwrap { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; position: relative; min-height: 0; }
-svg.graph { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+svg.graph { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
 svg.graph .node .body { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
 svg.graph .node.selected .body { stroke: var(--accent); stroke-width: 2.5; }
 svg.graph .node.lit .body { fill: color-mix(in srgb, var(--ok) 14%, var(--panel)); }

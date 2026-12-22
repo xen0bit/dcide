@@ -124,7 +124,7 @@ export class Inspector {
             }
         } });
         if (n.questions instanceof Map && n.questions.size) b.load(n.questions);
-        const reads = h("input", { type: "text", value: (n.inputs || []).join(", "), placeholder: "every input", title: "the names of the inputs this node asks about, comma-separated (a file's name, or text); empty: every input. The model reads one text at a time, so a flow over two texts asks about each in its own node.", oninput: () => {
+        const reads = h("input", { type: "text", value: (n.inputs || []).join(", "), placeholder: "every input", title: "the names of the inputs this node asks about, comma-separated (a file's name, item for the file of a run over each, or text); empty: every input. The model reads one text at a time, so a flow over two texts asks about each in its own node.", oninput: () => {
             const list = reads.value.split(",").map((s) => s.trim()).filter(Boolean);
             n.inputs = list.length ? list : undefined;
             this.v.edited();

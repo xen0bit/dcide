@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
+	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
 )
 
@@ -53,30 +55,138 @@ type inputsPanel struct {
 	preview *picture
 	// shown is the video whose frames the preview is waiting for or
 	// showing; retime counts edits of the start and end.
-	shown   frameKey
-	retime  int
-	modeF   *tk.TFrameWidget
-	modeRow int
-	mode    *tk.TComboboxWidget
+	shown  frameKey
+	retime int
+	modeF  *tk.TFrameWidget
+	// modeLabel is what the choice of mode is of.
+	modeLabel *tk.TLabelWidget
+	// bar holds the list's buttons, list the list, textHead the text
+	// box's heading.
+	bar, list, textHead *tk.TFrameWidget
+	modeRow             int
+	mode                *tk.TComboboxWidget
 	// onSelect is called with the selected file's path ("" for none).
 	onSelect func(path string)
 	// flow: the inputs of a flow run, which each Ask node picks from by
 	// name; media holds the video times, which flows do not take.
-	flow    bool
+	flow bool
+	// clash is the flow's ask node that would read two of the texts given
+	// at once, "" for none.
+	clash func(texts []flow.Input) string
+	// modeChosen: the user picked how the files are run over.
+	modeChosen bool
+	// textV shows a text file's content in place of preview, in a flow's
+	// inputs; textOf is the file it shows or is reading.
+	textV   *textBox
+	textOf  string
 	media   *tk.TFrameWidget
 	heading *tk.TLabelWidget
 }
 
-// flowMode makes the panel a flow's inputs: every input goes to the run,
-// and each Ask node reads the ones it names.
-func (p *inputsPanel) flowMode() {
-	p.flow = true
+// flowMode makes the panel a flow's inputs, with the selected file's
+// content beside the list: the flow runs over each file on its own, or
+// over all of them together, each Ask node reading the ones it names.
+func (p *inputsPanel) flowMode(clash func(texts []flow.Input) string) {
+	p.flow, p.clash = true, clash
 	tk.GridRemove(p.media.Window)
-	tk.GridRemove(p.preview.c.Window)
-	tk.GridRemove(p.heading.Window)
-	p.state.t.Configure(tk.Height(3))
+	p.preview.videoHeight = 0
+	// The pane is short and wide: two columns, the list over the text's
+	// heading and the mode, beside the content over the text and the note.
+	p.textV = newTextBox(p.frame.Window, 4).readOnly()
+	tcl("grid forget {*}[grid slaves %s]", p.frame)
+	tcl("for {set i 0} {$i < 20} {incr i} { grid rowconfigure %s $i -weight 0 }", p.frame)
+	at := func(wd tk.Widget, row, col, span int, sticky string) {
+		padx := "0"
+		if col == 1 {
+			padx = "2m 0"
+		}
+		tk.Grid(wd, tk.Row(row), tk.Column(col), tk.Rowspan(span), tk.Sticky(sticky), tk.Padx(padx), tk.Pady("0.5m"))
+	}
+	at(p.bar, 0, 0, 1, "w")
+	at(p.list, 1, 0, 1, "news")
+	at(p.preview.c, 0, 1, 2, "news")
+	at(p.textV.frame, 0, 1, 2, "news")
+	tk.GridRemove(p.textV.frame.Window)
+	at(p.textHead, 2, 0, 1, "nwe")
+	at(p.state.frame, 2, 1, 1, "we")
+	at(p.modeF, 3, 0, 1, "nw")
+	at(p.note, 3, 1, 1, "nw")
+	tcl("grid rowconfigure %s 1 -weight 1 -minsize 90", p.frame)
+	tcl("grid columnconfigure %s {0 1} -weight 1 -uniform inputs", p.frame)
+	p.preview.c.Configure(tk.Height(60))
+	tcl("foreach b [winfo children %s] { $b configure -style Small.TButton -width -5 }", p.bar)
+	p.tv.Column("kind", tk.Width(60))
+	p.tv.Column("info", tk.Width(65))
+	p.tv.Heading("answer", tk.Txt("ended"))
+	p.modeLabel.Configure(tk.Txt("Run over the files"))
+	p.mode.Configure(tk.Textvariable(modeEach))
+	tip(p.mode, "Each on its own: a run a file, with the text box beside each, as dcide flow run --each. Together: one run, whose Ask nodes read all the files, or the ones they name under Reads.")
+	p.state.t.Configure(tk.Height(2))
 	p.showMode()
 	p.check()
+}
+
+// defaultMode picks how a flow's files are run over, until the user picks.
+func (p *inputsPanel) defaultMode(each bool) {
+	if !p.modeChosen {
+		m := modeTogether
+		if each {
+			m = modeEach
+		}
+		if p.mode.Textvariable() != m {
+			p.mode.Configure(tk.Textvariable(m))
+		}
+	}
+	p.check()
+}
+
+// showText shows a text file's content, or a document's text, in place of
+// the picture.
+func (p *inputsPanel) showText(path string) {
+	p.textOf = path
+	tk.GridRemove(p.preview.c.Window)
+	tk.Grid(p.textV.frame)
+	p.textV.set("Reading " + filepath.Base(path) + "…")
+	go func() {
+		text, err := previewText(path)
+		if err != nil {
+			text = err.Error()
+		}
+		post(func() {
+			if p.textOf == path {
+				p.textV.set(text)
+			}
+		})
+	}()
+}
+
+// previewText is the start of what is read of a text file or a document.
+func previewText(path string) (string, error) {
+	const most = 64 << 10
+	var text string
+	if input.IsDocument(path) {
+		t, err := input.DocumentText(context.Background(), path)
+		if err != nil {
+			return "", err
+		}
+		text = t
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = f.Close() }()
+		b, err := io.ReadAll(io.LimitReader(f, most+1))
+		if err != nil {
+			return "", err
+		}
+		text = string(b)
+	}
+	if len(text) > most {
+		text = text[:most] + "\n…"
+	}
+	// Tk takes no NUL, nor half a character.
+	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", ""), nil
 }
 
 // previewHint is the preview with nothing to show.
@@ -100,6 +210,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	grid(p.heading)
 
 	bar := f.TFrame()
+	p.bar = bar
 	bar.TButton(tk.Txt("Add files…"), tk.Command(func() { p.addDialog() }))
 	bar.TButton(tk.Txt("Paste paths"), tk.Command(func() { p.pastePaths() }))
 	bar.TButton(tk.Txt("Remove"), tk.Command(func() { p.removeSelected() }))
@@ -110,6 +221,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	grid(bar)
 
 	tf := f.TFrame()
+	p.list = tf
 	var sb *tk.TScrollbarWidget
 	p.tv = tf.TTreeview(tk.Columns("kind info answer"), tk.Show("tree headings"), tk.Height(5), tk.Selectmode("extended"),
 		tk.Yscrollcommand(func(e *tk.Event) { e.ScrollSet(sb) }))
@@ -133,11 +245,12 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 
 	// With several files: one question about all of them, or one each.
 	p.modeF = f.TFrame()
-	tk.Grid(label(p.modeF.Window, "Several files are asked about", ""), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	p.modeLabel = label(p.modeF.Window, "Several files are asked about", "")
+	tk.Grid(p.modeLabel, tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	p.mode = combo(p.modeF.Window, modeTogether, 20, modeTogether, modeEach)
 	tk.Grid(p.mode, tk.Row(0), tk.Column(1), tk.Padx("1m"))
 	tip(p.mode, "Together: one answer about all the files at once, as dcide -f A -f B. Each on its own: one answer a file, as dcide --each files; select a file to see its answer.")
-	tk.Bind(p.mode, "<<ComboboxSelected>>", tk.Command(func() { p.check() }))
+	tk.Bind(p.mode, "<<ComboboxSelected>>", tk.Command(func() { p.modeChosen = true; p.check() }))
 	tk.Grid(p.modeF, tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
 	p.modeRow = row
 	row++
@@ -152,6 +265,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	})
 
 	sh := f.TFrame()
+	p.textHead = sh
 	tk.Grid(label(sh.Window, "Text to ask about", "Heading"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	p.kind = combo(sh.Window, "auto", 6, "auto", "text", "json")
 	tk.Grid(label(sh.Window, "read as", "Muted"), tk.Row(0), tk.Column(2), tk.Padx("1m"))
@@ -218,7 +332,7 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 // showMode shows the choice of how several files are asked about, when
 // there are several.
 func (p *inputsPanel) showMode() {
-	if len(p.files) > 1 && !p.flow {
+	if len(p.files) > 1 {
 		tk.Grid(p.modeF)
 	} else {
 		tk.GridRemove(p.modeF.Window)
@@ -227,7 +341,7 @@ func (p *inputsPanel) showMode() {
 
 // eachMode reports whether each file is asked about on its own.
 func (p *inputsPanel) eachMode() bool {
-	return !p.flow && len(p.files) > 1 && p.mode.Textvariable() == modeEach
+	return len(p.files) > 1 && p.mode.Textvariable() == modeEach
 }
 
 // setAnswer shows file i's answer beside it in the list.
@@ -352,6 +466,10 @@ func sniffFile(path string) *inputFile {
 	}
 	defer func() { _ = fh.Close() }()
 	st, _ := fh.Stat()
+	if input.IsDocument(path) {
+		f.kind, f.info = input.Text, humanBytes(st.Size())
+		return f
+	}
 	head := make([]byte, 64<<10)
 	n, _ := io.ReadFull(fh, head)
 	head = head[:n]
@@ -416,6 +534,9 @@ func (p *inputsPanel) clear() {
 	p.showMode()
 	p.state.set("")
 	p.shown = frameKey{}
+	if p.textV != nil {
+		p.showSelected()
+	}
 	p.preview.message(previewHint)
 	p.check()
 }
@@ -426,6 +547,11 @@ func (p *inputsPanel) clear() {
 func (p *inputsPanel) showSelected() {
 	p.shown = frameKey{}
 	p.segNote.Configure(tk.Txt(""))
+	if p.textV != nil {
+		p.textOf = ""
+		tk.GridRemove(p.textV.frame.Window)
+		tk.Grid(p.preview.c)
+	}
 	idx := p.selectedIndexes()
 	if p.onSelect != nil {
 		path := ""
@@ -454,6 +580,8 @@ func (p *inputsPanel) showSelected() {
 		p.preview.show(f.path, nil)
 	case f.kind == input.Video:
 		p.showVideo(f.path)
+	case p.textV != nil && (f.kind == input.Text || f.kind == input.JSON):
+		p.showText(f.path)
 	default:
 		p.preview.message(fmt.Sprintf("%s: %s, %s", filepath.Base(f.path), f.kind, f.info))
 	}
@@ -643,7 +771,27 @@ func (p *inputsPanel) check() string {
 		case 1:
 			msg = "Every Ask node reads this input."
 		default:
-			msg = fmt.Sprintf("%d inputs: each Ask node reads the ones it names under Reads (a file's name, or text), or all of them. A node can read one text at a time, beside pictures and sound.", n)
+			msg = fmt.Sprintf("One run reads all %d inputs: each Ask node reads the ones it names under Reads (a file's name, or text), or all of them. A node can read one text at a time, beside pictures and sound.", n)
+		}
+		if p.eachMode() {
+			msg = fmt.Sprintf("▶ Run runs the flow %d times, once for each file", len(p.files))
+			if inline {
+				msg += ", with the text below beside it"
+			}
+			msg += ". Click a file, or its bar in the chart, for its run."
+		}
+		if node := p.textClash(); node != "" {
+			msg = fmt.Sprintf("The %s node would read several texts at once, and the model reads one at a time: ", node)
+			switch {
+			case p.eachMode():
+				msg = fmt.Sprintf("The %s node would read a file's text and the text box at once, and the model reads one text at a time: clear the text box, or say under the node's Reads which it reads (item is the file, text the box).", node)
+			case len(p.files) > 1:
+				msg += "run over each file on its own, or say under the node's Reads which it reads."
+			default:
+				msg += "say under the node's Reads which it reads."
+			}
+			p.note.Configure(tk.Txt(msg), tk.Style("Error.TLabel"))
+			return msg
 		}
 		p.note.Configure(tk.Txt(msg), tk.Style("Muted.TLabel"))
 		return ""
@@ -683,6 +831,30 @@ func (p *inputsPanel) check() string {
 	p.note.Configure(tk.Txt(msg), tk.Style(style+".TLabel"))
 	if style == "Error" {
 		return msg
+	}
+	return ""
+}
+
+// textClash is the ask node that would read two texts at once in a run
+// over the inputs, "" for none.
+func (p *inputsPanel) textClash() string {
+	var texts, box []flow.Input
+	for _, f := range p.files {
+		if f.kind == input.Text || f.kind == input.JSON {
+			texts = append(texts, flow.Input{Path: f.path})
+		}
+	}
+	if strings.TrimSpace(p.state.text()) != "" {
+		box = []flow.Input{{Name: "text"}}
+	}
+	if !p.eachMode() {
+		return p.clash(append(texts, box...))
+	}
+	for _, t := range texts {
+		t.Item = true
+		if node := p.clash(append([]flow.Input{t}, box...)); node != "" {
+			return node
+		}
 	}
 	return ""
 }

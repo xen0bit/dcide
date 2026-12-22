@@ -288,44 +288,10 @@ func (r *resultsPanel) timeline(f *tk.Window, a map[string]any, segs []any, thre
 	for _, s := range segs {
 		m := plain(s)
 		start, end := num(m["start"]), num(m["end"])
-		var v float64
-		strong := false
-		label := ""
-		switch {
-		case typ == prompt.Noul:
-			v = num(m["noul"])
-			strong = v >= threshold
-		case typ == prompt.Choice && m["choices"] != nil:
-			cs, _ := m["choices"].([]any)
-			v = 1
-			strong = len(cs) > 0
-			if !strong {
-				v = 0.08
-			}
-			names := make([]string, len(cs))
-			for i, c := range cs {
-				names[i], _ = c.(string)
-			}
-			label = strings.Join(names, ",")
-		case typ == prompt.Choice:
-			v = num(m["confidence"])
-			label, _ = m["choice"].(string)
+		b := segmentBar(m, typ, levels, threshold)
+		v, strong, label := b.v, b.strong, b.label
+		if typ == prompt.Choice && m["choices"] == nil {
 			strong = label == a["choice"]
-		case typ == prompt.Score:
-			if levels > 0 {
-				v = num(m["score"]) / float64(levels)
-			}
-			label = short(num(m["score"]))
-			strong = true
-		default:
-			v = num(m["found"])
-			if _, ok := m["found"]; !ok {
-				v = num(m["confidence"])
-			}
-			strong = v >= 0.5
-			if t, ok := m[typ]; ok && t != nil {
-				label = fmt.Sprint(t)
-			}
 		}
 		x0, x1 := xOf(start), max(xOf(end)-1, xOf(start)+1)
 		fill := pal.border

@@ -114,3 +114,54 @@ func TestFlowCommands(t *testing.T) {
 		t.Fatalf("help flow: %s", r.stdout)
 	}
 }
+
+// TestFlowRunEach runs a flow over several files, each on its own.
+func TestFlowRunEach(t *testing.T) {
+	t.Setenv("DCIDE_HISTORY", t.TempDir())
+	dir := t.TempDir()
+	if r := runT(t, "", "flow", "examples", dir); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	triage := filepath.Join(dir, "support-triage", "support-triage.flow.json")
+	outage := filepath.Join(dir, "support-triage", "emails", "outage.txt")
+	refund := filepath.Join(dir, "support-triage", "emails", "refund.txt")
+	empty := filepath.Join(dir, "empty.txt")
+	writeFile(t, empty, "")
+
+	// Together, the two emails are two texts in one question.
+	if r := runT(t, "", "flow", "run", triage, outage, refund, "--no-daemon"); r.code != ExitError || !strings.Contains(r.stderr, "both text") {
+		t.Fatalf("together: %d %s", r.code, r.stderr)
+	}
+	r := runT(t, "", "flow", "run", triage, "--each", outage, refund, "--no-daemon")
+	if r.code != 0 || !strings.Contains(r.stdout, "outage.txt\n") || !strings.Contains(r.stdout, "2 files: ignore 2") {
+		t.Fatalf("each: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	// One that fails does not stop the next; the runs share a batch.
+	r = runT(t, "", "flow", "run", triage, "--each", "--json", empty, refund, "--no-daemon")
+	if r.code != ExitError || !strings.Contains(r.stderr, "1 of 2 files failed") {
+		t.Fatalf("each with a failure: %d %s", r.code, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%d lines, not a run a line: %s", len(lines), r.stdout)
+	}
+	var runs [2]struct {
+		Batch  string `json:"batch"`
+		Ending string `json:"ending"`
+		Error  string `json:"error"`
+	}
+	for i, l := range lines {
+		if err := json.Unmarshal([]byte(l), &runs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runs[0].Error == "" || runs[1].Ending != "ignore" || runs[0].Batch == "" || runs[0].Batch != runs[1].Batch {
+		t.Errorf("runs: %+v", runs)
+	}
+	if r = runT(t, "", "flow", "run", triage, "--each", "--expect", "queue", outage, "--no-daemon"); r.code != ExitNo {
+		t.Errorf("expect: %d", r.code)
+	}
+	if r = runT(t, "", "flow", "run", triage, "--each", "--state", "hi", "--no-daemon"); r.code != ExitError || !strings.Contains(r.stderr, "name some") {
+		t.Errorf("no files: %d %s", r.code, r.stderr)
+	}
+}

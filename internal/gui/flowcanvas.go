@@ -140,6 +140,10 @@ func (v *flowsView) draw() {
 	c := v.c
 	c.Delete("all")
 	z := v.zoom
+	if names := v.f.NamesFiles(); names != v.namesFiles {
+		v.namesFiles = names
+		v.in.defaultMode(!names)
+	}
 	issues := v.f.Check()
 	v.bad = map[string]bool{}
 	errs, warns := 0, 0

@@ -103,6 +103,7 @@ func New(o Options) *Handler {
 	h.mux.HandleFunc("POST "+api+"models/cancel", h.cancelLoad)
 	h.mux.HandleFunc("POST "+api+"media", h.upload)
 	h.mux.HandleFunc("GET "+api+"media/{id}", h.mediaInfo)
+	h.mux.HandleFunc("GET "+api+"media/{id}/text", h.mediaText)
 	h.mux.HandleFunc("DELETE "+api+"media/{id}", h.forget)
 	h.mux.HandleFunc("POST "+api+"questions/check", h.checkQuestions)
 	h.mux.HandleFunc("POST "+api+"ask", h.ask)

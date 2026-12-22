@@ -30,6 +30,8 @@ end nodes run between them. A run ends at an end node, with its ending.
 Usage:
   dcide flow run FLOW [FILE...] [flags]   run a flow over files (or --state
                            TEXT, or stdin); prints each step and the ending
+  dcide flow run FLOW --each FILE... [flags]   run it once for each file, on
+                           its own, and count the endings
   dcide flow test TESTS [flags]   run a test set (NAME.tests.json): each case's
                            inputs and the ending expected; exits 1 if any fail
   dcide flow check FLOW... check flows; exits 1 if one would not run
@@ -51,8 +53,12 @@ Run and test flags:
   -f, --file FILE          an input (repeat); NAME=FILE names it, for ask nodes
                            that read only some inputs
       --state TEXT         text to ask about, given inline
+      --each               a run for each file, with --state's text in every
+                           one; ask nodes can call the file "item". Without
+                           it, one run reads all the files
       --expect ENDING      exit 1 unless the run ends so
-      --json               print the run (or the test report) as JSON
+      --json               print the run (or the test report) as JSON; with
+                           --each, a run a line
       --no-history         keep no record in the history
   -j, --jobs N             test cases at once (2)
   Model flags are those of an ask: -m, --device, --daemon, --set-size, ...
@@ -100,6 +106,7 @@ type flowFlags struct {
 	noHistory bool
 	expect    string
 	jobs      int
+	each      bool
 	// replay
 	fork    int
 	answers string
@@ -115,6 +122,7 @@ func newFlowFlags(name string, f *flowFlags) *pflag.FlagSet {
 	fs.BoolVar(&f.jsonOut, "json", false, "print JSON")
 	fs.BoolVar(&f.noHistory, "no-history", false, "keep no record")
 	fs.StringVar(&f.expect, "expect", "", "exit 1 unless the run ends so")
+	fs.BoolVar(&f.each, "each", false, "a run for each file")
 	fs.IntVarP(&f.jobs, "jobs", "j", 2, "test cases at once")
 	fs.IntVar(&f.fork, "fork", 0, "replay: ask from this step on")
 	fs.StringVar(&f.answers, "answers", "", "replay: step --fork's answers instead, JSON or @FILE")
@@ -209,6 +217,12 @@ func flowRun(ctx context.Context, args []string, env Env) (int, error) {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: no inputs given; running on the flow's sample inputs\n")
 		}
 	}
+	var each [][]flow.Input
+	if f.each {
+		if each = flow.Each(ins); each == nil {
+			return ExitError, usagef("--each runs the flow over files: name some")
+		}
+	}
 	r, closeFn, err := f.runner(ctx, env, fs)
 	if err != nil {
 		return ExitError, err
@@ -217,8 +231,58 @@ func flowRun(ctx context.Context, args []string, env Env) (int, error) {
 	if !f.jsonOut {
 		r.OnStep = func(s flow.Step) { printStep(env.Stdout, s, "") }
 	}
+	if f.each {
+		return flowRunEach(ctx, env, f, r, fl, path, each)
+	}
 	run := r.Run(ctx, fl, path, ins)
 	return finishRun(env, f, run)
+}
+
+// flowRunEach runs the flow over each file's inputs in turn. A file that
+// fails does not stop the others.
+func flowRunEach(ctx context.Context, env Env, f *flowFlags, r flow.Runner, fl *flow.Flow, path string, each [][]flow.Input) (int, error) {
+	batch := flow.NewID(time.Now())
+	status, failed := ExitOK, 0
+	ended := map[string]int{}
+	for i, ins := range each {
+		if !f.jsonOut {
+			if i > 0 {
+				_, _ = fmt.Fprintln(env.Stdout)
+			}
+			_, _ = fmt.Fprintf(env.Stdout, "%s\n", ins[0].Label())
+		}
+		run := r.Run(ctx, fl, path, ins)
+		run.Batch = batch
+		code, err := finishRun(env, f, run)
+		if ctx.Err() != nil {
+			return ExitError, ctx.Err()
+		}
+		if err != nil {
+			failed++
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: %s: %v\n", ins[0].Label(), err)
+			continue
+		}
+		ended[run.Ending]++
+		if code != ExitOK {
+			status = code
+		}
+	}
+	if !f.jsonOut {
+		var parts []string
+		for _, e := range fl.Endings() {
+			if ended[e] > 0 {
+				parts = append(parts, fmt.Sprintf("%s %d", e, ended[e]))
+			}
+		}
+		if failed > 0 {
+			parts = append(parts, fmt.Sprintf("failed %d", failed))
+		}
+		_, _ = fmt.Fprintf(env.Stdout, "\n%d files: %s\n", len(each), strings.Join(parts, ", "))
+	}
+	if failed > 0 {
+		return ExitError, fmt.Errorf("%d of %d files failed", failed, len(each))
+	}
+	return status, nil
 }
 
 // finishRun keeps and prints a run, and says how it ended.
@@ -229,7 +293,7 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 		}
 	}
 	if f.jsonOut {
-		if err := writeJSON(env.Stdout, run, true); err != nil {
+		if err := writeJSON(env.Stdout, run, !f.each); err != nil {
 			return ExitError, err
 		}
 	} else if run.Error == "" {

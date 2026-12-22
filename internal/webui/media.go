@@ -305,6 +305,33 @@ func (h *Handler) mediaInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// maxShown is how much of a document's text the page is shown.
+const maxShown = 256 << 10
+
+// mediaText is GET /ui/api/media/{id}/text: the text a document is asked
+// about as, to show beside it.
+func (h *Handler) mediaText(w http.ResponseWriter, r *http.Request) {
+	m, ok := h.media.get(r.PathValue("id"))
+	if !ok {
+		failInputs(w, errNoMedia{r.PathValue("id")})
+		return
+	}
+	if !input.IsDocument(m.path) {
+		fail(w, http.StatusBadRequest, "%s is not a document", m.Name)
+		return
+	}
+	text, err := input.DocumentText(r.Context(), m.path)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, apiError{Error: fmt.Sprintf("%s: %s", m.Name, strings.ReplaceAll(err.Error(), m.path, m.Name)), Input: true})
+		return
+	}
+	cut := len(text) > maxShown
+	if cut {
+		text = strings.ToValidUTF8(text[:maxShown], "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": text, "cut": cut})
+}
+
 func (h *Handler) forget(w http.ResponseWriter, r *http.Request) {
 	h.media.remove(r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
@@ -327,6 +354,8 @@ type Input struct {
 	// Kind is what it is read as: auto (default), text, json, image,
 	// video or audio.
 	Kind string `json:"kind,omitempty"`
+	// Item marks the file a flow run over each file is about.
+	Item bool `json:"item,omitempty"`
 }
 
 // source is the input as a job reads it.

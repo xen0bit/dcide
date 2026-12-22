@@ -217,7 +217,7 @@ func (w *window) runSmoke(scenario, shots string) {
 				fmt.Println(r.Text)
 			}
 		}
-	case "flow", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
+	case "flow", "floweach", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
 		view = w.viewIndex(w.flows.frame)
 		start, done, report = w.flowSmoke(name, arg)
 	default:

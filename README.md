@@ -527,7 +527,17 @@ dcide flow replay RUN --fork 3 --answers '{"refund": {"type": "noul", "noul": 0.
 ending; `--json` prints the whole run, and `--expect ENDING` exits 1 when
 the run ends otherwise, for scripts. Inputs are files (text, Word, Excel,
 PowerPoint, PDF with pdftotext installed, email, pictures, video, sound) or
-`--state` text; an Ask node reads all of them, or the ones it names. Every run is kept in the
+`--state` text; an Ask node reads all of them, or the ones it names. With
+`--each`, the flow runs over each file on its own instead, with `--state`'s
+text beside every one, and the endings are counted at the end:
+
+```bash
+dcide flow run examples/support-triage/support-triage.flow.json \
+    --each examples/support-triage/emails/*.txt
+```
+
+There an Ask node can call the file `item`, whatever its name, and `--json`
+prints a run a line. Every run is kept in the
 history (`DCIDE_HISTORY`, else your config folder), so `replay` can run it
 again through the flow as it is now, with its answers, asking the model only
 where the flow has changed; `--fork N` asks again from step N, and
@@ -656,7 +666,13 @@ question asked there and on the command line gets the same answer.
   **+ Ask**, **+ Rule** and the others add nodes, wired from the selected
   one; drag a port (●) onto a node to wire it. The status above the graph
   says what would stop the flow running. **Fork here** and **Edit answers…**
-  run on from any step; **I answer** has you answer the questions in a
+  run on from any step. With several files under **Inputs**, the flow runs
+  over **each on its own**: a chart shows a bar a file, grouped by how they
+  ended (or by the answer to any of the flow's questions), and a click on a
+  bar opens the file, its content and its run. Choose **together** when one
+  run should read all the files, such as a photo and the policy it is
+  checked against, each Ask node naming what it **Reads**; that is the
+  default for a flow whose nodes name files. **I answer** has you answer the questions in a
   dialog instead of the model, to try every branch. **Save as test** keeps a
   run's inputs and ending in the test set, and the **Tests** tab runs it.
   **History** lists past runs, the Ask tab's included: show one, replay it

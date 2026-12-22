@@ -235,7 +235,7 @@ func (h *Handler) flowInputs(ins []Input) ([]flow.Input, []flow.Input, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		fi := flow.Input{Name: src.Name, Path: src.Path, Kind: in.Kind}
+		fi := flow.Input{Name: src.Name, Path: src.Path, Kind: in.Kind, Item: in.Item}
 		if fi.Kind == "auto" {
 			fi.Kind = ""
 		}
@@ -292,6 +292,8 @@ type runRequest struct {
 	// Parent and ForkStep say what this run was forked from.
 	Parent   string `json:"parent,omitempty"`
 	ForkStep int    `json:"fork_step,omitempty"`
+	// Batch is shared by the runs over each of several files.
+	Batch string `json:"batch,omitempty"`
 }
 
 // flowRun is POST /ui/api/flows/run, answered as newline-delimited JSON: a
@@ -345,6 +347,7 @@ func (h *Handler) flowRun(w http.ResponseWriter, r *http.Request) {
 	if req.Parent != "" {
 		run.Parent, run.ForkStep = req.Parent, req.ForkStep
 	}
+	run.Batch = req.Batch
 	out := map[string]any{"run": run}
 	if wait != nil {
 		run.Error = ""
