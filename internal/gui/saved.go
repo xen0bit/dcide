@@ -133,11 +133,7 @@ func (a *askView) apply(s *session.Saved) error {
 	}
 	a.in.state.set(in.Text)
 	a.in.kind.Configure(tk.Textvariable(firstNonEmpty(in.ReadAs, "auto")))
-	mode := modeTogether
-	if in.Each {
-		mode = modeEach
-	}
-	a.in.mode.Configure(tk.Textvariable(mode))
+	a.in.setTogether(!in.Each)
 	a.in.start.Configure(tk.Textvariable(fmtNum(in.Start)))
 	a.in.end.Configure(tk.Textvariable(fmtNum(in.End)))
 	setCheck(a.in.noAudio, in.NoAudio)

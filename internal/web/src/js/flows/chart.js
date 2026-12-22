@@ -1,49 +1,49 @@
-/* The strip of bars under the graph: a flow's runs over each file, a bar a
- * file, grouped by how they ended or by a question's answer. A click on a
- * bar shows its file. */
+/* Aggregate results, in the panel beside the graph: a flow's runs over
+ * each file, as a chart of how they ended and one of the answers to each
+ * of its questions. Each has a bar a file, grouped by ending or answer. A
+ * click on a bar shows its result. */
 
-import { button, fill, h, select } from "../dom.js";
+import { button, fill, h } from "../dom.js";
 import { groupRuns } from "./each.js";
 import { questionTypes } from "./model.js";
 
 export class EachChart {
     constructor({ onpick, onclose }) {
         this.onpick = onpick;
-        this.head = h("span.muted.small");
-        this.showWrap = h("label.inline.small");
-        this.groups = h("div.eachgroups");
-        this.el = h("section.eachchart", { hidden: true, "aria-label": "The runs over each file" },
-            h("div.row", this.head, h("span.grow"), this.showWrap, button("×", onclose, { class: "icon", title: "Close the chart (the runs stay in the history)" })),
-            this.groups);
+        this.head = h("p.muted.small");
+        this.charts = h("div.eachcharts");
+        this.el = h("section.eachchart", { "aria-label": "Aggregate results" },
+            h("div.row", this.head, h("span.grow"), button("×", onclose, { class: "icon", title: "Close the results (the runs stay in the history)" })),
+            this.charts);
         this.clear();
     }
 
     clear() {
+        clearTimeout(this.timer);
+        this.timer = null;
         this.items = [];
+        this.total = 0;
         this.sel = -1;
-        this.el.hidden = true;
+        this.shows = [];
+        fill(this.charts);
     }
 
-    /* start shows the chart for total runs of flow. */
+    /* start readies the charts for total runs of flow. */
     start(flow, endings, total) {
-        this.items = [];
+        this.clear();
         this.total = total;
-        this.sel = -1;
-        this.endings = endings || [];
-        this.questions = flow.nodes.filter((n) => n.kind === "ask").flatMap((n) => questionTypes(n).map((q) => ({ node: n.id, name: q.name, values: q.values })));
-        this.show = select([["", "how they ended"], ...this.questions.map((q, i) => [String(i), `${q.node}: ${q.name}`])], "", {
-            title: "What the bars show: each file's ending, by the probability behind the last branch taken; or its answer to a question",
-            onchange: () => this.draw(),
-        });
-        fill(this.showWrap, "Show ", this.show);
-        this.el.hidden = false;
+        this.shows = [
+            { title: "How they ended", order: endings || [], q: null },
+            ...flow.nodes.filter((n) => n.kind === "ask").flatMap((n) => questionTypes(n).map((q) => ({ title: `${n.title || n.id}: ${q.name}`, order: q.values, q: { node: n.id, name: q.name } }))),
+        ];
         this.draw();
     }
 
-    /* add adds a finished run: {name, run, error}. */
+    /* add adds a finished run: {name, run, error}. Runs that finish close
+     * together are drawn together. */
     add(item) {
         this.items.push(item);
-        this.draw();
+        this.timer ??= setTimeout(() => this.draw(), 100);
     }
 
     addAll(items) {
@@ -54,33 +54,46 @@ export class EachChart {
     /* done says no more runs are coming, stopped or not. */
     done() {
         this.total = this.items.length;
-        if (!this.total) this.clear();
-        else this.draw();
+        this.draw();
     }
 
+    /* select marks file i's bar in every chart, and brings one into view
+     * when none is. */
     select(i) {
         this.sel = i;
-        for (const b of this.groups.querySelectorAll("button.eachbar")) {
-            const on = Number(b.dataset.index) === i;
-            b.classList.toggle("on", on);
-            b.setAttribute("aria-pressed", on ? "true" : "false");
-            if (on) b.scrollIntoView({ block: "nearest", inline: "nearest" });
+        const on = [];
+        for (const b of this.charts.querySelectorAll("button.eachbar")) {
+            const is = Number(b.dataset.index) === i;
+            b.classList.toggle("on", is);
+            b.setAttribute("aria-pressed", is ? "true" : "false");
+            if (is) on.push(b);
         }
+        const view = this.el.closest(".tabpane")?.getBoundingClientRect();
+        const seen = (b) => {
+            const r = b.getBoundingClientRect();
+            return r.top >= view.top && r.bottom <= view.bottom;
+        };
+        if (view?.height && on.length && !on.some(seen)) on[0].scrollIntoView({ block: "nearest" });
     }
 
     draw() {
-        const q = this.show.value === "" ? null : this.questions[Number(this.show.value)];
+        clearTimeout(this.timer);
+        this.timer = null;
         const n = this.items.length;
-        this.head.textContent = `${n < this.total ? `${n} of ${this.total} files run` : `${n} files, each run on its own`}${n ? ". Click a bar for its file." : "…"}`;
-        fill(this.groups, groupRuns(this.items, q ? q.values : this.endings, q).map((g) =>
-            h("div.eachgroup", { class: g.kind },
-                h("div.eachname", { title: g.name }, h("span", g.name), " ", h("b", String(g.bars.length))),
-                h("div.eachbars", g.bars.map((b) => {
-                    const f = h("span.eachfill", { class: b.strong ? "strong" : "" });
-                    f.style.height = `${Math.max(3, 100 * Math.max(0, Math.min(1, b.v)))}%`;
-                    return h("button.eachbar", { type: "button", title: b.title, "aria-label": b.title, dataset: { index: b.index }, onclick: () => this.onpick(b.index) }, f, b.label ? h("span.eachlabel", b.label) : null);
-                })),
-            )));
+        this.head.textContent = `${n < this.total ? `${n} of ${this.total} files run` : `${n} files, each run on its own`}${n ? ". Click a bar for its result." : "…"}`;
+        this.charts.className = `eachcharts ${this.total <= 12 ? "wide" : this.total <= 60 ? "" : "thin"}`;
+        fill(this.charts, n ? this.shows.map((s) => h("div.eachshow", h("h4", s.title), h("div.eachgroups", groupRuns(this.items, s.order, s.q).map((g) => this.group(g))))) : null);
         this.select(this.sel);
+    }
+
+    group(g) {
+        return h("div.eachgroup", { class: g.kind },
+            h("div.eachname", { title: g.name }, h("span", g.name), " ", h("b", String(g.bars.length))),
+            h("div.eachbars", g.bars.map((b) => {
+                const f = h("span.eachfill", { class: b.strong ? "strong" : "" });
+                f.style.height = `${Math.max(3, 100 * Math.max(0, Math.min(1, b.v)))}%`;
+                return h("button.eachbar", { type: "button", title: b.title, "aria-label": b.title, dataset: { index: b.index }, onclick: () => this.onpick(b.index) }, f);
+            })),
+        );
     }
 }

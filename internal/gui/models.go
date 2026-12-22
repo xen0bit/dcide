@@ -701,7 +701,7 @@ func (m *modelsView) load() {
 	m.cancelLoad = cancel
 	m.loadBtn.Configure(tk.State("disabled"))
 	tk.Grid(m.loadBar)
-	m.loadBar.Start(15)
+	m.loadBar.Start(15 * time.Millisecond)
 	m.loadNote.Configure(tk.Txt("Starting the daemon…"), tk.Style("Muted.TLabel"))
 	m.w.infof("load: dcide load %s", strings.Join(args, " "))
 	exe := m.w.app.Exe

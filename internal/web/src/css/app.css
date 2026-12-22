@@ -292,28 +292,35 @@ pre.diff .add { color: var(--ok); }
 .view.flows .col.canvas > .graphwrap { flex: 1 1 200px; min-height: 160px; }
 .view.flows .col.canvas > .tabs { flex: 0 1 38%; min-height: 180px; }
 
-/* The runs over each file: a bar a file, grouped. */
-.eachchart { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 4px 8px; min-width: 0; }
-.eachchart[hidden] { display: none; }
-.eachgroups { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 2px; }
-.eachgroup { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; }
-.eachname { font-size: 12px; white-space: nowrap; }
+/* The panel beside the graph: the selected node or the flow, and, once
+ * run over several files, their aggregate results. */
+.view.flows .col.insp { overflow: hidden; }
+.view.flows .col.insp > .tabs > .tabstrip { flex: none; margin-bottom: 8px; }
+.eachcharts { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.eachshow { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
+.eachshow h4 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.eachgroups { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.eachgroup { min-width: 0; max-width: 100%; }
+.eachname { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .eachgroup.failed .eachname { color: var(--bad); }
 .eachgroup.none .eachname, .eachgroup.stopped .eachname { color: var(--muted); }
-.eachbars { display: flex; gap: 2px; height: 56px; }
-button.eachbar { position: relative; flex: 1 0 9px; width: 9px; max-width: 44px; height: 100%; padding: 0; border: none; border-radius: 2px; background: var(--panel2); overflow: hidden; cursor: pointer; }
-.eachgroup:has(.eachbar:nth-last-child(-n+12):first-child) .eachbar { min-width: 24px; }
+.eachbars { display: flex; flex-wrap: wrap; gap: 2px; }
+button.eachbar { position: relative; width: 14px; height: 40px; padding: 0; border: none; border-radius: 2px; background: var(--panel2); overflow: hidden; cursor: pointer; }
+.eachcharts.wide .eachbar { width: 24px; }
+.eachcharts.thin .eachbar { width: 9px; height: 28px; }
 button.eachbar:hover { background: var(--hover); }
 button.eachbar.on { outline: 2px solid var(--fg); outline-offset: -2px; }
 .eachfill { position: absolute; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 45%, transparent); }
 .eachfill.strong { background: var(--accent); }
 .eachgroup.failed .eachfill { background: var(--bad); }
 .eachgroup.none .eachfill, .eachgroup.stopped .eachfill { background: var(--line); }
-.eachlabel { position: absolute; inset: 2px 0 auto; font-size: 10px; text-align: center; overflow: hidden; white-space: nowrap; color: var(--fg); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .toolbar .group .row { gap: 3px; flex-wrap: wrap; }
-.flowtitle { font-weight: 600; font-size: 15px; }
-.checknote { font-size: 12px; cursor: pointer; }
+/* A run's progress is in the title's row, whose height it does not change. */
+.view.flows .canvas > .row.head { height: 24px; }
+.view.flows .canvas > .row.head .progressbar { margin: 0 0 0 10px; }
+.flowtitle { font-weight: 600; font-size: 15px; white-space: nowrap; }
+.checknote { font-size: 12px; cursor: pointer; white-space: nowrap; }
 .checknote.ok { color: var(--ok); }
 .checknote.error { color: var(--bad); }
 ul.library { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }

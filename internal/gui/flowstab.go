@@ -36,6 +36,7 @@ type flowsView struct {
 	c *tk.CanvasWidget
 
 	insp      *tk.TFrameWidget
+	side      *tk.TNotebookWidget // insp and the aggregate results
 	inspOf    string
 	inspDirty bool // the inspector shows a node whose fields changed shape
 	// nodeIssues redraws the inspected node's problems.
@@ -111,9 +112,6 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	center := pw.TPanedwindow(tk.Orient("vertical"))
 	cf := center.TFrame()
 	v.canvas(cf.Window)
-	v.chart = newEachChart(cf.Window, v.pickItem, v.closeChart)
-	tk.Grid(v.chart.frame, tk.Row(20), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"))
-	tk.GridRemove(v.chart.frame.Window)
 	v.bottom = center.TNotebook()
 	v.inTab = v.bottom.TFrame()
 	v.in = newInputsPanel(w, v.inTab.Window)
@@ -156,8 +154,15 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	}))
 	center.Add(cf.Window, tk.Weight(3))
 	center.Add(v.bottom.Window, tk.Weight(2))
-	right := pw.TFrame(tk.Padding("1m"))
-	v.insp = right
+	// The flow or its selected node; and, once run over several files,
+	// their aggregate results.
+	right := pw.TNotebook()
+	v.side = right
+	v.insp = right.TFrame(tk.Padding("1m"))
+	v.chart = newEachChart(right.Window, v.pickItem, v.closeChart)
+	right.Add(v.insp, tk.Txt(" Flow "))
+	right.Add(v.chart.frame, tk.Txt(" Aggregate results "))
+	tcl("%s hide %s", right, v.chart.frame)
 	pw.Add(left.Window, tk.Weight(0))
 	pw.Add(center.Window, tk.Weight(4))
 	pw.Add(right.Window, tk.Weight(2))
@@ -246,10 +251,6 @@ func (v *flowsView) toolbar(f *tk.Window) {
 		tcl("tk_popup %s [winfo pointerx .] [winfo pointery .]", m)
 	})
 
-	// A run's progress, under the groups, across them.
-	v.meter = newMeterBar(bar.Window, 120)
-	tk.Grid(v.meter.frame, tk.Row(1), tk.Column(0), tk.Columnspan(col+1), tk.Sticky("we"), tk.Pady("0.5m 0"))
-	tk.GridRemove(v.meter.frame.Window)
 	tk.GridColumnConfigure(bar, col, tk.Weight(1))
 	tk.Grid(bar, tk.Row(0), tk.Column(0), tk.Sticky("we"))
 }
@@ -645,6 +646,7 @@ func (v *flowsView) showFirstIssue() {
 				v.selectNode(is.Node)
 			} else {
 				v.selectNode("")
+				v.side.Select(v.insp)
 			}
 			return
 		}

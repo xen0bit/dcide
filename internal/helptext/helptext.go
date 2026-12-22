@@ -22,7 +22,7 @@ Fork      a run started again from one of its steps: the steps before as
 const (
 	Ask = `Typed questions about text, documents, pictures, video and sound, answered by the decision model with their probabilities. The same as dcide -s SCHEMA FILE.
 
-1. Inputs, on the left: add files (or drop paths with Paste paths), or type text below them.
+1. Inputs, on the left: add files (or drop paths with Paste paths), or type text below them. Several files are asked about each on its own: select one to see its answer. Pick "together" for one answer about them all, such as two pictures to compare.
 2. Questions, in the middle: add one per thing to know, and pick its type. Each type answers differently: yes/no gives a probability, choice picks an option, number reads a value, box points at where something is.
 3. Ctrl+Enter asks. The answer, on the right, shows every question's answer with its probabilities; on a picture, the boxes it found.
 
@@ -35,7 +35,7 @@ Start from an example in the library on the left (support-triage, grade-memo, ch
 
 Building: + Ask adds an Ask node, wired from the selected node. Select a node to edit it on the right: an Ask node's questions are the Ask tab's question builder; its branches are picked from its questions — "topic is billing", "total is above 100" — and go to the node picked. "Otherwise" is where it goes when no branch holds. Rule nodes branch on answers already given; Set nodes keep counts and flags; Sub-flow nodes run another flow; End nodes end the run. Drag a port (●) onto a node to wire it. The status at the top right says what would stop the flow running: click it to go there.
 
-Several files: each is run over on its own, with the text box beside it, and the chart shows a bar a file, grouped by how they ended or by a question's answer. Click a bar for the file, what it holds and its run. Pick "together" to have one run read all the files, each Ask node the ones it names under Reads: a photo and a policy, say. In a run over each file, "item" under Reads is that file.
+Several files: each is run over on its own, with the text box beside it, and Aggregate results, beside the graph, charts how they ended and each question's answers, a bar a file. Click a bar for its result; select a file in the Inputs tab for what it holds. Pick "together" to have one run read all the files, each Ask node the ones it names under Reads: a photo and a policy, say. In a run over each file, "item" under Reads is that file.
 
 Checking: Save as test (Result tab) keeps a run's inputs with the ending it reached. ▶ Run tests (Tests tab) runs them all again, after a change to the flow or the model, and says which now end differently. History lists past runs: Show one, Replay it through the flow as it is now, or Compare two.
 

@@ -104,6 +104,7 @@ func (a *askView) showRun(run *flow.Run) {
 	}
 	a.q.nb.Select(0)
 	a.q.loadSchema(obj)
+	a.in.setTogether(true) // one run read them all
 	a.in.check()
 	a.checkReady()
 	res := &engine.Result{Names: step.AnswerNames(), Answers: map[string]any{}, InputTokens: step.Tokens, Seconds: step.Seconds, Device: run.Model}

@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,6 +17,25 @@ import (
 
 // post runs f on the GUI thread.
 func post(f func()) { tk.PostEvent(f, false) }
+
+// pacer lets the GUI keep up with quick work that posts after each of many
+// items, which would otherwise keep it from all but the posts.
+type pacer struct{ last time.Time }
+
+// wait waits, at most every 100 ms, until the GUI has run what was posted,
+// painted, and taken the clicks waiting.
+func (p *pacer) wait(ctx context.Context) {
+	if time.Since(p.last) < 100*time.Millisecond {
+		return
+	}
+	defer func() { p.last = time.Now() }()
+	done := make(chan struct{})
+	post(func() { tk.TclAfterIdle(func() { close(done) }) })
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
 
 // throttle runs f on the GUI thread at most every 100 ms; calls between
 // are dropped, except that the last one always runs (flush).

@@ -97,3 +97,11 @@ export function progressText(p) {
     if (p.eta >= 0) parts.push(`~${clock(p.eta)} left${p.scope ? ` in this ${p.scope}` : ""}`);
     return parts.join(" · ");
 }
+
+/* ofFiles is snapshot p of the work on one of several files, as progress
+ * of them all: file is {done, total, label}, elapsed the seconds since the
+ * first began. */
+export function ofFiles(p, file, elapsed) {
+    const fraction = (file.done + Math.min(Math.max(p.fraction, 0), 1)) / file.total;
+    return { stage: p.stage, levels: [{ unit: "file", ...file }, ...(p.levels || [])], elapsed, fraction, eta: file.done ? elapsed / fraction - elapsed : -1 };
+}

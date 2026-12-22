@@ -119,7 +119,6 @@ func (p *inputsPanel) flowMode(clash func(texts []flow.Input) string) {
 	p.tv.Column("info", tk.Width(65))
 	p.tv.Heading("answer", tk.Txt("ended"))
 	p.modeLabel.Configure(tk.Txt("Run over the files"))
-	p.mode.Configure(tk.Textvariable(modeEach))
 	tip(p.mode, "Each on its own: a run a file, with the text box beside each, as dcide flow run --each. Together: one run, whose Ask nodes read all the files, or the ones they name under Reads.")
 	p.state.t.Configure(tk.Height(2))
 	p.showMode()
@@ -247,9 +246,9 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	p.modeF = f.TFrame()
 	p.modeLabel = label(p.modeF.Window, "Several files are asked about", "")
 	tk.Grid(p.modeLabel, tk.Row(0), tk.Column(0), tk.Sticky("w"))
-	p.mode = combo(p.modeF.Window, modeTogether, 20, modeTogether, modeEach)
+	p.mode = combo(p.modeF.Window, modeEach, 20, modeTogether, modeEach)
 	tk.Grid(p.mode, tk.Row(0), tk.Column(1), tk.Padx("1m"))
-	tip(p.mode, "Together: one answer about all the files at once, as dcide -f A -f B. Each on its own: one answer a file, as dcide --each files; select a file to see its answer.")
+	tip(p.mode, "Each on its own: one answer a file, as dcide --each files; select a file to see its answer. Together: one answer about all the files at once, such as two pictures to compare, as dcide -f A -f B.")
 	tk.Bind(p.mode, "<<ComboboxSelected>>", tk.Command(func() { p.modeChosen = true; p.check() }))
 	tk.Grid(p.modeF, tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
 	p.modeRow = row
@@ -337,6 +336,16 @@ func (p *inputsPanel) showMode() {
 	} else {
 		tk.GridRemove(p.modeF.Window)
 	}
+}
+
+// setTogether is how files brought back were asked about: with one or none
+// there was nothing to choose.
+func (p *inputsPanel) setTogether(on bool) {
+	mode := modeEach
+	if on && len(p.files) > 1 {
+		mode = modeTogether
+	}
+	p.mode.Configure(tk.Textvariable(mode))
 }
 
 // eachMode reports whether each file is asked about on its own.
@@ -778,7 +787,7 @@ func (p *inputsPanel) check() string {
 			if inline {
 				msg += ", with the text below beside it"
 			}
-			msg += ". Click a file, or its bar in the chart, for its run."
+			msg += ". Click a file, or its bar, for its result."
 		}
 		if node := p.textClash(); node != "" {
 			msg = fmt.Sprintf("The %s node would read several texts at once, and the model reads one at a time: ", node)
@@ -804,7 +813,7 @@ func (p *inputsPanel) check() string {
 	case len(p.sources()) == 0:
 		msg = "Add files or type text; then ask with Ctrl+Enter."
 	case p.eachMode() && inline && textFiles > 0:
-		msg, style = "Asked on its own, a text or JSON file and the text box would be two texts in one question: clear the text box, or ask about the files together.", "Error"
+		msg, style = "Asked on its own, a text or JSON file and the text box would be two texts in one question: clear the text box.", "Error"
 	case p.eachMode():
 		msg = fmt.Sprintf("Asking about each of the %d files on its own", len(p.files))
 		if inline {
@@ -812,7 +821,11 @@ func (p *inputsPanel) check() string {
 		}
 		msg += ". Select a file to see its answer."
 	case states > 1:
-		msg, style = "Only one text or JSON input can be asked about at a time (sounds and pictures can be added beside it).", "Error"
+		msg, style = "One question reads one text or JSON input (sounds and pictures can be added beside it)", "Error"
+		if len(p.files) > 1 {
+			msg += ": ask about each file on its own"
+		}
+		msg += "."
 	default:
 		var parts []string
 		if states == 1 {

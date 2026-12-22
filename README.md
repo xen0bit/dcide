@@ -635,9 +635,9 @@ question asked there and on the command line gets the same answer.
   with a form or write them as the JSON `--schema` takes, and see the answers
   drawn: probability bars, the score's distribution, the span each read
   points at highlighted in the text, and boxes drawn on the picture.
-  Several files are asked about together, as one input (`dcide -f A -f B`),
-  or each on its own (`dcide --each files`), with each file's answer beside
-  it; select a file to see its answer in full.
+  Several files are asked about each on its own (`dcide --each files`), with
+  each file's answer beside it; select a file to see its answer in full. Or
+  choose together, as one input (`dcide -f A -f B`), to compare pictures, say.
   **Copy as command** gives the `dcide` command that asks the same, and
   **Copy as curl** the request to the HTTP API above. A selected video shows
   the frames d1 reads of it, between the start and end given.
@@ -667,9 +667,9 @@ question asked there and on the command line gets the same answer.
   one; drag a port (●) onto a node to wire it. The status above the graph
   says what would stop the flow running. **Fork here** and **Edit answers…**
   run on from any step. With several files under **Inputs**, the flow runs
-  over **each on its own**: a chart shows a bar a file, grouped by how they
-  ended (or by the answer to any of the flow's questions), and a click on a
-  bar opens the file, its content and its run. Choose **together** when one
+  over **each on its own**, and **Aggregate results**, beside the graph,
+  charts how they ended and the answers to each of the flow's questions, a
+  bar a file; a click on a bar opens its **Result**. Choose **together** when one
   run should read all the files, such as a photo and the policy it is
   checked against, each Ask node naming what it **Reads**; that is the
   default for a flow whose nodes name files. **I answer** has you answer the questions in a

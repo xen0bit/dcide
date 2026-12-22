@@ -198,8 +198,8 @@ export class VideoView {
 
 const KIND_WORDS = { text: "text", json: "JSON", image: "picture", video: "video", audio: "sound" };
 
-/* Inputs is the inputs panel. In flow mode the files are run over each on
- * its own unless told otherwise, and clash (given the text inputs) is the
+/* Inputs is the inputs panel. Several files are asked about (in flow mode,
+ * run over) each on its own unless told otherwise. In flow mode clash (given the text inputs) is the
  * ask node that would read two texts at once, "" for none. */
 export class Inputs {
     constructor({ flow = false, onchange, onselect, clash } = {}) {
@@ -219,8 +219,8 @@ export class Inputs {
             this.changed(true);
         } });
         this.segSecs = h("input.small", { type: "text", value: "30", disabled: true, oninput: () => this.changed(true) });
-        this.each = select([["together", "together, as one input"], ["each", "each file on its own"]], flow ? "each" : "together", {
-            title: flow ? "Each file on its own: a run a file, with the text box beside each. Together: one run, whose Ask nodes read all the files, or the ones they name under Reads" : "--each files: ask about each file on its own, with the text box beside each",
+        this.each = select([["together", "together, as one input"], ["each", "each file on its own"]], "each", {
+            title: flow ? "Each file on its own: a run a file, with the text box beside each. Together: one run, whose Ask nodes read all the files, or the ones they name under Reads" : "Each file on its own: an answer a file, with the text box beside each (--each files). Together: one answer about all the files at once, such as two pictures to compare",
             onchange: () => {
                 this.eachChosen = true;
                 this.changed();
@@ -244,10 +244,10 @@ export class Inputs {
                 button("Clear", () => this.clear()),
             ),
             this.list,
-            flow ? this.eachRow : null,
+            this.eachRow,
             h("div.muted.small", "Drop files here, or paste them."),
             this.text,
-            h("div.row.wrap", h("label.inline", "Text is read as ", this.textKind), flow ? null : this.eachRow),
+            h("div.row.wrap", h("label.inline", "Text is read as ", this.textKind)),
             h("details.media",
                 h("summary", "Video and sound"),
                 h("div.row.wrap",
@@ -437,7 +437,7 @@ export class Inputs {
     }
 
     eachMode() {
-        return this.each.value === "each" && this.files.length > (this.flow ? 1 : 0);
+        return this.each.value === "each" && this.files.length > 1;
     }
 
     /* defaultEach picks how a flow's files are run over, until the person
@@ -445,6 +445,12 @@ export class Inputs {
     defaultEach(on) {
         if (!this.eachChosen) this.each.value = on ? "each" : "together";
         this.check();
+    }
+
+    /* setTogether is how files brought back were asked about: with one or
+     * none there was nothing to choose. */
+    setTogether(on) {
+        this.each.value = on && this.files.length > 1 ? "together" : "each";
     }
 
     hasText() {
@@ -488,10 +494,10 @@ export class Inputs {
         const textFiles = this.files.filter((f) => f.kind === "text" || f.kind === "json").length;
         const states = textFiles + (inline ? 1 : 0);
         let msg = "", bad = false;
-        if (this.flow) this.eachRow.hidden = this.files.length < 2;
+        this.eachRow.hidden = this.files.length < 2;
         const n = this.files.length + (inline ? 1 : 0);
         if (this.flow) {
-            msg = n === 0 ? "Add the files to run the flow over, or type text; then ▶ Run (Ctrl+Enter)." : n === 1 ? "Every Ask node reads this input." : this.eachMode() ? `▶ Run runs the flow ${this.files.length} times, once for each file${inline ? ", with the text below beside it" : ""}. Click a file, or its bar in the chart, for its run.` : `One run reads all ${n} inputs: each Ask node reads the ones it names under Reads (a file's name, or text), or all of them. A node can read one text at a time, beside pictures and sound.`;
+            msg = n === 0 ? "Add the files to run the flow over, or type text; then ▶ Run (Ctrl+Enter)." : n === 1 ? "Every Ask node reads this input." : this.eachMode() ? `▶ Run runs the flow ${this.files.length} times, once for each file${inline ? ", with the text below beside it" : ""}. Click a file, or its bar, for its result.` : `One run reads all ${n} inputs: each Ask node reads the ones it names under Reads (a file's name, or text), or all of them. A node can read one text at a time, beside pictures and sound.`;
             const texts = this.files.filter((f) => f.kind === "text" || f.kind === "json").map((f) => ({ name: f.name }));
             const box = inline ? [{ name: "text" }] : [];
             const node = this.eachMode() ? texts.map((t) => this.clash([{ ...t, item: true }, ...box])).find(Boolean) : this.clash([...texts, ...box]);
@@ -503,11 +509,11 @@ export class Inputs {
             }
         } else if (n === 0) msg = "Add files or type text; then ask with Ctrl+Enter.";
         else if (this.eachMode() && inline && textFiles > 0) {
-            msg = "Asked on its own, a text or JSON file and the text box would be two texts in one question: clear the text box, or ask about the files together.";
+            msg = "Asked on its own, a text or JSON file and the text box would be two texts in one question: clear the text box.";
             bad = true;
         } else if (this.eachMode()) msg = `Asking about each of the ${this.files.length} files on its own${inline ? ", each with the text below" : ""}. Select a file to see its answer.`;
         else if (states > 1) {
-            msg = "Only one text or JSON input can be asked about at a time (sounds and pictures can be added beside it).";
+            msg = `One question reads one text or JSON input (sounds and pictures can be added beside it)${this.files.length > 1 ? ": ask about each file on its own" : ""}.`;
             bad = true;
         } else {
             const parts = [];
@@ -583,7 +589,7 @@ export class Inputs {
         return {
             text: this.text.value || undefined,
             read_as: this.textKind.value === "auto" ? undefined : this.textKind.value,
-            each: this.each.value === "each" || undefined,
+            each: this.eachMode() || undefined,
             start: Number(this.start.value) || undefined,
             end: Number(this.end.value) || undefined,
             no_audio: this.noAudio.checked || undefined,
@@ -594,7 +600,7 @@ export class Inputs {
     applySaved(si = {}) {
         this.text.value = si.text || "";
         this.textKind.value = si.read_as || "auto";
-        this.each.value = si.each ? "each" : "together";
+        this.setTogether(!si.each);
         this.start.value = si.start ? String(si.start) : "";
         this.end.value = si.end ? String(si.end) : "";
         this.noAudio.checked = !!si.no_audio;

@@ -177,8 +177,7 @@ func (v *flowsView) runEach() {
 	v.in.clearAnswers()
 	v.res.clear()
 	v.clearLit()
-	v.chart.start(f, len(each))
-	tk.Grid(v.chart.frame)
+	v.openChart(f, len(each))
 	v.bottom.Select(v.inTab)
 	v.draw()
 	began := time.Now()
@@ -186,6 +185,7 @@ func (v *flowsView) runEach() {
 	go func() {
 		r, err := v.flowRunner(ctx)
 		failed := 0
+		var pace pacer
 		for i, ins := range each {
 			if err != nil || ctx.Err() != nil {
 				break
@@ -224,6 +224,7 @@ func (v *flowsView) runEach() {
 				v.chart.add(eachItem{ins[0].Path, run})
 				v.setEnding(ins[0].Path, run)
 			})
+			pace.wait(ctx)
 		}
 		post(func() {
 			stopped := ctx.Err() != nil
@@ -296,27 +297,32 @@ func (v *flowsView) showItem(i int) {
 	v.light(run, 0)
 }
 
-// pickItem is a click on a bar: the file and what it holds in the inputs
-// tab, put back in the list if it was taken out.
+// pickItem is a click on a bar: its run in the Result tab, and its file
+// selected in the inputs list, when it is still there.
 func (v *flowsView) pickItem(i int) {
 	path := v.chart.items[i].path
-	v.bottom.Select(v.inTab)
-	at := slices.IndexFunc(v.in.files, func(f *inputFile) bool { return f.path == path })
-	if at < 0 {
-		v.in.add(path)
-		v.setEnding(path, v.chart.items[i].run)
-	} else {
+	if at := slices.IndexFunc(v.in.files, func(f *inputFile) bool { return f.path == path }); at >= 0 {
 		id := v.in.tv.Children("")[at]
 		v.in.tv.Selection("set", id)
 		v.in.tv.See(id)
 	}
 	v.showItem(i)
+	v.bottom.Select(v.resTab)
 }
 
-// closeChart puts the chart away, and the endings beside the files.
+// openChart shows the aggregate results of total runs of f, beside the
+// graph.
+func (v *flowsView) openChart(f *flow.Flow, total int) {
+	v.chart.start(f, total)
+	tcl("%s add %s", v.side, v.chart.frame)
+	v.side.Select(v.chart.frame)
+}
+
+// closeChart puts the aggregate results away, and the endings beside the
+// files.
 func (v *flowsView) closeChart() {
 	v.chart.items, v.pinned = nil, -1
-	tk.GridRemove(v.chart.frame.Window)
+	tcl("%s hide %s", v.side, v.chart.frame)
 	v.in.clearAnswers()
 }
 
@@ -341,9 +347,8 @@ func (v *flowsView) showBatch(run *flow.Run) {
 		}
 		items = append(items, eachItem{r.Inputs[0].Path, r})
 	}
-	v.chart.start(v.f, len(items))
+	v.openChart(v.f, len(items))
 	v.chart.items = items
-	tk.Grid(v.chart.frame)
 	v.showItem(at)
 }
 

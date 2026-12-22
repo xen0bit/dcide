@@ -19,6 +19,7 @@ import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflow
 import { HistoryPane, outcome, RunPane, TestsPane, toWire } from "./runs.js";
 
 const UNDO = 100;
+const AGGREGATE = "Aggregate results";
 
 export class FlowsView {
     constructor() {
@@ -98,8 +99,13 @@ export class FlowsView {
             { name: "History", content: this.history.el },
         ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
         const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
-        const center = h("div.col.canvas", h("div.row", this.title, h("span.grow"), this.checkNote), toolbar, this.bar.el, this.graph.el, this.chart.el, this.bottom.el);
-        this.el = h("div.view.flows", left, center, h("div.col.insp", this.inspector.el));
+        const center = h("div.col.canvas", h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        this.side = tabs([
+            { name: "Flow", content: this.inspector.el },
+            { name: AGGREGATE, content: this.chart.el },
+        ], { small: true });
+        this.el = h("div.view.flows", left, center, h("div.col.insp", this.side.el));
+        this.closeChart();
         this.checkSoon = debounce(() => this.runCheck(), 300);
         this.commitSoon = debounce(() => this.commit(), 400);
         this.el.addEventListener("keydown", (e) => this.key(e));
@@ -374,6 +380,7 @@ export class FlowsView {
         this.graph.selected = id || "";
         this.draw();
         this.inspector.show(this.graph.selected);
+        if (id) this.side.select("Flow");
     }
 
     /* edited is called after any change to the flow: it is kept for undo
@@ -436,7 +443,10 @@ export class FlowsView {
         this.checkNote.textContent = errs ? `✗ ${errs} problem${errs === 1 ? "" : "s"} stop it running` : warns ? `✓ runs · ${warns} warning${warns === 1 ? "" : "s"}` : "✓ runs";
         this.checkNote.className = errs ? "checknote error" : "checknote ok";
         this.checkNote.title = (this.check.issues || []).map((i) => `${i.node ? `${i.node}: ` : ""}${i.message}`).join("\n");
-        this.checkNote.onclick = () => this.select("");
+        this.checkNote.onclick = () => {
+            this.select("");
+            this.side.select("Flow");
+        };
         if (this.graph.selected) this.inspector.showIssues();
         else this.inspector.show("");
     }
@@ -721,14 +731,15 @@ export class FlowsView {
         this.begin(each[0]);
         this.inputs.clearAnswers();
         this.batch = [];
-        this.chart.start(this.flow, this.check?.endings, each.length);
+        this.openChart(each.length);
         this.showPane("Inputs");
         const began = Date.now();
         let failed = 0, stopped = false;
         try {
             const base = await this.flowRequest();
             for (let i = 0; i < each.length && !stopped; i++) {
-                const item = { name: files[i].name, file: files[i], record: each[i][0], run: null, error: "" };
+                const item = { name: files[i].name, file: files[i], run: null, error: "" };
+                this.bar.count(i, each.length, item.name);
                 status(`Running ${this.flow.name} over ${item.name} (${i + 1} of ${each.length})…`);
                 try {
                     item.run = await this.runOne(base, null, each[i], { batch });
@@ -755,7 +766,8 @@ export class FlowsView {
             this.finish();
         }
         const n = this.batch.length;
-        this.chart.done();
+        if (n) this.chart.done();
+        else this.closeChart();
         if (stopped && !n) this.result.failed("Stopped.");
         if (stopped) status(`Stopped after ${n} of ${each.length} files`);
         else status(`Ran ${this.flow.name} over ${n} files in ${((Date.now() - began) / 1000).toFixed(1)} s${failed ? `; ${failed} failed (see the log)` : ""}`);
@@ -792,28 +804,28 @@ export class FlowsView {
         this.draw();
     }
 
-    /* pickItem is a click on a bar: the file and what it holds in the
-     * Inputs tab, put back in the list if it was taken out. */
-    async pickItem(i) {
-        const it = this.batch[i];
-        this.showPane("Inputs");
-        let at = this.inputs.files.indexOf(it.file);
-        if (at < 0) {
-            const f = it.record.blob ? await store.getBlob(it.record.blob) : null;
-            if (!f) {
-                warn(`${it.name} is no longer kept in this browser`);
-                return this.showItem(i);
-            }
-            at = this.inputs.files.length;
-            await this.inputs.addFiles([new File([f], it.name, { type: f.type })]);
-            it.file = this.inputs.files[at];
-        }
-        this.inputs.selectIndex(at);
+    /* pickItem is a click on a bar: its run in the Result tab, and its
+     * file selected in the Inputs list, when it is still there. */
+    pickItem(i) {
+        const at = this.inputs.files.indexOf(this.batch[i].file);
+        if (at >= 0) this.inputs.selectIndex(at);
         this.showItem(i);
+        this.showPane("Result");
+        this.bottom.el.scrollIntoView({ block: "nearest" }); // in a narrow window, where the panels stack
+    }
+
+    /* openChart shows the aggregate results of total runs, beside the
+     * graph; closeChart leaves the panel to the flow again. */
+    openChart(total) {
+        this.chart.start(this.flow, this.check?.endings, total);
+        this.side.strip.hidden = false;
+        this.side.select(AGGREGATE);
     }
 
     closeChart() {
         this.chart.clear();
+        this.side.strip.hidden = true;
+        this.side.select("Flow");
         this.batch = [];
     }
 
@@ -822,10 +834,10 @@ export class FlowsView {
         if (this.ctl) return status("Wait for the run to end, or stop it");
         const runs = (await store.all("history")).filter((r) => r.batch === run.batch).sort((a, b) => new Date(a.started) - new Date(b.started));
         this.batch = [];
-        this.chart.start(this.flow, this.check?.endings, runs.length);
+        this.openChart(runs.length);
         for (const r of runs) {
             const record = r.inputs?.[0] || {};
-            const item = { name: record.name || record.path || "file", record, run: r, error: r.stopped ? "" : r.error || "" };
+            const item = { name: record.name || record.path || "file", run: r, error: r.stopped ? "" : r.error || "" };
             item.file = this.inputs.files.find((f) => f.name === item.name) || null;
             this.batch.push(item);
         }
