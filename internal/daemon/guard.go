@@ -243,9 +243,12 @@ func newScrubber(extra map[string]string) *scrubber {
 	sep := regexp.QuoteMeta(string(filepath.Separator))
 	esc := regexp.QuoteMeta(jsonInner(string(filepath.Separator)))
 	q := func(p string) string {
-		return "(?:" + regexp.QuoteMeta(p) + "|" + regexp.QuoteMeta(jsonInner(p)) + ")"
+		return "(?:" + regexp.QuoteMeta(jsonInner(p)) + "|" + regexp.QuoteMeta(p) + ")"
 	}
-	s.upload = regexp.MustCompile(q(tmp) + "(?:" + sep + "|" + esc + ")dcide-web-[^/\\\\\"]+(?:" + sep + "|" + esc + ")[0-9a-f]{24}(?:" + sep + "|" + esc + ")")
+	// The escaped separator first: on Windows it is two backslashes, of
+	// which the plain one would match only the first.
+	anySep := "(?:" + esc + "|" + sep + ")"
+	s.upload = regexp.MustCompile(q(tmp) + anySep + `dcide-web-[^/\\"]+` + anySep + "[0-9a-f]{24}" + anySep)
 	named := map[string]string{tmp: "$TMPDIR"}
 	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
 		named[filepath.Clean(home)] = "~"
