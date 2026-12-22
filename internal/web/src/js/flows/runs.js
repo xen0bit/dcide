@@ -90,13 +90,15 @@ function inputNames(ins) {
     return (ins || []).map((i) => i.name || i.path || "text").join(", ");
 }
 
-/* RunPane is the Result tab. */
+/* RunPane is the Result tab; with watch, a run of somebody else's, which
+ * is only looked at. */
 export class RunPane {
-    constructor(view) {
+    constructor(view, { watch = false } = {}) {
         this.v = view;
-        this.head = h("div.note", "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.");
+        this.idle = watch ? "Each step it takes shows here, with its answers." : "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.";
+        this.head = h("div.note", this.idle);
         this.list = h("table.rows.steps");
-        this.btns = [
+        this.btns = watch ? [] : [
             button("Fork here", () => this.fork(false), { title: "run again from the selected step: the steps before it as they were, the model asked again from it on" }),
             button("Edit answers…", () => this.fork(true), { title: "change the selected step's answers, and run on from them: what if the model had said no?" }),
             button("Save as test…", () => this.saveAsTest(), { title: "keep these inputs, with the ending they reached, in the flow's test set" }),
@@ -113,7 +115,7 @@ export class RunPane {
         this.sel = -1;
         fill(this.list, h("tbody"));
         this.ans.clear("Select a step to see its answers.");
-        this.head.textContent = "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.";
+        this.head.textContent = this.idle;
         this.head.className = "note";
         this.enable(false);
     }
@@ -181,9 +183,9 @@ export class RunPane {
         const res = { names, answers: s.answers || {}, input_tokens: s.tokens || 0, seconds: s.seconds || 0, device: `step ${i + 1}`, lines: names.map((n) => scalarOf(s.answers[n])) };
         let picture = null;
         const ins = (this.run?.inputs || this.v.lastInputs || []).filter((x) => readBy(x, node?.inputs));
-        const pics = ins.filter((x) => x.blob && /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(x.name || x.path || ""));
+        const pics = ins.filter((x) => (x.blob || x.at !== undefined) && /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i.test(x.name || x.path || ""));
         if (pics.length === 1) {
-            const b = await store.getBlob(pics[0].blob);
+            const b = await this.v.blobOf(pics[0]);
             if (b) picture = this.v.resultPicture.show(b);
             if (this.sel !== i) return;
         }
@@ -282,14 +284,24 @@ export class TestsPane {
         this.last = new Map();
         this.runs = new Map();
         const rec = await store.get("tests", this.key());
+        this.kept = !!rec;
         this.cases = rec?.cases || [];
         const rep = await store.get("reports", this.key());
         for (const r of rep?.results || []) this.last.set(r.case, r);
         this.render();
     }
 
+    /* lend shows cases that are not kept here until one is changed: an
+     * agent's test set. */
+    lend(cases) {
+        this.cases = cases;
+        this.last = new Map();
+        this.render();
+    }
+
     async keep() {
         if (!this.key()) return;
+        this.kept = true;
         await store.put("tests", this.key(), { flow: this.key(), cases: this.cases });
     }
 

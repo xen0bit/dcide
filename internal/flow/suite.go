@@ -152,7 +152,7 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			runner := r
-			runner.OnStep, runner.Script = nil, nil
+			runner.OnStep, runner.OnOwnStep, runner.Script = nil, nil, nil
 			var run *Run
 			res := Result{Case: c.Name, Expect: c.Expect}
 			if ctx.Err() != nil {

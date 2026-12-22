@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/audio"
 	"github.com/xen0bit/dcide/internal/d1"
@@ -44,6 +45,9 @@ type WebModel struct {
 	CancelLoad func()
 	// Options are the model options the daemon was started with.
 	Options func() d1.Options
+	// Activity is what agents do over MCP. Nil unless the operator lets
+	// the page show it (HTTPConfig.Activity).
+	Activity *activity.Feed
 }
 
 // webModel is the daemon as the web page uses it.
@@ -74,6 +78,9 @@ func (s *server) webModel() WebModel {
 			defer s.mu.Unlock()
 			return s.cfg.Options
 		},
+	}
+	if s.cfg.HTTP != nil && s.cfg.HTTP.Activity {
+		m.Activity = s.activity
 	}
 	if s.cfg.HTTP != nil && s.cfg.HTTP.AllowModelChanges {
 		m.Load, m.CancelLoad = s.reload, s.cancelReload
@@ -158,6 +165,13 @@ func (s *server) cancelReload() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// SameOrigin reports whether a request comes from this server's own page,
+// or from no page at all.
+func SameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	return o == "" || sameOrigin(o, r)
 }
 
 // sameOrigin reports whether a request's Origin is the page's own: the

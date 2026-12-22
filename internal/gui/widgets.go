@@ -3,6 +3,7 @@ package gui
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	tk "modernc.org/tk9.0"
@@ -75,6 +76,66 @@ func (t *tree) add(parent, id, text string, values []string, tags ...string) {
 		opts = append(opts, tk.Tags(strings.Join(tags, " ")))
 	}
 	t.tv.Insert(parent, "end", opts...)
+}
+
+// row is a tree's row, for sync.
+type row struct {
+	id, parent, text string
+	values           []string
+	tag              string
+}
+
+// sync has the tree show rows, where it showed old: rows that changed are
+// changed where they are, so what the user scrolled or selected stays. A
+// parent's row comes before its own. It returns rows.
+func (t *tree) sync(old, rows []row) []row {
+	same := len(old) == len(rows)
+	for i := 0; same && i < len(rows); i++ {
+		same = old[i].id == rows[i].id && old[i].parent == rows[i].parent
+	}
+	if same {
+		for i, r := range rows {
+			if o := old[i]; o.text != r.text || o.tag != r.tag || !slices.Equal(o.values, r.values) {
+				tcl("%s item %s -text %s -values %s -tags %s", t.tv, quoteWord(r.id), quoteWord(r.text), quoteWord(tclList(r.values)), quoteWord(r.tag))
+			}
+		}
+		return rows
+	}
+	at := tcl("lindex [%s yview] 0", t.tv)
+	t.clear()
+	for _, r := range rows {
+		t.add(r.parent, r.id, r.text, r.values, r.tag)
+	}
+	for _, r := range rows {
+		if r.parent == "" {
+			tcl("%s item %s -open 1", t.tv, quoteWord(r.id))
+		}
+	}
+	tcl("%s yview moveto %s", t.tv, at)
+	return rows
+}
+
+// quoteWord is s as one Tcl word, empty or not.
+func quoteWord(s string) string { return tclList([]string{s}) }
+
+// choose selects a row, if it is not the one selected.
+func (t *tree) choose(id string) {
+	if t.selected() != id {
+		t.selectID(id)
+	}
+}
+
+// columns are the tree's columns after its first, from now on.
+func (t *tree) columns(names []string, width int) {
+	ids := make([]string, len(names))
+	for i := range names {
+		ids[i] = fmt.Sprintf("c%d", i)
+	}
+	tcl("%s configure -columns %s", t.tv, quoteWord(strings.Join(ids, " ")))
+	for i, n := range names {
+		tcl("%[1]s heading %[2]s -text %[3]s -anchor w; %[1]s column %[2]s -width %[4]d -stretch 1", t.tv, ids[i], quoteWord(n), width)
+	}
+	tcl("%s column #0 -stretch 1", t.tv)
 }
 
 func (t *tree) has(id string) bool { return tcl("%s exists %s", t.tv, quote(id)) == "1" }

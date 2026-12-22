@@ -86,6 +86,8 @@ type Status struct {
 	MCP bool `json:"mcp,omitempty"`
 	// Web says the web page is served at /ui/ of HTTP.
 	Web bool `json:"web,omitempty"`
+	// WebActivity says the web page shows what agents do over MCP.
+	WebActivity bool `json:"web_activity,omitempty"`
 }
 
 // Input is one input of a request: a file the daemon reads, or bytes sent

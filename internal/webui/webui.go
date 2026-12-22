@@ -123,6 +123,9 @@ func New(o Options) *Handler {
 	h.mux.HandleFunc("POST "+api+"flows/edit", h.flowEdit)
 	h.mux.HandleFunc("POST "+api+"flows/test", h.flowTest)
 	h.mux.HandleFunc("POST "+api+"runs/compare", h.compareRuns)
+	h.mux.HandleFunc("GET "+api+"activity", h.activityWatch)
+	h.mux.HandleFunc("POST "+api+"activity/clear", h.activityClear)
+	h.mux.HandleFunc("GET "+api+"activity/{call}/{input}", h.activityInput)
 	h.mux.HandleFunc(api, func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "%s %s: no such call", r.Method, r.URL.Path)
 	})
@@ -338,11 +341,15 @@ func (s *stream) meter(ctx context.Context) (_ context.Context, stop func()) {
 	return progress.With(ctx, m.Event), m.Close
 }
 
-func (s *stream) send(v any) {
+func (s *stream) send(v any) { _ = s.sendErr(v) }
+
+// sendErr is send, saying when the page has gone.
+func (s *stream) sendErr(v any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.enc.Encode(v)
+	err := s.enc.Encode(v)
 	if s.f != nil {
 		s.f.Flush()
 	}
+	return err
 }

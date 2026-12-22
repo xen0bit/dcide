@@ -50,6 +50,11 @@ A flow is a series of questions in which each answer picks the next node, and th
 1. Write `NAME.flow.json` and run `flow_check` until it reports `ok`.
 2. Run `flow_run` on a few inputs. The result shows the path the run took and each step's answers.
 3. Write `NAME.tests.json`: inputs, each with the ending it should reach. Run `flow_test` after every change to the flow. It reports which cases broke and which got fixed since the last run.
+4. Keep what is worth keeping. A flow given as `flow_json` is gone once the model is unloaded, so save it as `NAME.flow.json`, with its tests beside it, and run it by path from then on.
+
+## The user can watch
+
+Every call shows as it happens in the Agent tab of `dcide gui`, and of dcide's web page when it is served with `--http-activity`. When the user wants to see the work, tell them so: `dcide_status` says where, with the page's address. They can run your flows again, change them and save them, so read a flow file again before you edit it, and don't undo their changes.
 
 ## Pitfalls
 

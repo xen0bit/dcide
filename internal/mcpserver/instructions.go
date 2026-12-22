@@ -14,6 +14,8 @@ Writing questions: one fact per question, phrased about the input ("Does the ema
 
 If the first call is slow, the model is loading (seconds) or being downloaded on first use (about 2 GB): dcide_status says which. The guide resource, dcide://guide, has every question type's shape and the flow file format.
 
+The user can watch your calls as you make them, in the Agent tab of the dcide window (dcide gui) or web page (dcide_status gives its address when it is served), and run, change and save the flows you make. Save a flow worth keeping as NAME.flow.json, its test set beside it, and run it by its path: one given as flow_json is gone once the model is unloaded. Read the file again before you change it, as the user may have edited it.
+
 ` + guide
 
 // remoteNote is added over HTTP, where inputs come in the request.

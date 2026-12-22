@@ -372,7 +372,7 @@ func (v *flowsView) subflow(n *flow.Node) *flow.Flow {
 	if !filepath.IsAbs(p) && v.path != "" {
 		p = filepath.Join(filepath.Dir(v.path), p)
 	}
-	f, err := flow.Load(p)
+	f, err := v.loader()(p)
 	if err != nil {
 		return nil
 	}
@@ -892,6 +892,11 @@ func (v *flowsView) subflowFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 			p := n.Flow
 			if !filepath.IsAbs(p) && v.path != "" {
 				p = filepath.Join(filepath.Dir(v.path), p)
+			}
+			if lent := v.lent; lent[filepath.Base(p)] != nil {
+				v.openFlow(sub)
+				v.lent = lent
+				return
 			}
 			v.open(p)
 		}

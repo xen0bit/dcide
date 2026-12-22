@@ -102,6 +102,40 @@ func TestServeWebFlag(t *testing.T) {
 	}
 }
 
+func TestServeActivityFlag(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCIDE_HTTP", "")
+	t.Setenv("DCIDE_API_KEY", "")
+	const addr = "127.0.0.1:8080"
+	for _, c := range []struct {
+		args []string
+		env  string
+		want string // "on", "off", or "!" for an error
+	}{
+		{[]string{"--http", addr}, "", "off"},
+		{[]string{"--http", addr, "--http-activity"}, "", "on"},
+		{[]string{"--http", addr}, "1", "on"},
+		{[]string{"--http", addr}, "0", "off"},
+		{[]string{"--http", addr, "--http-activity", "--http-public"}, "", "!"},
+		{[]string{"--http", addr, "--http-activity", "--no-web"}, "", "!"},
+		{[]string{"--http-activity"}, "", "!"},
+	} {
+		t.Setenv("DCIDE_HTTP_ACTIVITY", c.env)
+		fs, f := newServeFlags("serve")
+		if err := fs.Parse(c.args); err != nil {
+			t.Fatal(err)
+		}
+		hc, err := f.http()
+		got := "!"
+		if err == nil && hc != nil {
+			got = map[bool]string{true: "on", false: "off"}[hc.Activity]
+		}
+		if got != c.want {
+			t.Errorf("%v (DCIDE_HTTP_ACTIVITY %q): %s, %v; want %s", c.args, c.env, got, err, c.want)
+		}
+	}
+}
+
 func TestServePublicFlags(t *testing.T) {
 	isolate(t)
 	t.Setenv("DCIDE_HTTP", "")

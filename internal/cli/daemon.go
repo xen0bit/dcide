@@ -39,10 +39,10 @@ type serveFlags struct {
 	httpOrigins          []string
 	httpMaxBody          int64
 
-	public, modelChanges, converters, trustProxy bool
-	maxQueue, rate                               int
-	requestTimeout                               time.Duration
-	maxMedia                                     int64
+	public, modelChanges, converters, trustProxy, activity bool
+	maxQueue, rate                                         int
+	requestTimeout                                         time.Duration
+	maxMedia                                               int64
 
 	logFormat, logLevel string
 }
@@ -65,6 +65,7 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
 	fs.BoolVar(&f.public, "http-public", false, "let anyone who can reach --http ask the model, without an API key (keys, if set, then skip the rate limit; MCP still needs one)")
 	fs.BoolVar(&f.modelChanges, "http-allow-model-changes", false, "let the web page load (and download) another model in place of this one, and requests download the speech model (default $DCIDE_HTTP_MODEL_CHANGES; off)")
+	fs.BoolVar(&f.activity, "http-activity", false, "let the web page show what agents ask over MCP, as they do: their questions, inputs and answers, to anyone who may use the page (default $DCIDE_HTTP_ACTIVITY; off; never with --http-public)")
 	fs.BoolVar(&f.converters, "http-allow-converters", false, "let HTTP requests' PDFs and old Office files be read by pdftotext and LibreOffice (default: refused)")
 	fs.IntVar(&f.maxQueue, "http-max-queue", daemon.DefaultMaxQueue, "HTTP requests that may wait for the model; more are refused with 503 (0: no bound)")
 	fs.DurationVar(&f.requestTimeout, "http-request-timeout", 0, "the longest one HTTP request may take, e.g. 5m (default: 10m with --http-public, else none)")
@@ -122,6 +123,12 @@ Who may call it:
   once). --http-public lets anyone ask without one, for a server on the
   internet: then keys, if any, skip the rate limit, and MCP is served only
   to a caller with one.
+
+Watching agents work:
+  dcide gui's Agent tab shows what agents ask over MCP as they ask it, on
+  this machine. The page has the tab too, with --http-activity: whoever may
+  use the page then sees the agents' questions, inputs and answers. It is
+  refused with --http-public.
 
 What a caller can do, whoever it is:
   Ask the model held, with the files it sends. It cannot name a file on
@@ -294,6 +301,9 @@ func sameHTTP(st *daemon.Status, hc *daemon.HTTPConfig) error {
 	if hc.Web && !st.Web {
 		return fmt.Errorf("a model is already loaded (pid %d) without the web page; `dcide unload` first to serve it at /ui/", st.PID)
 	}
+	if hc.Activity && !st.WebActivity {
+		return fmt.Errorf("a model is already loaded (pid %d) without --http-activity; `dcide unload` first to show agents' work on the web page", st.PID)
+	}
 	return nil
 }
 
@@ -324,10 +334,17 @@ func mcpHandler(version string, verbose bool) func(daemon.MCPModel) http.Handler
 		return mcpserver.Handler(mcpserver.Options{
 			Version: version, Logger: mcpserver.NewLogger(level),
 			Backend: mcpserver.FuncBackend{
-				AskFunc:    m.Ask,
-				StatusFunc: func(context.Context) (any, error) { return m.Status(), nil },
-				ModelFunc:  m.Model,
+				AskFunc: m.Ask,
+				StatusFunc: func(context.Context) (any, error) {
+					st := m.Status()
+					return struct {
+						daemon.Status
+						Watch mcpserver.Watch `json:"watch"`
+					}{st, mcpserver.WatchOf(&st)}, nil
+				},
+				ModelFunc: m.Model,
 			},
+			Activity: m.Activity,
 		})
 	}
 }
@@ -373,6 +390,9 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 		}
 		if st.Web {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: the web page is served on http://%s%s\n", st.HTTP, daemon.WebPrefix)
+			if st.WebActivity {
+				_, _ = fmt.Fprintf(env.Stderr, "dcide: watch agents work on http://%s%s#agent\n", st.HTTP, daemon.WebPrefix)
+			}
 		}
 	}
 	return writeJSON(env.Stdout, st, env.StdoutTTY)
@@ -388,7 +408,7 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 		addr = os.Getenv("DCIDE_HTTP")
 	}
 	if addr == "" {
-		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp || f.noWeb || f.public || f.modelChanges || f.converters || f.trustProxy {
+		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp || f.noWeb || f.public || f.modelChanges || f.converters || f.trustProxy || f.activity {
 			return nil, errors.New("--api-key-file, --http-allow-origin, --mcp, --no-web and the --http-* flags go with --http ADDR")
 		}
 		return nil, nil
@@ -410,6 +430,15 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 		Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp, Web: withWeb,
 		Public: f.public, AllowModelChanges: modelChanges, AllowConverters: f.converters,
 		MaxQueue: f.maxQueue, RequestTimeout: f.requestTimeout, RatePerMinute: f.rate, TrustProxy: f.trustProxy,
+		Activity: f.activity,
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DCIDE_HTTP_ACTIVITY"))) {
+	case "1", "true", "yes", "on":
+		// A default, which a server for anyone, or without the page, is
+		// not held to; the flag is refused there.
+		if withWeb && !f.public {
+			c.Activity = true
+		}
 	}
 	if c.RatePerMinute <= 0 {
 		c.RatePerMinute = -1

@@ -85,6 +85,10 @@ type HTTPConfig struct {
 	// Web says Config.Web is to be served at /ui/, as it is unless
 	// --no-web: what `load` asked, for the same reason.
 	Web bool
+	// Activity lets the web page show what agents do over MCP: their
+	// questions, the inputs asked about, and the answers. Whoever may use
+	// the page then sees them, so it is never on with Public.
+	Activity bool
 }
 
 // DefaultMaxBody is HTTPConfig.MaxBody's default: pictures, sounds and
@@ -107,6 +111,12 @@ func (c *HTTPConfig) Check() error {
 	}
 	if c.Public && c.MCP && len(c.APIKeys) == 0 {
 		return errors.New("--mcp with --http-public needs an API key: MCP is never served to anyone without one")
+	}
+	if c.Activity && c.Public {
+		return errors.New("--http-activity with --http-public would show anyone what your agents ask, and of which files; leave one out")
+	}
+	if c.Activity && !c.Web {
+		return errors.New("--http-activity shows agents' work on the web page, which --no-web leaves out")
 	}
 	if c.RequestTimeout < 0 {
 		return fmt.Errorf("--http-request-timeout %s: want a positive time, or 0", c.RequestTimeout)
@@ -331,8 +341,9 @@ func (s *server) mcpModel() MCPModel {
 			}
 			return res, nil
 		},
-		Status: s.httpStatus,
-		Model:  s.modelID,
+		Status:   s.httpStatus,
+		Model:    s.modelID,
+		Activity: s.activity,
 	}
 }
 

@@ -92,7 +92,7 @@ export async function call(path, { method, body, signal, raw = false } = {}) {
 }
 
 /* lines reads a newline-delimited JSON response, an object at a time. */
-export async function* lines(resp) {
+export async function* lines(resp, read = JSON.parse) {
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -103,11 +103,11 @@ export async function* lines(resp) {
         while ((i = buf.indexOf("\n")) >= 0) {
             const line = buf.slice(0, i).trim();
             buf = buf.slice(i + 1);
-            if (line) yield JSON.parse(line);
+            if (line) yield read(line);
         }
         if (done) break;
     }
-    if (buf.trim()) yield JSON.parse(buf);
+    if (buf.trim()) yield read(buf);
 }
 
 /* stream posts body and calls each with every object the server sends,

@@ -199,6 +199,9 @@ func (s *settingsView) save() {
 		return
 	}
 	themeChanged := p.Theme != s.w.prefs.Theme
+	if p.Socket != s.w.prefs.Socket {
+		s.w.agent.feed.follow(p.Socket)
+	}
 	s.w.prefs = p
 	s.w.closeAsker() // the next question opens one with these settings
 	if err := p.save(); err != nil {

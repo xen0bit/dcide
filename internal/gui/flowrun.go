@@ -23,7 +23,7 @@ import (
 
 // flowRunner is a runner that asks what the window asks: the model this
 // window or the daemon holds, or the person at it.
-func (v *flowsView) flowRunner(ctx context.Context) (flow.Runner, error) {
+func (v *flowsView) flowRunner(ctx context.Context, load func(string) (*flow.Flow, error)) (flow.Runner, error) {
 	settings := v.w.settingsNow()
 	asker, err := v.w.getAsker(ctx, settings)
 	if err != nil {
@@ -38,7 +38,7 @@ func (v *flowsView) flowRunner(ctx context.Context) (flow.Runner, error) {
 		s := fmt.Sprintf(f, args...)
 		post(func() { w.warnf("%s", s) })
 	}}
-	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model}, nil
+	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Load: load}, nil
 }
 
 // run runs the flow over the inputs tab's inputs, lighting the path as it
@@ -96,7 +96,7 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 	v.busy(true)
 	ctx = v.meter.begin(ctx, "starting")
 	f := v.f.Clone()
-	path := v.path
+	path, load := v.path, v.loader()
 	v.pinned = -1
 	v.chart.selectBar(-1)
 	v.res.start(f, inputs)
@@ -105,14 +105,11 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 	v.draw()
 	v.w.statusRunf("Running %s…", f.Name)
 	go func() {
-		r, err := v.flowRunner(ctx)
+		r, err := v.flowRunner(ctx, load)
 		var run *flow.Run
 		if err == nil {
 			r.Script = script
 			r.OnStep = func(s flow.Step) { post(func() { v.onStep(s) }) }
-			if path == "" {
-				r.Load = func(p string) (*flow.Flow, error) { return flow.Load(p) }
-			}
 			run = r.Run(ctx, f, path, inputs)
 			if parent != "" {
 				run.Parent = parent
@@ -172,7 +169,7 @@ func (v *flowsView) runEach() {
 	v.busy(true)
 	ctx = v.meter.begin(ctx, "starting")
 	f := v.f.Clone()
-	path := v.path
+	path, load := v.path, v.loader()
 	v.pinned = -1
 	v.in.clearAnswers()
 	v.res.clear()
@@ -183,7 +180,7 @@ func (v *flowsView) runEach() {
 	began := time.Now()
 	batch := flow.NewID(began)
 	go func() {
-		r, err := v.flowRunner(ctx)
+		r, err := v.flowRunner(ctx, load)
 		failed := 0
 		var pace pacer
 		for i, ins := range each {
@@ -376,20 +373,37 @@ func (v *flowsView) cancel() {
 // runPane is the Result tab: a run's steps, and the selected step's
 // answers drawn as the Ask tab draws them.
 type runPane struct {
-	v       *flowsView
-	frame   *tk.Window
-	head    *tk.TLabelWidget
-	steps   *tree
-	ans     *resultsPanel
-	run     *flow.Run
-	flow    *flow.Flow
-	inputs  []flow.Input
+	w *window
+	v *flowsView // whose run it is; nil for an agent's, which is only watched
+	// light lights a run's path up to a step.
+	light  func(run *flow.Run, step int)
+	idle   string // what it says with no run
+	frame  *tk.Window
+	head   *tk.TLabelWidget
+	steps  *tree
+	ans    *resultsPanel
+	run    *flow.Run
+	flow   *flow.Flow
+	inputs []flow.Input
+	live   []flow.Step // of a run going on
+	// whole is the step chosen for a run just shown: seeing it leaves the
+	// whole path lit.
+	whole   int
 	buttons []*tk.TButtonWidget
 }
 
 func newRunPane(v *flowsView, f *tk.Window) *runPane {
-	p := &runPane{v: v, frame: f}
-	p.head = label(f, "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.", "Muted", tk.Wraplength("200m"), tk.Justify("left"))
+	return buildRunPane(&runPane{w: v.w, v: v, light: v.light, idle: "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers."}, f)
+}
+
+// newWatchPane shows runs that are somebody else's: without the buttons.
+func newWatchPane(w *window, f *tk.Window, light func(*flow.Run, int)) *runPane {
+	return buildRunPane(&runPane{w: w, light: light, idle: "Each step it takes shows here, with its answers."}, f)
+}
+
+func buildRunPane(p *runPane, f *tk.Window) *runPane {
+	p.frame = f
+	p.head = label(f, p.idle, "Muted", tk.Wraplength("200m"), tk.Justify("left"))
 	tk.Grid(p.head, tk.Row(0), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"), tk.Padx("1m"), tk.Pady("0.5m"))
 	pw := f.TPanedwindow(tk.Orient("horizontal"))
 	left := pw.TFrame()
@@ -408,6 +422,9 @@ func newRunPane(v *flowsView, f *tk.Window) *runPane {
 		{"Save as test…", "keep these inputs, with the ending they reached, in the flow's test set", func() { p.saveAsTest() }},
 		{"Copy JSON", "the whole run as JSON, as dcide flow run --json prints it", func() { p.copyJSON() }},
 	} {
+		if p.v == nil {
+			break
+		}
 		bt := bar.TButton(tk.Txt(b.text), tk.Command(b.do))
 		tip(bt, b.help)
 		bt.Configure(tk.State("disabled"))
@@ -415,7 +432,7 @@ func newRunPane(v *flowsView, f *tk.Window) *runPane {
 		tk.Pack(bt, tk.Side("left"), tk.Padx("0 0.5m"))
 	}
 	tk.Grid(bar, tk.Row(1), tk.Column(0), tk.Sticky("w"), tk.Pady("0.5m"))
-	p.ans = newAnswerPanel(v.w, pw.Window)
+	p.ans = newAnswerPanel(p.w, pw.Window)
 	pw.Add(left.Window, tk.Weight(3))
 	pw.Add(p.ans.frame.Window, tk.Weight(2))
 	tk.Grid(pw, tk.Row(1), tk.Column(0), tk.Sticky("news"))
@@ -425,10 +442,10 @@ func newRunPane(v *flowsView, f *tk.Window) *runPane {
 }
 
 func (p *runPane) clear() {
-	p.run, p.flow, p.inputs = nil, nil, nil
+	p.run, p.flow, p.inputs, p.live = nil, nil, nil, nil
 	p.steps.clear()
 	p.ans.message("", "Select a step to see its answers.")
-	p.head.Configure(tk.Txt("Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers."), tk.Style("Muted.TLabel"))
+	p.head.Configure(tk.Txt(p.idle), tk.Style("Muted.TLabel"))
 	p.enable(false)
 }
 
@@ -454,6 +471,9 @@ func (p *runPane) start(f *flow.Flow, inputs []flow.Input) {
 }
 
 func (p *runPane) addStep(s flow.Step) {
+	if p.run == nil {
+		p.live = append(p.live, s)
+	}
 	i := len(p.steps.tv.Children(""))
 	id := fmt.Sprint(i)
 	p.steps.add("", id, fmt.Sprint(i+1), []string{s.Node, session.AnswersLine(s), session.StepThen(s)})
@@ -502,6 +522,7 @@ func (p *runPane) show(run *flow.Run) {
 				break
 			}
 		}
+		p.whole = sel
 		p.steps.selectID(fmt.Sprint(sel))
 	}
 }
@@ -543,7 +564,12 @@ func (p *runPane) showStep() {
 		f = nil
 	}
 	if p.run != nil {
-		p.v.light(p.run, i+1)
+		upTo := i + 1
+		if p.v == nil && i == p.whole {
+			upTo = 0
+		}
+		p.whole = -1
+		p.light(p.run, upTo)
 	}
 	if s.Kind != flow.KindAsk {
 		p.ans.message(s.Node, stepWords(s))
@@ -589,7 +615,7 @@ func (p *runPane) stepsShown() []flow.Step {
 	if p.run != nil {
 		return p.run.Steps
 	}
-	return nil
+	return p.live
 }
 
 // stepWords say what a step that asked nothing did.
@@ -976,6 +1002,42 @@ func (t *testsPane) load() {
 	t.fill()
 }
 
+// lend puts an agent's test set in the pane, when the flow has none of its
+// own: it is written once the flow has a file and the set is changed.
+func (t *testsPane) lend(s *flow.Suite) {
+	if t.suite == nil && s != nil && len(s.Cases) > 0 {
+		t.suite = s
+		t.fill()
+	}
+}
+
+// keep writes a lent test set beside the flow, now that it has a file.
+func (t *testsPane) keep() {
+	if t.path != "" || t.suite == nil || t.v.path == "" {
+		return
+	}
+	p := suitePath(t.v.path)
+	if fileExists(p) {
+		return
+	}
+	t.suite.Flow = filepath.Base(t.v.path)
+	if err := t.suite.Save(p); err != nil {
+		t.v.w.errorf("tests: %v", err)
+		return
+	}
+	t.v.w.infof("saved %s, the tests the agent ran", p)
+}
+
+// save writes the test set, unless it is one lent to a flow with no file.
+func (t *testsPane) save() {
+	if t.path == "" {
+		return
+	}
+	if err := t.suite.Save(t.path); err != nil {
+		t.v.w.errorf("tests: %v", err)
+	}
+}
+
 func (t *testsPane) loadFrom(p string) {
 	s, err := flow.LoadSuite(p)
 	if err != nil {
@@ -1023,7 +1085,11 @@ func (t *testsPane) fill() {
 		}
 		t.list.add("", fmt.Sprint(i), c.Name, []string{strings.Join(names, ", "), c.Expect, got, path}, tag)
 	}
-	msg := fmt.Sprintf("%d cases in %s.", len(t.suite.Cases), t.path)
+	where := "in " + t.path
+	if t.path == "" {
+		where = "the agent ran; they are saved with the flow"
+	}
+	msg := fmt.Sprintf("%d cases %s.", len(t.suite.Cases), where)
 	if passed+failed > 0 {
 		msg += fmt.Sprintf(" Last run: %d passed, %d failed.", passed, failed)
 	}
@@ -1106,9 +1172,7 @@ func (t *testsPane) expect() {
 	for _, e := range t.v.f.Endings() {
 		m.AddCommand(tk.Lbl(e), tk.Command(func() {
 			c.Expect = e
-			if err := t.suite.Save(t.path); err != nil {
-				t.v.w.errorf("tests: %v", err)
-			}
+			t.save()
 			t.fill()
 		}))
 	}
@@ -1121,9 +1185,7 @@ func (t *testsPane) remove() {
 		return
 	}
 	t.suite.Cases = append(t.suite.Cases[:i], t.suite.Cases[i+1:]...)
-	if err := t.suite.Save(t.path); err != nil {
-		t.v.w.errorf("tests: %v", err)
-	}
+	t.save()
 	t.fill()
 }
 
@@ -1144,14 +1206,14 @@ func (t *testsPane) run() {
 	t.cancel, v.cancelRun = cancel, cancel
 	v.busy(true)
 	ctx = v.meter.begin(ctx, "starting")
-	f, fp, sp, suite := v.f.Clone(), v.path, t.path, t.suite
-	if fp == "" {
+	f, fp, sp, suite, load := v.f.Clone(), v.path, t.path, t.suite, v.loader()
+	if fp == "" && sp != "" {
 		fp = suite.FlowPath(sp)
 	}
 	prev, _ := flow.DefaultHistory().LastReport(sp)
 	t.note.Configure(tk.Txt(fmt.Sprintf("Running %d cases…", len(suite.Cases))), tk.Style("Muted.TLabel"))
 	go func() {
-		r, err := v.flowRunner(ctx)
+		r, err := v.flowRunner(ctx, load)
 		var rep *flow.Report
 		if err == nil {
 			h := flow.DefaultHistory()
@@ -1164,7 +1226,7 @@ func (t *testsPane) run() {
 					t.fill()
 				})
 			})
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && sp != "" {
 				_ = h.SaveReport(sp, rep)
 			}
 		}

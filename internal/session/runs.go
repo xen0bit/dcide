@@ -39,7 +39,9 @@ func AnswersLine(s flow.Step) string {
 	var parts []string
 	for _, n := range s.AnswerNames() {
 		v, err := Scalar(m[n])
-		if err != nil {
+		if s, ok := m[n].(string); ok {
+			v = s // a sub-flow's ending
+		} else if err != nil {
 			v = "?"
 		}
 		parts = append(parts, n+": "+v)

@@ -218,6 +218,9 @@ type Runner struct {
 	Script []Step
 	// OnStep is called with each step as it is taken.
 	OnStep func(Step)
+	// OnOwnStep is OnStep for the flow's own steps alone: a sub-flow's come
+	// with the step that ran it.
+	OnOwnStep func(Step)
 	// Model names who answers, in the record.
 	Model string
 }
@@ -356,7 +359,7 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 			step.Ending = n.EndingName()
 			run.Ending = step.Ending
 			step.Seconds = time.Since(began).Seconds()
-			r.record(run, step)
+			r.record(run, step, depth)
 			return nil
 		}
 		// Where it goes.
@@ -386,7 +389,7 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 			step.Prob = &prob
 		}
 		step.Seconds = time.Since(began).Seconds()
-		r.record(run, step)
+		r.record(run, step, depth)
 		if next == "" {
 			return fmt.Errorf("%s: no branch holds and it has no next node", n.ID)
 		}
@@ -394,10 +397,13 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 	}
 }
 
-func (r *Runner) record(run *Run, s Step) {
+func (r *Runner) record(run *Run, s Step, depth int) {
 	run.Steps = append(run.Steps, s)
 	if r.OnStep != nil {
 		r.OnStep(s)
+	}
+	if r.OnOwnStep != nil && depth == 0 {
+		r.OnOwnStep(s)
 	}
 }
 

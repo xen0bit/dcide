@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
@@ -81,7 +82,7 @@ func (t *tools) registerFlows(s *mcp.Server) {
 		Description: "Check flows without running them: what would stop each running (a missing node, a branch testing a question its node does not ask, an ending nobody reaches), as errors and warnings; or ok, with its endings. Give flows " + where + "as flow_json. Check a flow after writing or changing it.",
 		Annotations: readOnly("Check flows"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, a flowCheckArgs) ([]mcp.Content, error) {
-		return t.flowCheck(req, a)
+		return t.flowCheck(ctx, req, a)
 	})
 
 	addTool(s, t, &mcp.Tool{
@@ -220,7 +221,11 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 	if err != nil {
 		return nil, err
 	}
+	tr := trackerOf(ctx)
 	if err := fl.Err(); err != nil {
+		if tr != nil {
+			tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp, nil)}})
+		}
 		return nil, fmt.Errorf("the flow would not run: %w (flow_check lists every issue)", err)
 	}
 	ins, err := t.flowInputs(a)
@@ -235,7 +240,7 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 		return nil, errors.New("nothing to run the flow on: give files, text or inputs")
 	}
 	var warn warnings
-	r := flow.Runner{Ask: t.flowAsk(a.options(), progressOf(ctx, req), warn.add), Model: t.opts.Backend.Model()}
+	r := flow.Runner{Ask: t.flowAsk(a.options(), tr.progress(progressOf(ctx, req)), warn.add), Model: t.opts.Backend.Model()}
 	if fp == "" {
 		subs := map[string]json.RawMessage{}
 		if raw := rawArg(req, "subflows"); raw != nil {
@@ -251,7 +256,13 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 			return flow.Parse(raw)
 		}
 	}
-	run := r.Run(ctx, fl, fp, ins)
+	if tr != nil {
+		tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp, r.Load)}, Inputs: runInputs(ins), Items: []activity.Item{{State: activity.Running, Inputs: upto(0, len(ins))}}})
+		r.OnOwnStep = func(s flow.Step) { tr.publish(activity.Update{Step: &activity.StepAt{Step: s}}) }
+	}
+	run := r.Run(tr.context(ctx), fl, fp, ins)
+	tr.model()
+	tr.ran(0, run, nil, false)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -358,13 +369,21 @@ func checkFlow(name string, fl *flow.Flow) checkOut {
 	return c
 }
 
-func (t *tools) flowCheck(req *mcp.CallToolRequest, a flowCheckArgs) ([]mcp.Content, error) {
+func (t *tools) flowCheck(ctx context.Context, req *mcp.CallToolRequest, a flowCheckArgs) ([]mcp.Content, error) {
 	var out []checkOut
+	var docs []activity.Flow
+	defer func() {
+		if len(docs) > 0 {
+			trackerOf(ctx).start(activity.Call{Flows: docs})
+		}
+	}()
 	if raw := rawArg(req, "flow_json"); raw != nil {
 		fl, err := flow.Parse(raw)
 		if err != nil {
 			out = append(out, checkOut{Flow: "flow_json", Issues: []string{err.Error()}})
+			docs = append(docs, activity.Flow{Name: "flow_json", Error: err.Error()})
 		} else {
+			docs = append(docs, flowDoc(fl, "", nil))
 			out = append(out, checkFlow(fl.Name, fl))
 		}
 	}
@@ -377,8 +396,10 @@ func (t *tools) flowCheck(req *mcp.CallToolRequest, a flowCheckArgs) ([]mcp.Cont
 		fl, err := flow.Load(p)
 		if err != nil {
 			out = append(out, checkOut{Flow: name, Issues: []string{err.Error()}})
+			docs = append(docs, activity.Flow{Name: name, Path: p, Error: err.Error()})
 			continue
 		}
+		docs = append(docs, flowDoc(fl, p, nil))
 		out = append(out, checkFlow(name, fl))
 	}
 	if len(out) == 0 {
@@ -397,6 +418,42 @@ type suiteOut struct {
 	Error    string        `json:"error,omitempty"`
 }
 
+// trackSuites publishes a test call: every case of every set, waiting. It
+// returns each case's place, by its set and name.
+func (t *tools) trackSuites(tr *tracker, suites []string) map[string]int {
+	if tr == nil {
+		return nil
+	}
+	var c activity.Call
+	places := map[string]int{}
+	for _, sp := range suites {
+		suite, err := flow.LoadSuite(sp)
+		if err != nil {
+			c.Flows = append(c.Flows, activity.Flow{Name: shown(sp, t.opts.Base), Error: err.Error()})
+			continue
+		}
+		fp := suite.FlowPath(sp)
+		fl, err := flow.Load(fp)
+		if err != nil {
+			c.Flows = append(c.Flows, activity.Flow{Name: shown(fp, t.opts.Base), Path: fp, Error: err.Error()})
+			continue
+		}
+		c.Flows = append(c.Flows, flowDoc(fl, fp, nil))
+		if fl.Err() != nil {
+			continue // its cases do not run
+		}
+		for _, cs := range suite.Cases {
+			ins := flow.AbsInputs(flow.ResolveInputs(cs.Inputs, filepath.Dir(sp)))
+			from := len(c.Inputs)
+			c.Inputs = append(c.Inputs, runInputs(ins)...)
+			places[sp+"\x00"+cs.Name] = len(c.Items)
+			c.Items = append(c.Items, activity.Item{I: len(c.Items), Name: cs.Name, Expect: cs.Expect, State: activity.Waiting, Flow: len(c.Flows) - 1, Inputs: upto(from, len(c.Inputs))})
+		}
+	}
+	tr.start(c)
+	return places
+}
+
 func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTestArgs) ([]mcp.Content, error) {
 	suites, err := t.paths("paths", a.Paths)
 	if err != nil {
@@ -411,8 +468,10 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 	}
 	jobs = min(jobs, maxJobs)
 	keep := a.History == nil || *a.History
-	progress := progressOf(ctx, req)
+	tr := trackerOf(ctx)
+	progress := tr.progress(progressOf(ctx, req))
 	var warn warnings
+	places := t.trackSuites(tr, suites)
 	r := flow.Runner{Ask: t.flowAsk(a.options(), progress, warn.add), Model: t.opts.Backend.Model()}
 	h := t.opts.History
 	var out []suiteOut
@@ -434,7 +493,10 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 			continue
 		}
 		prev, _ := h.LastReport(sp)
-		rep := flow.RunSuite(ctx, suite, sp, fl, fp, r, jobs, func(_ flow.Result, run *flow.Run) {
+		rep := flow.RunSuite(ctx, suite, sp, fl, fp, r, jobs, func(res flow.Result, run *flow.Run) {
+			if i, ok := places[sp+"\x00"+res.Case]; ok {
+				tr.ran(i, run, &res, true)
+			}
 			if run != nil && keep {
 				_ = h.Save(run)
 			}
@@ -456,6 +518,7 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 		failed += rep.Failed
 		out = append(out, so)
 	}
+	tr.model()
 	return jsonText(struct {
 		Suites   []suiteOut `json:"suites"`
 		Passed   int        `json:"passed"`

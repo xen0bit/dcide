@@ -95,7 +95,18 @@ func runMCP(ctx context.Context, args []string, env Env) error {
 	defer stop()
 	b := mcpserver.NewLocalBackend(*mode, *socket, env.Exe, env.Version, session.Openers{Open: env.Open, OpenASR: env.OpenASR})
 	defer b.Close()
-	return mcpserver.Serve(ctx, mcpserver.Options{Version: env.Version, Logger: mcpserver.NewLogger(level), Backend: b, Local: true})
+	o := mcpserver.Options{Version: env.Version, Logger: mcpserver.NewLogger(level), Backend: b, Local: true}
+	if *mode != session.DaemonNever {
+		// What the agent asks is shown in the window as it asks it, by way
+		// of the daemon that answers.
+		p, err := mcpserver.NewPublisher(*socket)
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		o.Activity = p
+	}
+	return mcpserver.Serve(ctx, o)
 }
 
 // installFlags are `dcide mcp install`'s.

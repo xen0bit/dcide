@@ -99,13 +99,16 @@ export class FlowsView {
             { name: "History", content: this.history.el },
         ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
         const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
-        const center = h("div.col.canvas", h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        this.banner = h("div.banner", { hidden: true, role: "status" });
+        const center = h("div.col.canvas", this.banner, h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
         this.side = tabs([
             { name: "Flow", content: this.inspector.el },
             { name: AGGREGATE, content: this.chart.el },
         ], { small: true });
         this.el = h("div.view.flows", left, center, h("div.col.insp", this.side.el));
         this.closeChart();
+        this.agent = null; // the agent's flow this one was opened from: {key, text, agent}
+        this.lent = new Map(); // its sub-flows, by name
         this.checkSoon = debounce(() => this.runCheck(), 300);
         this.commitSoon = debounce(() => this.commit(), 400);
         this.el.addEventListener("keydown", (e) => this.key(e));
@@ -167,8 +170,16 @@ export class FlowsView {
         return confirmDialog("Unsaved changes", `${this.flow.name} has changes that are not saved. Leave them?`, "Leave them");
     }
 
+    /* blobOf is an input's file, when this browser keeps it. */
+    blobOf(i) {
+        return i.blob ? store.getBlob(i.blob) : null;
+    }
+
     async setFlow(f, { savedText, select: sel = "", quiet = false } = {}) {
         this.flow = f;
+        this.agent = null;
+        this.lent = new Map();
+        this.banner.hidden = true;
         this.savedText = savedText ?? "";
         this.undo = [];
         this.redo = [];
@@ -203,6 +214,56 @@ export class FlowsView {
             const n = f.nodes.find((x) => x.kind === sel) || f.nodes.find((x) => x.kind === "ask");
             if (n) this.select(n.id);
         }
+    }
+
+    /* openAgent opens a flow an agent made, unsaved, with what it ran on
+     * (records), its sub-flows, its test cases and its last run. It says
+     * whether it was opened: changes here that are not saved come first. */
+    async openAgent({ key, doc, agent, records, cases, run }, force = false) {
+        if (this.ctl) {
+            status("Wait for your run to end, or stop it, then open the agent's flow");
+            return false;
+        }
+        if (!force && !(await this.confirmLeave())) return false;
+        const f = clone(doc.flow);
+        for (const i of f.inputs) {
+            const r = i.path && records.find((x) => x.blob && x.path === i.path.split("/").pop());
+            if (r) i.blob = r.blob;
+        }
+        if (records.length) await this.inputs.restore(records);
+        else this.inputs.clear();
+        const texts = records.filter((r) => !r.blob);
+        if (texts.length > 1) info(`${doc.name} ran on ${texts.length} texts; the Inputs list holds one, the last. Run again uses them all.`);
+        await this.setFlow(f, { savedText: "", quiet: true });
+        this.inputs.setTogether(true); // the agent's run read them all
+        this.agent = { key, agent, text: agentText(doc) };
+        this.lent = new Map([...doc.subflows].map(([file, sub]) => [flowName(file), sub]));
+        if (cases.length && !this.tests.kept) this.tests.lend(cases);
+        else if (cases.length) info(`the test set you keep for ${f.name} is shown, not the agent's`);
+        if (run) this.showRunResult(run);
+        this.shown();
+        status(`Opened ${f.name}, as ${agent} left it: Save keeps your copy in this browser, Download gives the file`);
+        return true;
+    }
+
+    /* agentChanged hears of the flows agents have now: when the one opened
+     * here has another version, the person chooses; nothing is replaced. */
+    agentChanged(uses) {
+        const use = this.agent && uses.find((u) => u.key === this.agent.key);
+        if (!use?.doc.flow) return;
+        const text = agentText(use.doc);
+        if (text === this.agent.text) return;
+        const keep = () => {
+            this.agent.text = text;
+            this.banner.hidden = true;
+        };
+        fill(this.banner, h("span", `${this.agent.agent} has changed ${use.doc.name} since you opened it.${this.dirty() ? " Your copy is not saved." : ""}`), h("span.grow"),
+            button("Load the agent's", () => app.views.agent.reopen(use).catch((e) => error(e.message)), { title: "open its version in place of yours" }),
+            button("Keep mine", keep, { title: "go on with your version" }),
+            button("Save mine as…", async () => {
+                if (await this.saveAs()) this.banner.hidden = true;
+            }, { title: "keep yours under another name" }));
+        this.banner.hidden = false;
     }
 
     async openSaved(name) {
@@ -295,6 +356,17 @@ export class FlowsView {
             status("Give the flow a name first");
             return false;
         }
+        if (this.agent && !this.agent.kept) {
+            // Not opened from what is kept here: it may be another flow.
+            const was = await store.get("flows", this.flow.name);
+            if (was && stringify(was.flow) !== stringify(forServer(this.flow, { keepBlobs: true })) && !(await confirmDialog("Replace", `Another version of ${this.flow.name} is kept in this browser: replace it with this one? Save as… keeps both.`, "Replace"))) return false;
+            this.agent.kept = true;
+            for (const [name, sub] of this.lent) {
+                if (await store.get("flows", name)) info(`${name}, which ${this.flow.name} runs, is kept in this browser already: yours was left as it is`);
+                else await store.put("flows", name, { name, flow: forServer(sub), saved: new Date().toISOString() });
+            }
+            if (this.tests.cases.length && !this.tests.kept) await this.tests.keep();
+        }
         const kept = this.examples.some((e) => e.name === this.flow.name) && !this.savedNames?.includes(this.flow.name);
         if (kept) info(`${this.flow.name} is kept in this browser now; the built-in example stays as it was`);
         await store.put("flows", this.flow.name, { name: this.flow.name, flow: forServer(this.flow, { keepBlobs: true }), saved: new Date().toISOString() });
@@ -308,20 +380,22 @@ export class FlowsView {
 
     async saveAs() {
         const name = await prompt("Save as", "Name", this.flow.name);
-        if (!name?.trim()) return;
+        if (!name?.trim()) return false;
         const old = this.flow.name;
         this.flow.name = name.trim();
         if (await store.get("flows", this.flow.name)) {
             if (!(await confirmDialog("Replace", `${this.flow.name} is kept already: replace it?`, "Replace"))) {
                 this.flow.name = old;
-                return;
+                return false;
             }
         }
+        if (this.agent) this.agent.kept = false;
         const tests = await store.get("tests", old);
         if (tests && !(await store.get("tests", this.flow.name))) await store.put("tests", this.flow.name, { ...tests, flow: this.flow.name });
-        await this.save();
+        const ok = await this.save();
         await this.tests.load();
         this.inspector.show(this.graph.selected);
+        return ok;
     }
 
     download() {
@@ -526,9 +600,10 @@ export class FlowsView {
             const name = file.replace(/\.flow\.json$|\.json$/, "");
             if (seen.has(name)) continue;
             seen.add(name);
-            let f = null;
-            const rec = await store.get("flows", name);
-            if (rec) f = normFlow(rec.flow);
+            let f = this.lent.get(name) || null;
+            const rec = f ? null : await store.get("flows", name);
+            if (f) f = normFlow(forServer(f));
+            else if (rec) f = normFlow(rec.flow);
             else if (this.examples.some((e) => e.name === name)) {
                 const ex = this.examples.find((e) => e.name === name);
                 f = parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text()));
@@ -909,6 +984,14 @@ export class FlowsView {
         return toWire(run);
     }
 }
+
+/* agentText is an agent's flow as text, sub-flows and all, to tell its
+ * versions apart. */
+function agentText(doc) {
+    return stringify([forServer(doc.flow), [...doc.subflows].map(([k, f]) => [k, forServer(f)])]);
+}
+
+const flowName = (file) => file.replace(/\.flow\.json$|\.json$/, "");
 
 function shq(s) {
     return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;

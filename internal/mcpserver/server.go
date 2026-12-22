@@ -21,6 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/flow"
 )
 
@@ -56,6 +57,9 @@ type Options struct {
 	Base string
 	// History keeps flow runs (default: flow.DefaultHistory()).
 	History *flow.History
+	// Activity is told what agents ask as they do, for the window and the
+	// web page to show; nil tells nobody.
+	Activity activity.Sink
 }
 
 // NewServer builds an MCP server over a backend.
@@ -74,6 +78,7 @@ func NewServer(opts Options) *mcp.Server {
 	if !opts.Local {
 		instr += remoteNote
 	}
+	t := &tools{opts: opts, log: opts.Logger, server: activity.NewID()}
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        "dcide",
 		Title:       "dcide",
@@ -83,7 +88,9 @@ func NewServer(opts Options) *mcp.Server {
 		Instructions: instr,
 		Logger:       opts.Logger,
 	})
-	t := &tools{opts: opts, log: opts.Logger}
+	if opts.Activity != nil {
+		server.AddReceivingMiddleware(t.greet)
+	}
 	t.register(server)
 	t.registerResources(server)
 	return server
