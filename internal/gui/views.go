@@ -22,6 +22,7 @@ func (w *window) views() []view {
 		{"Transcribe", w.tr.frame, helptext.Transcribe},
 		{"Models", w.models.frame, helptext.Models},
 		{"Settings", w.settings.frame, helptext.Settings},
+		{"Agent", w.agent.frame, helptext.Agent},
 	}
 }
 

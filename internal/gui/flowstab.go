@@ -31,9 +31,8 @@ type flowsView struct {
 	status *tk.TButtonWidget
 	runBtn *tk.TButtonWidget
 	stop   *tk.TButtonWidget
-	zoomL  *tk.TLabelWidget
 
-	c *tk.CanvasWidget
+	graph // of the flow being edited
 
 	insp      *tk.TFrameWidget
 	side      *tk.TNotebookWidget // insp and the aggregate results
@@ -54,7 +53,6 @@ type flowsView struct {
 
 	// The flow being edited.
 	path   string
-	f      *flow.Flow
 	saved  string
 	stable string // the flow as of the last undo point
 	undo   []string
@@ -63,25 +61,20 @@ type flowsView struct {
 	editing bool
 	editN   int
 
-	zoom float64
-	// moved: the user zoomed or panned, so resizing no longer refits.
-	moved   bool
-	sel     string
-	connect *portRef
-	drag    struct {
+	// disk is the file as this window last read or wrote it, to tell when
+	// an agent, or another program, changes it.
+	disk diskFile
+	// lent are the sub-flows of an agent's flow with no file, by name, and
+	// agent which one it is.
+	lent   map[string]*flow.Flow
+	agent  *agentOrigin
+	banner *banner
+
+	drag struct {
 		id    string
 		x, y  float64
 		moved bool
 	}
-	bad map[string]bool
-
-	// lit is the path of the run shown, up to litStep, with the
-	// probability behind each edge taken.
-	lit     []string
-	litProb map[string]float64
-	litStep int
-	running string // the node a live run is at
-
 	// The runs over each file, as the chart shows them, and which of them
 	// the graph and the Result tab show (-1: the one running).
 	chart  *eachChart
@@ -100,10 +93,11 @@ type portRef struct {
 }
 
 func newFlowsView(w *window, parent *tk.Window) *flowsView {
-	v := &flowsView{w: w, frame: parent.TFrame(), zoom: 1, pinned: -1, nodeIssues: func() {}, bad: map[string]bool{}, litProb: map[string]float64{}, libPath: map[string]string{}}
+	v := &flowsView{w: w, frame: parent.TFrame(), graph: newGraph(), pinned: -1, nodeIssues: func() {}, libPath: map[string]string{}}
 	f := v.frame.Window
 
 	v.toolbar(f)
+	v.banner = newBanner(f, 1)
 
 	// Library | (canvas over the bottom notebook) | inspector.
 	pw := f.TPanedwindow(tk.Orient("horizontal"))
@@ -166,8 +160,8 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	pw.Add(left.Window, tk.Weight(0))
 	pw.Add(center.Window, tk.Weight(4))
 	pw.Add(right.Window, tk.Weight(2))
-	tk.Grid(pw, tk.Row(1), tk.Column(0), tk.Sticky("news"))
-	tk.GridRowConfigure(f, 1, tk.Weight(1))
+	tk.Grid(pw, tk.Row(2), tk.Column(0), tk.Sticky("news"))
+	tk.GridRowConfigure(f, 2, tk.Weight(1))
 	tk.GridColumnConfigure(f, 0, tk.Weight(1))
 	restyle = append(restyle, func() { v.draw() })
 	// The panes' first sizes: the graph gets most of the height, the
@@ -188,6 +182,7 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	v.setFlow(flow.New("untitled"), "")
 	v.saved = ""
 	v.fillLibrary()
+	v.watchDisk()
 	return v
 }
 
@@ -365,6 +360,8 @@ func (v *flowsView) setFlow(f *flow.Flow, path string) {
 	v.path, v.f, v.sel, v.connect, v.moved = path, f, "", nil, false
 	v.saved = v.marshal()
 	v.stable = v.saved
+	v.disk, v.lent, v.agent = readDisk(path), nil, nil
+	v.banner.hide()
 	v.undo, v.redo = nil, nil
 	v.clearLit()
 	v.res.clear()
@@ -439,11 +436,18 @@ func (v *flowsView) save() bool {
 		v.saveAs()
 		return false
 	}
+	if v.diskChanged() {
+		v.askDisk()
+		v.w.statusRunf("%s was not saved: it has changed on disk. Choose which to keep", filepath.Base(v.path))
+		return false
+	}
 	if err := v.f.Save(v.path); err != nil {
 		v.w.errorf("save flow: %v", err)
 		return false
 	}
 	v.saved = v.marshal()
+	v.disk = readDisk(v.path)
+	v.banner.hide()
 	v.w.prefs.addRecentFlow(v.path)
 	v.fillLibrary()
 	v.w.infof("saved %s", v.path)
@@ -456,24 +460,33 @@ func (v *flowsView) saveAs() {
 	if name == "" {
 		name = "my-flow"
 	}
-	saveFile("Save flow", name+".flow.json", func(p string) {
-		if !strings.HasSuffix(p, ".json") {
-			p += ".flow.json"
-		}
-		// Sample inputs keep pointing at the same files from the new place.
-		if v.path != "" {
-			for i, in := range v.f.Inputs {
-				if in.Path != "" && !filepath.IsAbs(in.Path) {
-					v.f.Inputs[i].Path = filepath.Join(filepath.Dir(v.path), in.Path)
-				}
+	saveFile("Save flow", name+".flow.json", v.saveTo)
+}
+
+// saveTo gives the flow a file at p, which the dialog asked about if it was
+// there, with the sub-flows and tests an agent's flow came with.
+func (v *flowsView) saveTo(p string) {
+	if !strings.HasSuffix(p, ".json") {
+		p += ".flow.json"
+	}
+	// Sample inputs keep pointing at the same files from the new place.
+	if v.path != "" {
+		for i, in := range v.f.Inputs {
+			if in.Path != "" && !filepath.IsAbs(in.Path) {
+				v.f.Inputs[i].Path = filepath.Join(filepath.Dir(v.path), in.Path)
 			}
 		}
-		v.path, _ = filepath.Abs(p)
-		v.relativeInputs()
-		v.save()
-		v.tests.load()
-		v.hist.refresh()
-	})
+	}
+	v.path, _ = filepath.Abs(p)
+	v.disk = readDisk(v.path)
+	v.relativeInputs()
+	if !v.save() {
+		return
+	}
+	v.saveLent()
+	v.tests.keep()
+	v.tests.load()
+	v.hist.refresh()
 }
 
 // relativeInputs makes the sample inputs' paths relative to the flow file

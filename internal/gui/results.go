@@ -123,6 +123,15 @@ func (r *resultsPanel) message(title, text string) {
 	r.area.refresh()
 }
 
+// pending says why there is no answer yet, with the picture asked about.
+func (r *resultsPanel) pending(title, text, pic string) {
+	r.message(title, text)
+	if pic != "" {
+		r.pic.show(pic, nil)
+		tk.Grid(r.pic.c, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Padx("0.5m"))
+	}
+}
+
 func (r *resultsPanel) copyText(s string) {
 	if s == "" {
 		return

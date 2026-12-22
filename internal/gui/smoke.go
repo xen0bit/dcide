@@ -38,20 +38,24 @@ func (w *window) shoot(dir string, first int, then func(), last ...int) {
 		}
 		w.nb.Select(i)
 		tk.TclAfter(700*time.Millisecond, func() {
-			tk.Update()
-			var id uint64
-			var width, height int
-			_, _ = fmt.Sscanf(tcl("list [winfo id %s] [winfo width %s] [winfo height %s]", tk.App, tk.App, tk.App), "0x%x %d %d", &id, &width, &height)
-			path := filepath.Join(dir, views[i]+".png")
-			if err := grabWindow(id, width, height, path); err != nil {
-				fmt.Fprintln(os.Stderr, "dcide gui: screenshot:", err)
-			} else {
-				fmt.Fprintln(os.Stderr, "dcide gui: saved", path)
-			}
+			w.grab(filepath.Join(dir, views[i]+".png"))
 			shoot(i + 1)
 		})
 	}
 	shoot(first)
+}
+
+// grab saves a picture of the window as it is.
+func (w *window) grab(path string) {
+	tk.Update()
+	var id uint64
+	var width, height int
+	_, _ = fmt.Sscanf(tcl("list [winfo id %s] [winfo width %s] [winfo height %s]", tk.App, tk.App, tk.App), "0x%x %d %d", &id, &width, &height)
+	if err := grabWindow(id, width, height, path); err != nil {
+		fmt.Fprintln(os.Stderr, "dcide gui: screenshot:", err)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "dcide gui: saved", path)
 }
 
 // runSmoke runs a scenario and checks that it finishes; with a
@@ -219,6 +223,10 @@ func (w *window) runSmoke(scenario, shots string) {
 	case "flow", "floweach", "flowprogress", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
 		view = w.viewIndex(w.flows.frame)
 		start, done, report = w.flowSmoke(name, arg)
+	case "agent":
+		start, done, report = w.agentSmoke(arg, shots)
+	case "flowdisk":
+		start, done, report = w.diskSmoke(arg)
 	default:
 		fmt.Fprintln(os.Stderr, "dcide gui: smoke: no scenario", name)
 		os.Exit(2)

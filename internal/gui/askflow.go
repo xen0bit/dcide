@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
@@ -74,7 +75,6 @@ func (a *askView) keepAsk(res *engine.Result, schema []byte, inputs []flow.Input
 // showRun puts a past ask back in the Ask tab: its inputs, questions and
 // answer.
 func (a *askView) showRun(run *flow.Run) {
-	a.w.nb.Select(0)
 	var step *flow.Step
 	for i := range run.Steps {
 		if run.Steps[i].Kind == flow.KindAsk {
@@ -88,25 +88,10 @@ func (a *askView) showRun(run *flow.Run) {
 	if n == nil {
 		return
 	}
-	a.in.clear()
-	a.in.state.set("")
-	for _, in := range run.Inputs {
-		if in.Path != "" {
-			a.in.add(in.Path)
-		} else {
-			a.in.state.set(in.Text)
-		}
-	}
-	qs, obj, err := n.ParsedQuestions()
-	if err != nil {
-		a.w.errorf("%v", err)
+	qs, ok := a.fill(run.Inputs, n, true)
+	if !ok {
 		return
 	}
-	a.q.nb.Select(0)
-	a.q.loadSchema(obj)
-	a.in.setTogether(true) // one run read them all
-	a.in.check()
-	a.checkReady()
 	res := &engine.Result{Names: step.AnswerNames(), Answers: map[string]any{}, InputTokens: step.Tokens, Seconds: step.Seconds, Device: run.Model}
 	for k, v := range step.AnswerMap() {
 		res.Answers[k] = v
@@ -122,4 +107,30 @@ func (a *askView) showRun(run *flow.Run) {
 	a.last, a.lastErr, a.lastQs, a.lastSrc = res, nil, qs, sources
 	a.res.show(res, qs, sources, "from "+run.Started.Local().Format(time.DateTime), pic, a.thresholdValue(), false)
 	a.w.statusRunf("The ask of %s, from the history", run.Started.Local().Format(time.DateTime))
+}
+
+// fill puts inputs and the questions of the Ask node n in the tab, and
+// shows it; together is whether one ask reads them all.
+func (a *askView) fill(inputs []flow.Input, n *flow.Node, together bool) ([]prompt.Named, bool) {
+	a.w.nb.Select(0)
+	a.in.clear()
+	a.in.state.set("")
+	for _, in := range inputs {
+		if in.Path != "" {
+			a.in.add(in.Path)
+		} else {
+			a.in.state.set(in.Text)
+		}
+	}
+	qs, obj, err := n.ParsedQuestions()
+	if err != nil {
+		a.w.errorf("%v", err)
+		return nil, false
+	}
+	a.q.nb.Select(0)
+	a.q.loadSchema(obj)
+	a.in.setTogether(together)
+	a.in.check()
+	a.checkReady()
+	return qs, true
 }

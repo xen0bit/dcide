@@ -459,8 +459,8 @@ adds the page's own files and `/health`.
 
 With `--http`, the same port serves a web page at `http://ADDR/ui/` (`/`
 goes there): everything [the window](#the-window) does, in a browser, with
-the model the daemon holds. Ask, Flows, Batch, Transcribe, Models and
-Settings are there; a box on a picture, a video's frames, a flow's graph
+the model the daemon holds. Ask, Flows, Batch, Transcribe, Models,
+Settings and Agent are there; a box on a picture, a video's frames, a flow's graph
 and its lit path are drawn as the window draws them.
 
 ```bash
@@ -492,6 +492,11 @@ dcide load --http 127.0.0.1:8080   # then open http://127.0.0.1:8080/ui/
   (or takes `?key=KEY` once, and drops it from the address). The page
   itself needs no key; everything it calls does. It loads nothing from
   elsewhere, and its Content Security Policy says so.
+- **Agent** shows what AI agents do with dcide, as they do it (see
+  [Watching an agent work](#watching-an-agent-work)), when the server runs
+  with `--http-activity` (or `DCIDE_HTTP_ACTIVITY=1`). It is off otherwise,
+  since anyone who may use the page then sees what the agents read, and
+  refused with `--http-public`.
 - `--no-web`, or `DCIDE_WEB=0`, leaves it out.
 
 The page is built with [bun](https://bun.sh) and embedded in release
@@ -622,6 +627,37 @@ offered.
 claude mcp add --transport http dcide http://gpu-box:8080/mcp --header "Authorization: Bearer $KEY"
 ```
 
+### Watching an agent work
+
+The **Agent** tab, in the window and on the web page, shows each thing an
+agent asks as it asks it: the questions, the picture or text they are about,
+and the answers; an `ask_each` filling in a row at a time; a flow's path
+lighting up on its graph; a test set's cases passing and failing.
+
+```bash
+dcide gui                                              # the Agent tab, or
+dcide load --http 127.0.0.1:8080 --http-activity       # http://127.0.0.1:8080/ui/#agent
+```
+
+- **Follow** keeps the newest call in view; selecting an older one stops
+  it. On the other tabs, a dot on the Agent tab and a line on the status bar
+  say something is going on. Nothing takes you away from what you are doing.
+- You only watch: stopping an agent, or approving what it does, is done in
+  the agent.
+- What it makes is yours. **Flows** lists every flow it checked, ran or
+  tested, in its latest version: **Run again** runs one on the same inputs,
+  **Run on other inputs…** lets you swap them, and **Open in Flows** puts it
+  in the editor with its inputs, sub-flows, tests and last run, to inspect,
+  change, fork and save. **Open in Ask** does the same for a question.
+- In the window, a flow that has a file opens as that file, so saving it
+  changes what the agent runs next. When both of you have changed it, the
+  window says so and overwrites nothing until you choose. The web page
+  cannot write to your project: **Download** gives you the file to put there.
+- The calls are kept in the daemon's memory, for as long as it runs or until
+  **Clear**. Runs of flows are kept in the History too. A flow the agent
+  never saved to a file, nor ran, goes with the daemon.
+- `dcide mcp --no-daemon` and `DCIDE_DAEMON=never` have no daemon to show it through.
+
 ## The window
 
 ```bash
@@ -678,6 +714,8 @@ question asked there and on the command line gets the same answer.
   **History** lists past runs, the Ask tab's included: show one, replay it
   through the flow as it is now, run it again, or compare two. On the Ask
   tab, **Make a flow** turns the questions into a flow to add branches to.
+- **Agent**: what AI agents are doing with dcide, as they do it. See
+  [Watching an agent work](#watching-an-agent-work).
 
 Ctrl+Enter runs, Esc cancels, and F1 shows help for the tab in view, with what dcide's words mean. The packages add dcide to
 the desktop's menus and "Open with" lists.
@@ -712,6 +750,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--http` (load, serve) | `DCIDE_HTTP` | none. See [Over HTTP](#over-http-the-system-one-api) |
 | `--api-key-file` | `DCIDE_API_KEY` | none: loopback addresses only |
 | `--no-web` (load, serve) | `DCIDE_WEB=0` | with `--http`, the web page at `/ui/`. See [In a browser](#in-a-browser) |
+| `--http-activity` (load, serve) | `DCIDE_HTTP_ACTIVITY=1` | off: the web page does not show what agents ask. See [Watching an agent work](#watching-an-agent-work) |
 | | `DCIDE_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/dcide`, else the cache's `dcide/run` |
 | | `HF_ENDPOINT`, `HF_TOKEN` | Hugging Face mirror and token |
 | | `DCIDE_CONFIG` | `config.json` in dcide's user config folder: the defaults `dcide models use` saves |

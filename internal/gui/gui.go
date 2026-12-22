@@ -38,6 +38,7 @@ type window struct {
 	models   *modelsView
 	settings *settingsView
 	flows    *flowsView
+	agent    *agentView
 	log      *logView
 
 	// human: the person at the window answers the questions, in a
@@ -52,6 +53,7 @@ type window struct {
 
 	statusModel *tk.TLabelWidget
 	statusRun   *tk.TLabelWidget
+	statusAgent *tk.TButtonWidget // what an agent just did, on the other tabs
 	statusWarn  *tk.TButtonWidget
 	warnings    int
 
@@ -111,6 +113,8 @@ func Run(args []string, app session.App) error {
 	}
 	w.watchModel()
 	w.refreshStatus()
+	w.agent.feed.follow(w.prefs.Socket)
+	defer w.agent.feed.stop()
 	// Tk errors are collected, not raised: show them rather than lose them.
 	_, _ = tk.NewTicker(500*time.Millisecond, func() {
 		if tk.Error != nil {
@@ -173,12 +177,16 @@ func (w *window) build() {
 	w.models = newModelsView(w, w.nb.Window)
 	w.settings = newSettingsView(w, w.nb.Window)
 	w.flows = newFlowsView(w, w.nb.Window)
+	w.agent = newAgentView(w, w.nb.Window)
 	for _, v := range w.views() {
 		w.nb.Add(v.frame, tk.Txt(" "+v.name+" "), tk.Underline(1))
 	}
 	tk.Bind(w.nb, "<<NotebookTabChanged>>", tk.Command(func() {
-		if w.current() == w.models.frame.String() {
+		switch w.current() {
+		case w.models.frame.String():
 			w.models.refresh(false)
+		case w.agent.frame.String():
+			w.agentSeen()
 		}
 	}))
 
@@ -186,10 +194,14 @@ func (w *window) build() {
 	bar := tk.TFrame()
 	w.statusModel = label(bar.Window, "", "")
 	w.statusRun = label(bar.Window, "", "Muted")
+	w.statusAgent = bar.TButton(tk.Txt(""), tk.Style("Toolbutton"), tk.Command(func() { w.selectView(w.agent.frame) }))
+	tip(w.statusAgent, "what an AI agent is doing with dcide: click to watch it")
 	w.statusWarn = bar.TButton(tk.Txt("Log"), tk.Command(func() { w.log.toggle(body) }))
 	tk.Grid(w.statusModel, tk.Row(0), tk.Column(0), tk.Sticky("w"), tk.Padx("2m"))
 	tk.Grid(w.statusRun, tk.Row(0), tk.Column(1), tk.Sticky("w"), tk.Padx("2m"))
-	tk.Grid(w.statusWarn, tk.Row(0), tk.Column(2), tk.Sticky("e"), tk.Padx("1m"), tk.Pady("0.5m"))
+	tk.Grid(w.statusAgent, tk.Row(0), tk.Column(2), tk.Sticky("e"), tk.Padx("1m"))
+	tk.GridRemove(w.statusAgent.Window)
+	tk.Grid(w.statusWarn, tk.Row(0), tk.Column(3), tk.Sticky("e"), tk.Padx("1m"), tk.Pady("0.5m"))
 	tk.GridColumnConfigure(bar, 1, tk.Weight(1))
 
 	tk.Grid(body, tk.Row(0), tk.Column(0), tk.Sticky("news"), tk.Padx("1m"), tk.Pady("1m"))
@@ -310,7 +322,7 @@ Ctrl+S          save the answer
 Ctrl+Shift+O    open a saved ask or batch
 Ctrl+Shift+S    save the ask (on the Batch tab: the batch)
 Ctrl+Shift+C    copy the question as a dcide command
-Ctrl+1 … 6      Ask, Flows, Batch, Transcribe, Models, Settings
+Ctrl+1 … 7      Ask, Flows, Batch, Transcribe, Models, Settings, Agent
 Ctrl+L          show or hide the log
 Ctrl+Q          quit
 F1              help on the tab shown

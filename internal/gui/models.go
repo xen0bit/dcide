@@ -43,6 +43,7 @@ type modelsView struct {
 	idle        *tk.TEntryWidget
 	concurrent  *tk.TSpinboxWidget
 	httpAddr    *tk.TEntryWidget
+	activity    *tk.TCheckbuttonWidget
 	loadBtn     *tk.TButtonWidget
 	unloadBtn   *tk.TButtonWidget
 	force       *tk.TCheckbuttonWidget
@@ -170,6 +171,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 	m.idle = f.TEntry(tk.Width(7), tk.Textvariable(""))
 	m.concurrent = f.TSpinbox(tk.From(1), tk.To(64), tk.Width(5), tk.Textvariable("4"))
 	m.httpAddr = f.TEntry(tk.Width(16), tk.Textvariable(os.Getenv("DCIDE_HTTP")))
+	m.activity = f.TCheckbutton(tk.Txt("agents' work"), tk.Variable(false), tk.Command(func() {}))
 	fields := []struct {
 		text string
 		w    tk.Widget
@@ -182,6 +184,7 @@ func newModelsView(w *window, parent *tk.Window) *modelsView {
 		{"Unload when idle for", m.idle, "--idle-timeout, e.g. 30m or 2h (empty: never)"},
 		{"Requests at once", m.concurrent, "--max-concurrent: read and answered at once; the model itself runs one at a time"},
 		{"Serve HTTP on", m.httpAddr, "--http: also serve the System One API (POST /v1/systemone, as llama-server) on this address, e.g. 127.0.0.1:8080 (empty: none). Beyond 127.0.0.1 it needs DCIDE_API_KEY set"},
+		{"Its page shows", m.activity, "--http-activity: with Serve HTTP on, let the web page's Agent tab show what agents ask over MCP, as they do, to anyone who may use the page. This window's Agent tab needs no setting"},
 	}
 	for i, fd := range fields {
 		tk.Grid(label(f, fd.text, "Muted"), tk.Row(i/2), tk.Column((i%2)*2), tk.Sticky("w"), tk.Padx("0 1m"))
@@ -655,6 +658,9 @@ func (m *modelsView) serveArgs() ([]string, error) {
 			return nil, err
 		}
 		args = append(args, "--http", s)
+		if checked(m.activity.Variable()) {
+			args = append(args, "--http-activity")
+		}
 	}
 	p := m.w.prefs
 	for _, kv := range [][2]string{{"model-dir", p.ModelDir}, {"cache-dir", p.CacheDir}, {"ort-lib", p.ORTLib}, {"asr-dir", p.ASRDir}, {"asr-device", p.ASRDevice}, {"language", p.Language}, {"socket", p.Socket}} {
