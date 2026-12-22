@@ -44,6 +44,7 @@ func (h *Handler) info(w http.ResponseWriter, _ *http.Request) {
 		"public":         h.o.Public,
 		"load":           h.o.Model.Load != nil,
 		"converters":     h.o.Converters,
+		"activity":       h.o.Model.Activity != nil,
 		"max_body":       h.o.MaxBody,
 		"question_kinds": questionKinds,
 		"node_kinds":     nodeKinds,
@@ -51,7 +52,7 @@ func (h *Handler) info(w http.ResponseWriter, _ *http.Request) {
 		"devices":        devices,
 		"node":           map[string]any{"width": flow.NodeWidth, "height": flow.NodeHeight, "port_top": portTop, "port_row": portRow, "colors": flow.KindColor},
 		"help": map[string]string{
-			"ask": helptext.Ask, "flows": helptext.Flows, "batch": helptext.WebBatch,
+			"ask": helptext.Ask, "flows": helptext.Flows, "agent": helptext.WebAgent, "batch": helptext.WebBatch,
 			"transcribe": helptext.Transcribe, "models": helptext.WebModels, "settings": helptext.WebSettings,
 			"glossary": helptext.Glossary,
 		},

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
@@ -71,6 +72,8 @@ type MCPModel struct {
 	Status func() Status
 	// Model is the loaded model's name.
 	Model func() string
+	// Activity is told what agents ask, for the window and the web page.
+	Activity activity.Sink
 }
 
 // ErrRunning is Serve finding another daemon holding the lock.
@@ -104,7 +107,9 @@ type server struct {
 	// webUI is the web page's handler, closed when the daemon stops.
 	webUI http.Handler
 	// scrub takes this machine's folders out of what HTTP clients are told.
-	scrub    *scrubber
+	scrub *scrubber
+	// activity is what agents have done over MCP lately.
+	activity *activity.Feed
 	stop     chan string // why to stop
 	sem      chan struct{}
 	waiting  atomic.Int64 // HTTP requests waiting for sem
@@ -189,6 +194,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	s := &server{
 		cfg: cfg, started: time.Now(), state: StateLoading,
 		ready: make(chan struct{}), stop: make(chan string, 1), sem: make(chan struct{}, cfg.MaxConcurrent),
+		activity: activity.NewFeed(),
 	}
 	if cfg.OpenASR != nil {
 		s.speech = &engine.Speech{Open: func(ctx context.Context) (engine.Transcriber, error) {
@@ -208,6 +214,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("POST /v1/ask", s.handleAsk)
 	mux.HandleFunc("POST /v1/unload", s.handleUnload)
+	s.activityRoutes(mux)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -299,7 +306,9 @@ wait:
 	s.logf("unloading: %s", why)
 	s.setState(StateStopping, "")
 	cancelLoad()
-	// Shutdown stops accepting and waits for the requests in flight.
+	// Shutdown stops accepting and waits for the requests in flight: the
+	// questions being answered, but not whoever watches agents work.
+	s.activity.Close()
 	_ = srv.Shutdown(context.Background())
 	if web != nil {
 		_ = web.Shutdown(context.Background())
@@ -392,6 +401,8 @@ func (s *server) status() Status {
 		Requests: s.requests.Load(), InFlight: s.inFlight.Load(), Paths: s.cfg.Paths, HTTP: s.httpAddr,
 		MCP: s.httpAddr != "" && s.cfg.MCP != nil,
 		Web: s.httpAddr != "" && s.cfg.Web != nil,
+
+		WebActivity: s.httpAddr != "" && s.cfg.Web != nil && s.cfg.HTTP.Activity,
 	}
 	if s.cfg.IdleTimeout > 0 {
 		st.IdleTimeout = s.cfg.IdleTimeout.String()

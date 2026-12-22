@@ -62,8 +62,22 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	})
 }
 
-// stream makes a request and hands a successful answer's body to read.
+// statusError is an answer that is not the daemon's own error: another
+// version's, without the endpoint asked.
+type statusError struct {
+	code   int
+	status string
+}
+
+func (e *statusError) Error() string { return "the dcide daemon answered " + e.status }
+
+// stream makes a request and hands a successful answer's JSON to read.
 func (c *Client) stream(ctx context.Context, method, path string, body any, read func(*json.Decoder) error) error {
+	return c.request(ctx, method, path, body, func(r io.Reader) error { return read(json.NewDecoder(r)) })
+}
+
+// request makes a request and hands a successful answer's body to read.
+func (c *Client) request(ctx context.Context, method, path string, body any, read func(io.Reader) error) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -95,11 +109,11 @@ func (c *Client) stream(ctx context.Context, method, path string, body any, read
 	if resp.StatusCode >= 300 {
 		var eb errorBody
 		if err := json.NewDecoder(resp.Body).Decode(&eb); err != nil || eb.Error == nil {
-			return fmt.Errorf("the dcide daemon answered %s", resp.Status)
+			return &statusError{resp.StatusCode, resp.Status}
 		}
 		return eb.Error
 	}
-	return read(json.NewDecoder(resp.Body))
+	return read(resp.Body)
 }
 
 // Status is the daemon's status, or ErrNotRunning.

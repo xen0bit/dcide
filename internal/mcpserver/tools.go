@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
@@ -34,6 +36,8 @@ const (
 type tools struct {
 	opts Options
 	log  *slog.Logger
+	// server tells this server's sessions from another's.
+	server string
 }
 
 func text(s string) []mcp.Content { return []mcp.Content{&mcp.TextContent{Text: s}} }
@@ -65,6 +69,8 @@ func addTool[In any](s *mcp.Server, t *tools, tool *mcp.Tool, h func(context.Con
 	}
 	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (res *mcp.CallToolResult, out any, err error) {
 		started := time.Now()
+		ctx, tr := t.track(ctx, req, tool.Name)
+		defer func() { tr.end(ctx, err) }()
 		defer func() {
 			level, attrs := slog.LevelInfo, []any{"tool", tool.Name, "duration", time.Since(started).Round(time.Millisecond).String()}
 			if err != nil {
@@ -378,8 +384,14 @@ func (t *tools) registerAsk(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
+		tr := trackerOf(ctx)
+		if tr != nil {
+			tr.start(activity.Call{Questions: schema, Inputs: activityInputs(sources), Items: []activity.Item{{State: activity.Running, Inputs: upto(0, len(sources))}}})
+		}
 		job := engine.Job{Questions: qs, Sources: sources, Options: a.options(), Input: in}
-		res, err := t.opts.Backend.Ask(ctx, session.Work{Job: job, Schema: schema}, progressOf(ctx, req))
+		res, err := t.opts.Backend.Ask(tr.context(ctx), session.Work{Job: job, Schema: schema}, tr.progress(progressOf(ctx, req)))
+		tr.model()
+		tr.answered(ctx, 0, res, err)
 		if err != nil {
 			return nil, err
 		}
@@ -482,11 +494,20 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 		shared = append(shared, input.Source{Name: "shared_text", Data: []byte(a.SharedTxt), Kind: input.Text})
 	}
 
+	tr := trackerOf(ctx)
 	progress := progressOf(ctx, req)
+	asking := tr.progress(progress)
 	var warn warnings
 	in, err := a.input(warn.add)
 	if err != nil {
 		return nil, err
+	}
+	if tr != nil {
+		c := activity.Call{Questions: schema, Inputs: activityInputs(append(slices.Clip(items), shared...))}
+		for i, it := range items {
+			c.Items = append(c.Items, activity.Item{I: i, Name: it.Name, State: activity.Waiting, Inputs: append([]int{i}, upto(len(items), len(items)+len(shared))...)})
+		}
+		tr.start(c)
 	}
 	results := make([]eachItem, len(items))
 	yes := make([]bool, len(items))
@@ -508,7 +529,9 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 			r := eachItem{Input: it.Name}
 			sources := append([]input.Source{it}, shared...)
 			job := engine.Job{Questions: qs, Sources: sources, Options: a.options(), Input: in}
-			res, err := t.opts.Backend.Ask(ctx, session.Work{Job: job, Schema: schema}, progress)
+			tr.running(i)
+			res, err := t.opts.Backend.Ask(ctx, session.Work{Job: job, Schema: schema}, asking)
+			tr.answered(ctx, i, res, err)
 			switch {
 			case err != nil:
 				r.Error = err.Error()
@@ -536,6 +559,7 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 		}()
 	}
 	wg.Wait()
+	tr.model()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

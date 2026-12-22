@@ -217,6 +217,11 @@ func (b *LocalBackend) Status(ctx context.Context) (any, error) {
 		how = "a model of this server's own, loaded on the first question (--no-daemon)"
 	}
 	out["mcp"] = map[string]any{"answers_with": how}
+	if b.Settings.Daemon == session.DaemonNever {
+		out["watch"] = Watch{Note: "a server with a model of its own (--no-daemon) shows its work nowhere: without it, dcide gui's Agent tab does"}
+	} else {
+		out["watch"] = WatchOf(r.Daemon)
+	}
 	if !r.Cached.CPU && !r.Cached.GPU && r.Daemon == nil {
 		out["hint"] = "the model is not downloaded yet: the first question downloads about 2 GB, which can take minutes. `dcide fetch` in a terminal gets it ahead of time."
 	}
