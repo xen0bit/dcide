@@ -795,3 +795,48 @@ func TestBatchItemCap(t *testing.T) {
 		t.Errorf("three items past a cap of two: %d %s", resp.StatusCode, body)
 	}
 }
+
+// TestMediaText is a document's text as the page previews it.
+func TestMediaText(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	doc, err := os.ReadFile(filepath.Join("..", "flow", "examples", "grade-memo", "memos", "move-to-annual.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := upload(t, srv, "memo.docx", doc)
+	resp, body := get(t, srv, "/ui/api/media/"+m["id"].(string)+"/text")
+	var got struct {
+		Text string `json:"text"`
+		Cut  bool   `json:"cut"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &got) != nil || !strings.Contains(got.Text, "annual") || got.Cut {
+		t.Errorf("text: %d %.300s", resp.StatusCode, body)
+	}
+	m = upload(t, srv, "broken.docx", []byte("not a zip"))
+	if resp, body := get(t, srv, "/ui/api/media/"+m["id"].(string)+"/text"); resp.StatusCode != http.StatusUnprocessableEntity || strings.Contains(string(body), "dcide-web-") {
+		t.Errorf("broken: %d %s", resp.StatusCode, body)
+	}
+	m = upload(t, srv, "note.txt", []byte("hello"))
+	if resp, _ := get(t, srv, "/ui/api/media/"+m["id"].(string)+"/text"); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("not a document: %d", resp.StatusCode)
+	}
+	if resp, _ := get(t, srv, "/ui/api/media/nope/text"); resp.StatusCode != http.StatusGone {
+		t.Errorf("gone: %d", resp.StatusCode)
+	}
+}
+
+// TestFlowRunItem runs a node that reads "item" over an upload, in a batch.
+func TestFlowRunItem(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	m := upload(t, srv, "mail.txt", []byte("yes refund"))
+	f := json.RawMessage(strings.Replace(triage, `"kind": "ask",`, `"kind": "ask", "inputs": ["item"],`, 1))
+	_, body := post(t, srv, "flows/run", map[string]any{"flow": f, "batch": "b1", "inputs": []map[string]any{{"name": "mail.txt", "media": m["id"], "item": true}}})
+	ls := lines(t, body)
+	var run flow.Run
+	if err := json.Unmarshal(ls[len(ls)-1]["run"], &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Error != "" || run.Ending != "refund" || run.Batch != "b1" || !run.Inputs[0].Item {
+		t.Errorf("run: %s", body)
+	}
+}

@@ -26,7 +26,13 @@ func (v *flowsView) canvas(f *tk.Window) {
 	tip(v.status, "what would stop the flow running; click to go to it")
 	tk.Grid(v.title, tk.Row(0), tk.Column(0), tk.Sticky("w"))
 	tk.Grid(v.status, tk.Row(0), tk.Column(1), tk.Sticky("w"), tk.Padx("2m"))
-	tk.GridColumnConfigure(head, 1, tk.Weight(1))
+	// A run's progress is beside the title, one line of a row whose height
+	// it does not change: the graph stays put as runs begin and end.
+	v.meter = newMeterBar(head.Window, 120)
+	v.meter.text.Configure(tk.Wraplength(0))
+	tk.Grid(v.meter.frame, tk.Row(0), tk.Column(2), tk.Sticky("we"))
+	tk.GridRemove(v.meter.frame.Window)
+	tk.GridColumnConfigure(head, 2, tk.Weight(1))
 	tk.Grid(head, tk.Row(0), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"))
 	var sx, sy *tk.TScrollbarWidget
 	v.c = f.Canvas(tk.Background(pal.field), tk.Highlightthickness(0),
@@ -140,6 +146,10 @@ func (v *flowsView) draw() {
 	c := v.c
 	c.Delete("all")
 	z := v.zoom
+	if names := v.f.NamesFiles(); names != v.namesFiles {
+		v.namesFiles = names
+		v.in.defaultMode(!names)
+	}
 	issues := v.f.Check()
 	v.bad = map[string]bool{}
 	errs, warns := 0, 0
@@ -436,6 +446,9 @@ func (v *flowsView) selectNode(id string) {
 	}
 	v.sel = id
 	v.showInspector()
+	if id != "" {
+		v.side.Select(v.insp)
+	}
 	v.draw()
 }
 

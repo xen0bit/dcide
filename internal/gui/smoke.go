@@ -129,7 +129,6 @@ func (w *window) runSmoke(scenario, shots string) {
 		for _, f := range files {
 			w.ask.addFile(f)
 		}
-		w.ask.in.mode.Configure(tk.Textvariable(modeEach))
 		w.ask.loadExample(example{Schema: `{"round": {"type": "noul", "instructions": "Is there a circle in the picture?"}, "colour": {"type": "choice", "instructions": "Main colour?", "criteria": {"red": null, "green": null, "blue": null, "other": null}}}`})
 		start = w.ask.run
 		done = func() (bool, error) { return w.ask.cancelRun == nil && len(w.ask.perFile) == len(files), nil }
@@ -217,7 +216,7 @@ func (w *window) runSmoke(scenario, shots string) {
 				fmt.Println(r.Text)
 			}
 		}
-	case "flow", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
+	case "flow", "floweach", "flowprogress", "flowtests", "flowedit", "flowfork", "makeflow", "answer":
 		view = w.viewIndex(w.flows.frame)
 		start, done, report = w.flowSmoke(name, arg)
 	default:

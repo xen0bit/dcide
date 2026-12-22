@@ -562,3 +562,13 @@ func firstNonEmpty(s ...string) string {
 // IsDocument reports whether a file is a document read as its text: a
 // Word, PowerPoint or Excel file, an email, a PDF.
 func IsDocument(path string) bool { return docs.Is(path) }
+
+// DocumentText is the text the document at path is asked about as.
+func DocumentText(ctx context.Context, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	text, err := docs.Text(ctx, path, b)
+	return strings.TrimRight(text, "\r\n"), err
+}

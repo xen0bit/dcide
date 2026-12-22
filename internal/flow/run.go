@@ -33,6 +33,9 @@ type Input struct {
 	// Kind is what the input is read as: auto (default), text, json,
 	// image, video or audio.
 	Kind string `json:"kind,omitempty"`
+	// Item says this is the file a run over each file is about, which ask
+	// nodes can also name as ItemName.
+	Item bool `json:"item,omitempty"`
 }
 
 // Label is the input's name.
@@ -156,6 +159,8 @@ type Run struct {
 	ForkStep int    `json:"fork_step,omitempty"`
 	// Test is the test case this run was, in a suite.
 	Test string `json:"test,omitempty"`
+	// Batch is shared by the runs made together, one for each file.
+	Batch string `json:"batch,omitempty"`
 }
 
 // PathIDs are the nodes the run passed, in order.
@@ -407,7 +412,7 @@ func (r *Runner) ask(ctx context.Context, n Node, inputs []Input) (*engine.Resul
 	}
 	req := Request{Node: n.ID, Questions: qs, Schema: compact.Bytes()}
 	for _, in := range inputs {
-		if len(n.Inputs) == 0 || containsFold(n.Inputs, in.Label()) {
+		if in.ReadBy(n.Inputs) {
 			req.Sources = append(req.Sources, in.Source())
 		}
 	}

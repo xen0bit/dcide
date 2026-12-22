@@ -147,6 +147,7 @@ type Summary struct {
 	Model   string    `json:"model,omitempty"`
 	Test    string    `json:"test,omitempty"`
 	Parent  string    `json:"parent,omitempty"`
+	Batch   string    `json:"batch,omitempty"`
 }
 
 // SummaryOf is a run's summary.
@@ -156,7 +157,7 @@ func SummaryOf(r *Run) Summary {
 		names[i] = in.Label()
 	}
 	return Summary{ID: r.ID, Kind: r.Kind, Name: r.Name, Path: r.Path, Started: r.Started, Outcome: r.Outcome(),
-		Steps: len(r.Steps), Inputs: strings.Join(names, ", "), Model: r.Model, Test: r.Test, Parent: r.Parent}
+		Steps: len(r.Steps), Inputs: strings.Join(names, ", "), Model: r.Model, Test: r.Test, Parent: r.Parent, Batch: r.Batch}
 }
 
 // List is the runs, newest first, that keep says to (nil: all), at most
@@ -205,6 +206,11 @@ func OfFlow(path, name string) func(Summary) bool {
 		}
 		return s.Name == name && s.Path == ""
 	}
+}
+
+// InBatch keeps the runs made together as batch, one for each file.
+func InBatch(batch string) func(Summary) bool {
+	return func(s Summary) bool { return batch != "" && s.Batch == batch }
 }
 
 func (h History) reportPath(suite string) string {

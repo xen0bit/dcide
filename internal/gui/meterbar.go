@@ -107,7 +107,7 @@ func (m *meterBar) spin(on bool) {
 	m.spinning = on
 	if on {
 		m.bar.Configure(tk.Mode("indeterminate"))
-		m.bar.Start(15)
+		m.bar.Start(15 * time.Millisecond)
 		return
 	}
 	m.bar.Stop()

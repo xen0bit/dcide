@@ -222,7 +222,7 @@ func (v *flowsView) askBody(f *tk.Window, n *flow.Node) {
 		reads := g.TFrame()
 		tk.Grid(label(reads.Window, "Reads", "Muted"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
 		readsE := entry(reads.Window, strings.Join(n.Inputs, ", "), 24)
-		tip(readsE, "the names of the inputs this node asks about, comma-separated (a file's name, or text); empty: every input. The model reads one text at a time, so a flow over two texts asks about each in its own node.")
+		tip(readsE, "the names of the inputs this node asks about, comma-separated (a file's name, item for the file of a run over each, or text); empty: every input. The model reads one text at a time, so a flow over two texts asks about each in its own node.")
 		tk.Grid(readsE, tk.Row(0), tk.Column(1), tk.Sticky("we"), tk.Padx("1m"))
 		tk.Grid(label(reads.Window, "(empty: all inputs)", "Muted"), tk.Row(0), tk.Column(2), tk.Sticky("w"))
 		tk.GridColumnConfigure(reads, 1, tk.Weight(1))

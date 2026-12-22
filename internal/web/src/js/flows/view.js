@@ -11,12 +11,15 @@ import { Inputs, Picture } from "../inputs.js";
 import { parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
 import { ProgressBar } from "../progress.js";
+import { EachChart } from "./chart.js";
+import { eachRecords, namesFiles, textClash } from "./each.js";
 import { Graph } from "./graph.js";
 import { Inspector, kindLabel } from "./inspector.js";
 import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflowNames } from "./model.js";
-import { HistoryPane, RunPane, TestsPane, toWire } from "./runs.js";
+import { HistoryPane, outcome, RunPane, TestsPane, toWire } from "./runs.js";
 
 const UNDO = 100;
+const AGGREGATE = "Aggregate results";
 
 export class FlowsView {
     constructor() {
@@ -32,7 +35,19 @@ export class FlowsView {
             onwire: (from, port, to) => this.wire(from, port, to),
         });
         this.inspector = new Inspector(this);
-        this.inputs = new Inputs({ flow: true });
+        this.inputs = new Inputs({
+            flow: true,
+            clash: (texts) => textClash(this.flow, texts),
+            onselect: (i) => {
+                const at = this.batch.findIndex((x) => x.file && x.file === this.inputs.files[i]);
+                if (at >= 0 && at !== this.pinned) this.showItem(at);
+            },
+        });
+        // The runs over each file, as the chart shows them, and which of
+        // them the graph and the Result tab show (-1: the one running).
+        this.batch = [];
+        this.pinned = -1;
+        this.chart = new EachChart({ onpick: (i) => this.pickItem(i), onclose: () => this.closeChart() });
         this.result = new RunPane(this);
         this.tests = new TestsPane(this);
         this.history = new HistoryPane(this);
@@ -84,8 +99,13 @@ export class FlowsView {
             { name: "History", content: this.history.el },
         ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
         const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
-        const center = h("div.col.canvas", h("div.row", this.title, h("span.grow"), this.checkNote), toolbar, this.bar.el, this.graph.el, this.bottom.el);
-        this.el = h("div.view.flows", left, center, h("div.col.insp", this.inspector.el));
+        const center = h("div.col.canvas", h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        this.side = tabs([
+            { name: "Flow", content: this.inspector.el },
+            { name: AGGREGATE, content: this.chart.el },
+        ], { small: true });
+        this.el = h("div.view.flows", left, center, h("div.col.insp", this.side.el));
+        this.closeChart();
         this.checkSoon = debounce(() => this.runCheck(), 300);
         this.commitSoon = debounce(() => this.commit(), 400);
         this.el.addEventListener("keydown", (e) => this.key(e));
@@ -157,6 +177,9 @@ export class FlowsView {
         this.graph.litProb = new Map();
         this.graph.selected = "";
         this.result.clear();
+        this.closeChart();
+        this.inputs.clearAnswers();
+        this.inputs.eachChosen = false;
         localStorage.setItem("dcide.flow", f.name);
         this.draw();
         this.unfitted = true;
@@ -357,6 +380,7 @@ export class FlowsView {
         this.graph.selected = id || "";
         this.draw();
         this.inspector.show(this.graph.selected);
+        if (id) this.side.select("Flow");
     }
 
     /* edited is called after any change to the flow: it is kept for undo
@@ -413,12 +437,16 @@ export class FlowsView {
         for (const i of this.check.issues || []) if (i.node && (!i.warning || !issues.has(i.node))) issues.set(i.node, i.warning ? "warning" : "error");
         this.graph.issues = issues;
         this.draw();
+        this.inputs.defaultEach(!namesFiles(this.flow));
         const errs = (this.check.issues || []).filter((i) => !i.warning).length;
         const warns = (this.check.issues || []).length - errs;
         this.checkNote.textContent = errs ? `✗ ${errs} problem${errs === 1 ? "" : "s"} stop it running` : warns ? `✓ runs · ${warns} warning${warns === 1 ? "" : "s"}` : "✓ runs";
         this.checkNote.className = errs ? "checknote error" : "checknote ok";
         this.checkNote.title = (this.check.issues || []).map((i) => `${i.node ? `${i.node}: ` : ""}${i.message}`).join("\n");
-        this.checkNote.onclick = () => this.select("");
+        this.checkNote.onclick = () => {
+            this.select("");
+            this.side.select("Flow");
+        };
         if (this.graph.selected) this.inspector.showIssues();
         else this.inspector.show("");
     }
@@ -525,7 +553,7 @@ export class FlowsView {
             if (i.blob) {
                 const f = await store.getBlob(i.blob);
                 if (!f) throw new Error(`${i.name || i.path} is no longer kept in this browser`);
-                out.push({ name: i.name || i.path, media: await id(f, i.name || i.path), kind: i.kind });
+                out.push({ name: i.name || i.path, media: await id(f, i.name || i.path), kind: i.kind, item: i.item });
             } else if (i.path) throw new Error(`${i.path} is a file this browser does not have: open the flow again with its files`);
             else out.push({ name: i.name || "text", text: i.text ?? "", kind: i.kind });
         }
@@ -567,75 +595,51 @@ export class FlowsView {
     }
 
     run() {
-        return this.runScript(null, null, "");
+        return this.inputs.eachMode() ? this.runEach() : this.runScript(null, null, "");
     }
 
-    /* runScript runs the flow over records (null: the Inputs list),
-     * replaying script first: a fork, or a replay of parent. */
-    async runScript(script, records, parent) {
-        if (this.ctl) return;
+    /* ready checks the flow runs, and its inputs when they are the Inputs
+     * list's; it says what is wrong when not. */
+    async ready(inputs = true) {
         this.commit();
         await this.runCheck();
         if (!this.check?.runs) {
             const first = (this.check?.issues || []).find((i) => !i.warning);
             if (first?.node) this.select(first.node);
-            return status(`The flow does not run yet: ${first?.message || "see its checks"}`);
+            status(`The flow does not run yet: ${first?.message || "see its checks"}`);
+            return false;
         }
+        const msg = inputs ? this.inputs.check() : "";
+        if (msg) {
+            this.showPane("Inputs");
+            status(msg);
+        }
+        return !msg;
+    }
+
+    /* runScript runs the flow over records (null: the Inputs list, all of
+     * it together), replaying script first: a fork, or a replay of parent. */
+    async runScript(script, records, parent) {
+        if (this.ctl || !(await this.ready(!records))) return;
         if (!records) {
-            const msg = this.inputs.check();
-            if (msg) {
-                this.showPane("Inputs");
-                return status(msg);
-            }
             await this.inputs.ready();
             records = await this.inputs.record();
+            // One file is each file: a node can call it the item.
+            if (this.inputs.files.length === 1) [records] = eachRecords(records);
+            this.closeChart();
+            this.inputs.clearAnswers();
         }
         if (!records.length) {
             this.showPane("Inputs");
             return status("Add the inputs to run the flow over: files, or text");
         }
-        this.ctl = new AbortController();
-        this.busy(true);
-        this.lastInputs = records;
-        this.result.start(records);
+        this.begin(records);
         this.showPane("Result");
-        this.graph.lit = [];
-        this.graph.litProb = new Map();
-        this.draw();
-        status(`Running ${this.flow.name}…`);
-        let human = app.human ? [...(script || [])] : null;
         let run = null;
         try {
-            const base = await this.flowRequest();
-            for (;;) {
-                let pending = null;
-                await withMedia(async (id) => {
-                    const inputs = await this.apiInputs(records, id);
-                    this.result.start(records);
-                    this.graph.lit = [];
-                    await stream("flows/run", { ...base, inputs, script: human || script || undefined, human: !!human, parent: parent || undefined, fork_step: parent ? (script || []).length : undefined }, (m) => {
-                        if (m.step) this.onStep(m.step);
-                        if (m.progress) this.bar.show(m.progress);
-                        if (m.run) [run, pending] = [m.run, m.pending || null];
-                        if (m.error) throw new Error(m.error);
-                    }, this.ctl.signal);
-                });
-                if (!pending) break;
-                if (!this.flow.nodes.some((n) => n.id === pending.node)) throw new Error(`answering a sub-flow's questions yourself is not supported here: ${pending.node} is in a sub-flow`);
-                const answers = await answerDialog(`Answer: ${pending.title || pending.node}`, `You answer for the ${pending.node} node (I answer); the run goes on from your answers.${pending.inputs?.length ? ` It reads ${pending.inputs.join(", ")}.` : ""}`, this.flow.nodes.find((n) => n.id === pending.node).questions, { about: pending.about });
-                if (!answers) {
-                    run.error = "not answered: the question dialog was closed";
-                    run.stopped = true;
-                    break;
-                }
-                human = [...run.steps, { node: pending.node, kind: "ask", answers: toPlain(answers), edited: true }];
-            }
-            if (human && run) for (const s of run.steps) if (s.kind === "ask" && s.replayed) s.replayed = false;
-            run.inputs = records;
-            await store.keepRun(run);
+            run = await this.runOne(await this.flowRequest(), script, records, { parent });
             this.result.show(run);
             this.light(run, 0);
-            this.history.refresh();
             if (run.error) {
                 status(`${this.flow.name} stopped: ${run.error}`);
                 if (!run.stopped) error(`flow ${this.flow.name}: ${run.error}`);
@@ -650,12 +654,196 @@ export class FlowsView {
                 else warn(e.message);
             }
         } finally {
-            this.ctl = null;
-            this.busy(false);
-            this.graph.running = "";
-            this.draw();
-            app.refreshStatus?.();
+            this.finish();
         }
+    }
+
+    begin(records) {
+        this.ctl = new AbortController();
+        this.busy(true);
+        status(`Running ${this.flow.name}…`);
+        this.pinned = -1;
+        this.chart.select(-1);
+        this.follow(records);
+    }
+
+    /* follow clears the graph and the Result tab for a run beginning. */
+    follow(records) {
+        this.lastInputs = records;
+        this.result.start(records);
+        this.graph.lit = [];
+        this.graph.litProb = new Map();
+        this.graph.running = "";
+        this.draw();
+    }
+
+    finish() {
+        this.ctl = null;
+        this.busy(false);
+        this.graph.running = "";
+        this.draw();
+        this.history.refresh();
+        app.refreshStatus?.();
+    }
+
+    /* runOne is one run over records, kept in the history: base is what
+     * flowRequest gives. */
+    async runOne(base, script, records, { parent, batch } = {}) {
+        let human = app.human ? [...(script || [])] : null;
+        let run = null;
+        for (;;) {
+            let pending = null;
+            await withMedia(async (id) => {
+                const inputs = await this.apiInputs(records, id);
+                if (this.pinned < 0) this.follow(records);
+                await stream("flows/run", { ...base, inputs, script: human || script || undefined, human: !!human, parent: parent || undefined, fork_step: parent ? (script || []).length : undefined, batch }, (m) => {
+                    if (m.step && this.pinned < 0) this.onStep(m.step);
+                    if (m.progress) this.bar.show(m.progress);
+                    if (m.run) [run, pending] = [m.run, m.pending || null];
+                    if (m.error) throw new Error(m.error);
+                }, this.ctl.signal);
+            });
+            if (!pending) break;
+            if (!this.flow.nodes.some((n) => n.id === pending.node)) throw new Error(`answering a sub-flow's questions yourself is not supported here: ${pending.node} is in a sub-flow`);
+            const answers = await answerDialog(`Answer: ${pending.title || pending.node}`, `You answer for the ${pending.node} node (I answer); the run goes on from your answers.${pending.inputs?.length ? ` It reads ${pending.inputs.join(", ")}.` : ""}`, this.flow.nodes.find((n) => n.id === pending.node).questions, { about: pending.about });
+            if (!answers) {
+                run.error = "not answered: the question dialog was closed";
+                run.stopped = true;
+                break;
+            }
+            human = [...run.steps, { node: pending.node, kind: "ask", answers: toPlain(answers), edited: true }];
+        }
+        if (!run) throw new Error("the server stopped answering");
+        if (human) for (const s of run.steps) if (s.kind === "ask" && s.replayed) s.replayed = false;
+        run.inputs = records;
+        await store.keepRun(run);
+        return run;
+    }
+
+    /* runEach runs the flow over each file in the Inputs list on its own,
+     * a bar in the chart and a line in the list as each finishes. */
+    async runEach() {
+        if (this.ctl || !(await this.ready())) return;
+        await this.inputs.ready();
+        const files = [...this.inputs.files];
+        const each = eachRecords(await this.inputs.record());
+        const batch = `${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}-${Math.random().toString(16).slice(2, 8)}`;
+        this.begin(each[0]);
+        this.inputs.clearAnswers();
+        this.batch = [];
+        this.openChart(each.length);
+        this.showPane("Inputs");
+        const began = Date.now();
+        let failed = 0, stopped = false;
+        try {
+            const base = await this.flowRequest();
+            for (let i = 0; i < each.length && !stopped; i++) {
+                const item = { name: files[i].name, file: files[i], run: null, error: "" };
+                this.bar.count(i, each.length, item.name);
+                status(`Running ${this.flow.name} over ${item.name} (${i + 1} of ${each.length})…`);
+                try {
+                    item.run = await this.runOne(base, null, each[i], { batch });
+                    item.error = item.run.stopped ? "" : item.run.error || "";
+                    stopped = !!item.run.stopped;
+                } catch (e) {
+                    if (e.name === "AbortError") throw e;
+                    item.error = e.message;
+                }
+                if (item.error) {
+                    failed++;
+                    error(`${item.name}: ${item.error}`);
+                }
+                this.addItem(item);
+            }
+        } catch (e) {
+            if (e.name === "AbortError") stopped = true;
+            else {
+                this.result.failed(e.message);
+                error(`flow: ${e.message}`);
+                failed = each.length;
+            }
+        } finally {
+            this.finish();
+        }
+        const n = this.batch.length;
+        if (n) this.chart.done();
+        else this.closeChart();
+        if (stopped && !n) this.result.failed("Stopped.");
+        if (stopped) status(`Stopped after ${n} of ${each.length} files`);
+        else status(`Ran ${this.flow.name} over ${n} files in ${((Date.now() - began) / 1000).toFixed(1)} s${failed ? `; ${failed} failed (see the log)` : ""}`);
+        if (this.pinned < 0 && n) {
+            const i = this.batch.findIndex((x) => x.file === this.inputs.selectedFile());
+            this.showItem(Math.max(i, 0));
+        }
+    }
+
+    addItem(item) {
+        this.batch.push(item);
+        this.chart.add(item);
+        const at = this.inputs.files.indexOf(item.file);
+        if (at >= 0) this.inputs.setAnswer(at, item.error ? "failed" : outcome(item.run));
+    }
+
+    /* showItem shows the run of the batch's file i: its bar, its path on
+     * the graph, its steps in the Result tab. */
+    showItem(i) {
+        const it = this.batch[i];
+        if (!it) return;
+        this.pinned = i;
+        this.chart.select(i);
+        if (it.run) {
+            this.lastInputs = it.run.inputs;
+            this.result.show(it.run);
+            this.light(it.run, 0);
+            return;
+        }
+        this.result.clear();
+        this.result.failed(`${it.name}: ${it.error}`);
+        this.graph.lit = [];
+        this.graph.litProb = new Map();
+        this.draw();
+    }
+
+    /* pickItem is a click on a bar: its run in the Result tab, and its
+     * file selected in the Inputs list, when it is still there. */
+    pickItem(i) {
+        const at = this.inputs.files.indexOf(this.batch[i].file);
+        if (at >= 0) this.inputs.selectIndex(at);
+        this.showItem(i);
+        this.showPane("Result");
+        this.bottom.el.scrollIntoView({ block: "nearest" }); // in a narrow window, where the panels stack
+    }
+
+    /* openChart shows the aggregate results of total runs, beside the
+     * graph; closeChart leaves the panel to the flow again. */
+    openChart(total) {
+        this.chart.start(this.flow, this.check?.endings, total);
+        this.side.strip.hidden = false;
+        this.side.select(AGGREGATE);
+    }
+
+    closeChart() {
+        this.chart.clear();
+        this.side.strip.hidden = true;
+        this.side.select("Flow");
+        this.batch = [];
+    }
+
+    /* showBatch shows a kept run among those made with it. */
+    async showBatch(run) {
+        if (this.ctl) return status("Wait for the run to end, or stop it");
+        const runs = (await store.all("history")).filter((r) => r.batch === run.batch).sort((a, b) => new Date(a.started) - new Date(b.started));
+        this.batch = [];
+        this.openChart(runs.length);
+        for (const r of runs) {
+            const record = r.inputs?.[0] || {};
+            const item = { name: record.name || record.path || "file", run: r, error: r.stopped ? "" : r.error || "" };
+            item.file = this.inputs.files.find((f) => f.name === item.name) || null;
+            this.batch.push(item);
+        }
+        this.chart.addAll(this.batch);
+        this.showItem(runs.findIndex((r) => r.id === run.id));
+        this.showPane("Result");
     }
 
     onStep(s) {
@@ -685,6 +873,7 @@ export class FlowsView {
 
     async copyCommand() {
         const parts = ["dcide", "flow", "run", shq(`${this.flow.name}${EXT}`)];
+        if (this.inputs.eachMode()) parts.push("--each");
         for (const i of await this.inputs.record()) parts.push(i.blob ? shq(i.name) : `--state ${shq(i.text)}`);
         const cmd = parts.join(" ");
         if (await copy(cmd)) status(`Copied: ${cmd}`);

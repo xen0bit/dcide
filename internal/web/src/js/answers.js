@@ -67,6 +67,20 @@ function interval(lo, mid, hi, range) {
     );
 }
 
+/* segmentBar is one answer as a bar: how tall (0 to 1), whether it stands
+ * out, and a label. choice is the whole video's, for its segments. */
+export function segmentBar(m, typ, { levels = 0, threshold = 0.5, choice = undefined } = {}) {
+    if (typ === "noul") {
+        const v = Number(m.noul);
+        return { v, strong: v >= threshold, label: "" };
+    }
+    if (typ === "choice" && m.choices) return { v: m.choices.length ? 1 : 0.08, strong: m.choices.length > 0, label: m.choices.join(",") };
+    if (typ === "choice") return { v: Number(m.confidence), strong: choice === undefined || (m.choice || "") === choice, label: m.choice || "" };
+    if (typ === "score") return { v: levels > 0 ? Number(m.score) / levels : 0, strong: true, label: short(m.score) };
+    const v = Number(("found" in m ? m.found : m.confidence) ?? 0);
+    return { v, strong: v >= 0.5, label: m[typ] != null && typeof m[typ] !== "object" ? String(m[typ]) : "" };
+}
+
 /* timeline draws an answer's segments along the video: each one's own
  * answer as a bar, the threshold across them for a yes or no. */
 function timeline(a, segs, threshold, onSegment) {
@@ -85,27 +99,7 @@ function timeline(a, segs, threshold, onSegment) {
     const levels = a.legend ? Object.keys(a.legend).length - 1 : 0;
     for (const m of segs) {
         const start = Number(m.start), end = Number(m.end);
-        let v = 0, strong = false, label = "";
-        if (typ === "noul") {
-            v = Number(m.noul);
-            strong = v >= threshold;
-        } else if (typ === "choice" && m.choices) {
-            strong = m.choices.length > 0;
-            v = strong ? 1 : 0.08;
-            label = m.choices.join(",");
-        } else if (typ === "choice") {
-            v = Number(m.confidence);
-            label = m.choice || "";
-            strong = label === a.choice;
-        } else if (typ === "score") {
-            v = levels > 0 ? Number(m.score) / levels : 0;
-            label = short(m.score);
-            strong = true;
-        } else {
-            v = "found" in m ? Number(m.found) : Number(m.confidence);
-            strong = v >= 0.5;
-            if (m[typ] != null) label = String(m[typ]);
-        }
+        const { v, strong, label } = segmentBar(m, typ, { levels, threshold, choice: a.choice ?? "" });
         const x0 = xOf(start), x1 = Math.max(xOf(end) - 1, x0 + 1);
         const top = height - Math.max(0, Math.min(1, v)) * (height - 4);
         const g = s("g", { class: onSegment ? "seg click" : "seg" }, s("title", `${seconds(start)}–${seconds(end)}`), s("rect", { x: x0, y: 2, width: x1 - x0, height: height - 2, class: "track" }), s("rect", { x: x0, y: top, width: x1 - x0, height: height - top, class: strong ? "fill strong" : "fill" }));

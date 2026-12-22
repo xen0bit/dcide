@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/progress"
 	"github.com/xen0bit/dcide/internal/session"
 )
 
@@ -41,27 +43,48 @@ func (v *flowsView) flowRunner(ctx context.Context) (flow.Runner, error) {
 
 // run runs the flow over the inputs tab's inputs, lighting the path as it
 // goes.
-func (v *flowsView) run() { v.runScript(nil, nil, "") }
-
-// runScript runs the flow, replaying script first (a fork or a replay of
-// parent); inputs nil are the inputs tab's.
-func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent string) {
-	if v.cancelRun != nil {
+func (v *flowsView) run() {
+	if v.in.eachMode() {
+		v.runEach()
 		return
+	}
+	v.runScript(nil, nil, "")
+}
+
+// ready reports whether the flow runs, and its inputs when they are the
+// inputs tab's; it says what is wrong when not.
+func (v *flowsView) ready(inputs bool) bool {
+	if v.cancelRun != nil {
+		return false
 	}
 	v.flushEdit()
 	if err := v.f.Err(); err != nil {
 		v.showFirstIssue()
 		v.w.statusRunf("The flow does not run yet: %v", err)
+		return false
+	}
+	if inputs {
+		if msg := v.in.check(); msg != "" {
+			v.bottom.Select(v.inTab)
+			v.w.statusRunf("%s", msg)
+			return false
+		}
+	}
+	return true
+}
+
+// runScript runs the flow, replaying script first (a fork or a replay of
+// parent); inputs nil are the inputs tab's.
+func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent string) {
+	if !v.ready(inputs == nil) {
 		return
 	}
 	if inputs == nil {
 		inputs = v.inputs()
-		if msg := v.in.check(); msg != "" {
-			v.bottom.Select(v.inTab)
-			v.w.statusRunf("%s", msg)
-			return
+		if each := flow.Each(inputs); len(each) == 1 {
+			inputs = each[0] // one file is each file: a node can call it the item
 		}
+		v.closeChart()
 	}
 	if len(inputs) == 0 {
 		v.bottom.Select(v.inTab)
@@ -74,6 +97,8 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 	ctx = v.meter.begin(ctx, "starting")
 	f := v.f.Clone()
 	path := v.path
+	v.pinned = -1
+	v.chart.selectBar(-1)
 	v.res.start(f, inputs)
 	v.bottom.Select(v.resTab)
 	v.clearLit()
@@ -84,17 +109,7 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 		var run *flow.Run
 		if err == nil {
 			r.Script = script
-			r.OnStep = func(s flow.Step) {
-				post(func() {
-					v.res.addStep(s)
-					v.lit = append(v.lit, s.Node)
-					if s.Prob != nil && s.Next != "" {
-						v.litProb[s.Node+">"+s.Next] = *s.Prob
-					}
-					v.running = s.Next
-					v.draw()
-				})
-			}
+			r.OnStep = func(s flow.Step) { post(func() { v.onStep(s) }) }
 			if path == "" {
 				r.Load = func(p string) (*flow.Flow, error) { return flow.Load(p) }
 			}
@@ -132,6 +147,209 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 			v.w.statusRunf("%s ended %s after %d steps (%.1f s)", f.Name, run.Ending, len(run.Steps), run.Seconds)
 		})
 	}()
+}
+
+// onStep shows a step of the run in view as it is taken.
+func (v *flowsView) onStep(s flow.Step) {
+	v.res.addStep(s)
+	v.lit = append(v.lit, s.Node)
+	if s.Prob != nil && s.Next != "" {
+		v.litProb[s.Node+">"+s.Next] = *s.Prob
+	}
+	v.running = s.Next
+	v.draw()
+}
+
+// runEach runs the flow over each file in the inputs tab on its own, a bar
+// in the chart and a line in the list as each finishes.
+func (v *flowsView) runEach() {
+	if !v.ready(true) {
+		return
+	}
+	each := flow.Each(v.inputs())
+	ctx, cancel := context.WithCancel(context.Background())
+	v.cancelRun = cancel
+	v.busy(true)
+	ctx = v.meter.begin(ctx, "starting")
+	f := v.f.Clone()
+	path := v.path
+	v.pinned = -1
+	v.in.clearAnswers()
+	v.res.clear()
+	v.clearLit()
+	v.openChart(f, len(each))
+	v.bottom.Select(v.inTab)
+	v.draw()
+	began := time.Now()
+	batch := flow.NewID(began)
+	go func() {
+		r, err := v.flowRunner(ctx)
+		failed := 0
+		var pace pacer
+		for i, ins := range each {
+			if err != nil || ctx.Err() != nil {
+				break
+			}
+			name := ins[0].Label()
+			progress.Count(ctx, "file", i, len(each), name)
+			post(func() {
+				v.w.statusRunf("Running %s over %s (%d of %d)…", f.Name, name, i+1, len(each))
+				if v.pinned < 0 {
+					v.res.start(f, ins)
+					v.clearLit()
+				}
+			})
+			r.OnStep = func(s flow.Step) {
+				post(func() {
+					if v.pinned < 0 {
+						v.onStep(s)
+					}
+				})
+			}
+			run := r.Run(progress.Inside(ctx), f, path, ins)
+			run.Batch = batch
+			if serr := flow.DefaultHistory().Save(run); serr != nil {
+				post(func() { v.w.warnf("the run was not kept in the history: %v", serr) })
+			}
+			if run.Stopped {
+				break
+			}
+			if run.Error != "" {
+				failed++
+			}
+			post(func() {
+				if run.Error != "" {
+					v.w.errorf("%s: %s", name, run.Error)
+				}
+				v.chart.add(eachItem{ins[0].Path, run})
+				v.setEnding(ins[0].Path, run)
+			})
+			pace.wait(ctx)
+		}
+		post(func() {
+			stopped := ctx.Err() != nil
+			v.cancelRun = nil
+			cancel()
+			v.busy(false)
+			v.running = ""
+			v.w.refreshStatus()
+			v.hist.refresh()
+			n := len(v.chart.items)
+			v.chart.total = n
+			v.chart.draw()
+			if n == 0 {
+				v.closeChart()
+			}
+			switch {
+			case err != nil:
+				v.res.failed(err)
+				v.bottom.Select(v.resTab)
+				v.w.errorf("flow: %v", err)
+			case stopped:
+				v.w.statusRunf("Stopped after %d of %d files", n, len(each))
+			default:
+				msg := fmt.Sprintf("Ran %s over %d files in %.1f s", f.Name, n, time.Since(began).Seconds())
+				if failed > 0 {
+					msg += fmt.Sprintf("; %d failed (see the log)", failed)
+				}
+				v.w.statusRunf("%s", msg)
+			}
+			if v.pinned < 0 && n > 0 {
+				i := 0
+				if idx := v.in.selectedIndexes(); len(idx) > 0 {
+					i = max(v.itemAt(v.in.files[idx[0]].path), 0)
+				}
+				v.showItem(i)
+			}
+			v.draw()
+		})
+	}()
+}
+
+// setEnding shows how a file's run ended beside it in the list.
+func (v *flowsView) setEnding(path string, run *flow.Run) {
+	for i, f := range v.in.files {
+		if f.path == path {
+			end := run.Outcome()
+			if run.Error != "" {
+				end = "failed"
+			}
+			v.in.setAnswer(i, end)
+		}
+	}
+}
+
+// itemAt is the chart's item for the file at path, -1 for none.
+func (v *flowsView) itemAt(path string) int {
+	return slices.IndexFunc(v.chart.items, func(it eachItem) bool { return path != "" && it.path == path })
+}
+
+// showItem shows the run over the chart's file i: its bar, its path on the
+// graph, its steps in the Result tab.
+func (v *flowsView) showItem(i int) {
+	if i < 0 || i >= len(v.chart.items) {
+		return
+	}
+	v.pinned = i
+	v.chart.selectBar(i)
+	run := v.chart.items[i].run
+	v.res.show(run)
+	v.light(run, 0)
+}
+
+// pickItem is a click on a bar: its run in the Result tab, and its file
+// selected in the inputs list, when it is still there.
+func (v *flowsView) pickItem(i int) {
+	path := v.chart.items[i].path
+	if at := slices.IndexFunc(v.in.files, func(f *inputFile) bool { return f.path == path }); at >= 0 {
+		id := v.in.tv.Children("")[at]
+		v.in.tv.Selection("set", id)
+		v.in.tv.See(id)
+	}
+	v.showItem(i)
+	v.bottom.Select(v.resTab)
+}
+
+// openChart shows the aggregate results of total runs of f, beside the
+// graph.
+func (v *flowsView) openChart(f *flow.Flow, total int) {
+	v.chart.start(f, total)
+	tcl("%s add %s", v.side, v.chart.frame)
+	v.side.Select(v.chart.frame)
+}
+
+// closeChart puts the aggregate results away, and the endings beside the
+// files.
+func (v *flowsView) closeChart() {
+	v.chart.items, v.pinned = nil, -1
+	tcl("%s hide %s", v.side, v.chart.frame)
+	v.in.clearAnswers()
+}
+
+// showBatch shows a kept run among those made with it.
+func (v *flowsView) showBatch(run *flow.Run) {
+	h := flow.DefaultHistory()
+	list, err := h.List(flow.InBatch(run.Batch), 0)
+	if err != nil {
+		v.w.errorf("%v", err)
+		return
+	}
+	slices.SortFunc(list, func(a, b flow.Summary) int { return a.Started.Compare(b.Started) })
+	var items []eachItem
+	at := 0
+	for _, s := range list {
+		r, err := h.Load(s.ID)
+		if err != nil || len(r.Inputs) == 0 {
+			continue
+		}
+		if r.ID == run.ID {
+			at = len(items)
+		}
+		items = append(items, eachItem{r.Inputs[0].Path, r})
+	}
+	v.openChart(v.f, len(items))
+	v.chart.items = items
+	v.showItem(at)
 }
 
 func (v *flowsView) busy(on bool) {
@@ -351,7 +569,7 @@ func (p *runPane) showStep() {
 				reads = n.Inputs
 			}
 		}
-		if len(reads) > 0 && !containsStr(reads, in.Label()) {
+		if !in.ReadBy(reads) {
 			continue
 		}
 		sources = append(sources, in.Source())
@@ -555,6 +773,9 @@ func (h *historyPane) refresh() {
 		if s.Test != "" {
 			name += " (test " + s.Test + ")"
 		}
+		if s.Batch != "" {
+			name += " (each file)"
+		}
 		tag := ""
 		switch s.Outcome {
 		case "error":
@@ -604,8 +825,16 @@ func (h *historyPane) show() {
 	if run.Path != "" && run.Path != v.path && fileExists(run.Path) {
 		v.open(run.Path)
 	}
-	v.res.show(run)
-	v.light(run, 0)
+	switch {
+	case v.cancelRun != nil:
+		v.w.statusRunf("Wait for the run to end, or stop it")
+		return
+	case run.Batch != "":
+		v.showBatch(run)
+	default:
+		v.res.show(run)
+		v.light(run, 0)
+	}
 	v.bottom.Select(v.resTab)
 }
 

@@ -174,6 +174,7 @@ export class AskView {
         const files = [...this.inputs.files];
         for (let i = 0; i < files.length; i++) {
             if (this.ctl.signal.aborted) break;
+            if (!app.human) this.bar.count(i, files.length, files[i].name);
             this.why.textContent = `Asking about ${files[i].name} (${i + 1} of ${files.length})…`;
             try {
                 const res = await this.askOnce(schema, opts, media, [files[i]]);
@@ -358,6 +359,8 @@ export class AskView {
         const n = f.nodes.find((x) => x.kind === "ask");
         if (n?.questions instanceof Map) this.builder.load(n.questions);
         const missing = await this.inputs.restore(run.inputs || []);
+        this.inputs.setTogether(true); // one run read them all
+        this.inputs.check();
         if (missing.length) warn(`no longer kept in this browser: ${missing.join(", ")}`);
         const st = (run.steps || []).find((x) => x.kind === "ask");
         if (!st) return;

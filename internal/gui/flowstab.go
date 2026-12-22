@@ -36,6 +36,7 @@ type flowsView struct {
 	c *tk.CanvasWidget
 
 	insp      *tk.TFrameWidget
+	side      *tk.TNotebookWidget // insp and the aggregate results
 	inspOf    string
 	inspDirty bool // the inspector shows a node whose fields changed shape
 	// nodeIssues redraws the inspected node's problems.
@@ -81,6 +82,14 @@ type flowsView struct {
 	litStep int
 	running string // the node a live run is at
 
+	// The runs over each file, as the chart shows them, and which of them
+	// the graph and the Result tab show (-1: the one running).
+	chart  *eachChart
+	pinned int
+	// namesFiles is whether the flow's nodes name the files they read,
+	// which are then read together unless the user says otherwise.
+	namesFiles bool
+
 	cancelRun context.CancelFunc
 }
 
@@ -91,7 +100,7 @@ type portRef struct {
 }
 
 func newFlowsView(w *window, parent *tk.Window) *flowsView {
-	v := &flowsView{w: w, frame: parent.TFrame(), zoom: 1, nodeIssues: func() {}, bad: map[string]bool{}, litProb: map[string]float64{}, libPath: map[string]string{}}
+	v := &flowsView{w: w, frame: parent.TFrame(), zoom: 1, pinned: -1, nodeIssues: func() {}, bad: map[string]bool{}, litProb: map[string]float64{}, libPath: map[string]string{}}
 	f := v.frame.Window
 
 	v.toolbar(f)
@@ -106,12 +115,22 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	v.bottom = center.TNotebook()
 	v.inTab = v.bottom.TFrame()
 	v.in = newInputsPanel(w, v.inTab.Window)
-	v.in.flowMode()
+	v.in.flowMode(func(texts []flow.Input) string {
+		if v.f == nil {
+			return ""
+		}
+		return v.f.TextClash(texts)
+	})
+	v.in.onSelect = func(path string) {
+		if i := v.itemAt(path); i >= 0 && i != v.pinned {
+			v.showItem(i)
+		}
+	}
 	tk.Grid(v.in.frame, tk.Row(0), tk.Column(0), tk.Sticky("news"))
 	ib := v.inTab.TFrame(tk.Padding("1m"))
-	sample := ib.TButton(tk.Txt("Use the flow's sample inputs"), tk.Command(func() { v.loadSampleInputs() }))
+	sample := ib.TButton(tk.Txt("Use the flow's sample inputs"), tk.Style("Small.TButton"), tk.Command(func() { v.loadSampleInputs() }))
 	tip(sample, "put the inputs saved with the flow back in this list")
-	keep := ib.TButton(tk.Txt("Save as the flow's sample inputs"), tk.Command(func() { v.saveSampleInputs() }))
+	keep := ib.TButton(tk.Txt("Save as the flow's sample inputs"), tk.Style("Small.TButton"), tk.Command(func() { v.saveSampleInputs() }))
 	tip(keep, "keep these inputs in the flow file, so it opens ready to run")
 	tk.Pack(sample, tk.Side("left"), tk.Padx("0 1m"))
 	tk.Pack(keep, tk.Side("left"))
@@ -135,8 +154,15 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	}))
 	center.Add(cf.Window, tk.Weight(3))
 	center.Add(v.bottom.Window, tk.Weight(2))
-	right := pw.TFrame(tk.Padding("1m"))
-	v.insp = right
+	// The flow or its selected node; and, once run over several files,
+	// their aggregate results.
+	right := pw.TNotebook()
+	v.side = right
+	v.insp = right.TFrame(tk.Padding("1m"))
+	v.chart = newEachChart(right.Window, v.pickItem, v.closeChart)
+	right.Add(v.insp, tk.Txt(" Flow "))
+	right.Add(v.chart.frame, tk.Txt(" Aggregate results "))
+	tcl("%s hide %s", right, v.chart.frame)
 	pw.Add(left.Window, tk.Weight(0))
 	pw.Add(center.Window, tk.Weight(4))
 	pw.Add(right.Window, tk.Weight(2))
@@ -225,10 +251,6 @@ func (v *flowsView) toolbar(f *tk.Window) {
 		tcl("tk_popup %s [winfo pointerx .] [winfo pointery .]", m)
 	})
 
-	// A run's progress, under the groups, across them.
-	v.meter = newMeterBar(bar.Window, 120)
-	tk.Grid(v.meter.frame, tk.Row(1), tk.Column(0), tk.Columnspan(col+1), tk.Sticky("we"), tk.Pady("0.5m 0"))
-	tk.GridRemove(v.meter.frame.Window)
 	tk.GridColumnConfigure(bar, col, tk.Weight(1))
 	tk.Grid(bar, tk.Row(0), tk.Column(0), tk.Sticky("we"))
 }
@@ -346,6 +368,9 @@ func (v *flowsView) setFlow(f *flow.Flow, path string) {
 	v.undo, v.redo = nil, nil
 	v.clearLit()
 	v.res.clear()
+	v.closeChart()
+	v.in.modeChosen, v.namesFiles = false, f.NamesFiles()
+	v.in.defaultMode(!v.namesFiles)
 	v.showInspector()
 	v.draw()
 	tk.TclAfter(100*time.Millisecond, func() { v.fit() })
@@ -500,6 +525,7 @@ func (v *flowsView) flushEdit() {
 	if v.editing {
 		v.editing = false
 		v.stable = v.marshal()
+		v.in.check()
 	}
 }
 
@@ -581,6 +607,9 @@ func (v *flowsView) copyCommand() {
 		path = v.f.Name + ".flow.json"
 	}
 	parts := []string{"dcide", "flow", "run", shellQuote(path)}
+	if v.in.eachMode() {
+		parts = append(parts, "--each")
+	}
 	for _, in := range v.inputs() {
 		if in.Path != "" {
 			parts = append(parts, shellQuote(in.Path))
@@ -617,6 +646,7 @@ func (v *flowsView) showFirstIssue() {
 				v.selectNode(is.Node)
 			} else {
 				v.selectNode("")
+				v.side.Select(v.insp)
 			}
 			return
 		}

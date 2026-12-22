@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkSaved, clock, exportRows, folderFiles, globMatch, progressText, tsvEscape } from "../js/formats.js";
+import { checkSaved, clock, exportRows, folderFiles, globMatch, ofFiles, progressText, tsvEscape } from "../js/formats.js";
 import { parse, stringify, toPlain, fromPlain } from "../js/ojson.js";
 import { optionLines, parseOptionLines, parseSchema, schemaText, specsToSchema, newSpec, kindOf } from "../js/questions.js";
 import { buildCond, defaultCond, matchTest, parseSetLines, setLines, testsFor } from "../js/flows/conds.js";
@@ -244,5 +244,14 @@ describe("progress", () => {
         expect(progressText({ levels: [{ unit: "step", done: 2, label: "classify" }, { unit: "ask", done: 0, total: 1 }], elapsed: 2, eta: 6, scope: "step" })).toBe("step 3 (classify) · ask 1/1 · 0:02 · ~0:06 left in this step");
         expect(progressText({ levels: [{ unit: "row", done: 3, total: 3 }], elapsed: 9, eta: 0 })).toBe("row 3/3 · 0:09 · ~0:00 left");
         expect(progressText({ stage: "loading the model", elapsed: 3, eta: -1 })).toBe("loading the model · 0:03");
+    });
+
+    test("ofFiles is a file's progress as part of them all", () => {
+        const p = { levels: [{ unit: "step", done: 1 }], elapsed: 1, fraction: 0.5, eta: 1, done: true };
+        const all = ofFiles(p, { done: 1, total: 4, label: "b.txt" }, 6);
+        expect(all.fraction).toBe(0.375);
+        expect(all.done).toBeUndefined();
+        expect(progressText(all)).toBe("file 2/4 (b.txt) · step 2 · 0:06 · ~0:10 left");
+        expect(ofFiles({ fraction: -1 }, { done: 0, total: 4 }, 0)).toMatchObject({ fraction: 0, eta: -1 });
     });
 });

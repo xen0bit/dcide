@@ -353,7 +353,7 @@ func (f *Flow) Check() []Issue {
 				bad(n.ID, "add a question")
 			}
 			for _, in := range n.Inputs {
-				if len(f.Inputs) > 0 && !hasInput(f.Inputs, in) {
+				if len(f.Inputs) > 0 && !strings.EqualFold(in, ItemName) && !hasInput(f.Inputs, in) {
 					warn(n.ID, "it reads an input named %q, which the flow's sample inputs do not have", in)
 				}
 			}

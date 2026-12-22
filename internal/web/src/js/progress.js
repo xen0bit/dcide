@@ -4,7 +4,7 @@
  * clock keeps going between lines. */
 
 import { h } from "./dom.js";
-import { progressText } from "./formats.js";
+import { ofFiles, progressText } from "./formats.js";
 
 export class ProgressBar {
     constructor() {
@@ -20,20 +20,29 @@ export class ProgressBar {
     start(stage = "starting") {
         this.last = { stage, elapsed: 0, fraction: -1, eta: -1 };
         this.at = Date.now();
+        this.began = this.at;
+        this.file = null;
         this.el.hidden = false;
         this.draw();
         clearInterval(this.timer);
         this.timer = setInterval(() => this.draw(), 500);
     }
 
-    /* show takes a snapshot from the server. */
+    /* count says the work is now on file done (from 0) of total: what the
+     * server reports from here on is of that file. */
+    count(done, total, label) {
+        this.file = { done, total, label };
+        this.show({ fraction: 0 });
+    }
+
+    /* show takes a snapshot from the server. A piece of the work done is
+     * not all of it: whoever started the bar stops it. */
     show(p) {
         if (!p) return;
         if (this.el.hidden) this.start();
-        this.last = p;
         this.at = Date.now();
+        this.last = this.file ? ofFiles(p, this.file, (this.at - this.began) / 1000) : p;
         this.draw();
-        if (p.done) this.stop();
     }
 
     stop() {

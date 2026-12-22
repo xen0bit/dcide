@@ -591,6 +591,7 @@ func (a *askView) runEach(work session.Work, qs []prompt.Named) {
 	go func() {
 		asker, err := a.w.getAsker(ctx, settings)
 		failed := 0
+		var pace pacer
 		for i := 0; err == nil && i < len(jobs); i++ {
 			post(func() {
 				a.why.Configure(tk.Txt(fmt.Sprintf("Asking about %s (%d of %d)…", filepath.Base(paths[i]), i+1, len(jobs))), tk.Style("Muted.TLabel"))
@@ -626,6 +627,7 @@ func (a *askView) runEach(work session.Work, qs []prompt.Named) {
 					a.showFile(paths[i])
 				}
 			})
+			pace.wait(ctx)
 		}
 		post(func() {
 			a.cancelRun = nil

@@ -223,5 +223,5 @@ export function tabs(items, { onselect, small = false } = {}) {
         panes.append(pane);
     }
     pick(items[0].name);
-    return { el: h("div.tabs", strip, panes), select: pick, current: () => current, tab: (n) => byName.get(n)?.tab };
+    return { el: h("div.tabs", strip, panes), strip, select: pick, current: () => current, tab: (n) => byName.get(n)?.tab };
 }

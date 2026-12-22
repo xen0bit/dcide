@@ -23,6 +23,9 @@ func (w *window) viewIndex(f *tk.TFrameWidget) int {
 // flowSmoke are the Flows tab's scenarios, ARG an example's name:
 //
 //	flow       open the example, run it over its sample inputs
+//	floweach   run support-triage over each of ARG's files (comma-separated),
+//	           then click the chart's second bar
+//	flowprogress  the same, done mid-run: the screenshot shows the bar
 //	flowtests  open it, run its test set
 //	flowedit   open it, select ARG2's node (flowedit:EXAMPLE/NODE)
 //	flowfork   run it, then fork from its second step with "no" answers
@@ -53,6 +56,41 @@ func (w *window) flowSmoke(name, arg string) (start func(), done func() (bool, e
 	case "flow":
 		start = func() { open(); v.run() }
 		done, report = ran, printRun
+	case "floweach", "flowprogress":
+		files := strings.Split(arg, ",")
+		start = func() {
+			v.openExample("support-triage")
+			v.in.clear()
+			for _, f := range files {
+				v.in.add(f)
+			}
+			v.run()
+		}
+		done = func() (bool, error) { return v.cancelRun == nil && len(v.chart.items) == len(files), nil }
+		report = func() {
+			for _, g := range groupRuns(v.chart.items, v.f.Endings(), nil) {
+				fmt.Print(g.name, ":")
+				for _, b := range g.bars {
+					fmt.Printf(" %s", b.title)
+				}
+				fmt.Println()
+			}
+			tk.Update()
+			s := v.chart.spots[min(1, len(v.chart.spots)-1)]
+			tcl("event generate %s <ButtonPress-1> -x %d -y %d", v.chart.c, (s.x0+s.x1)/2, (s.y0+s.y1)/2)
+			tk.Update()
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: clicked", s.title, "| tab", tcl("%s index current", v.bottom),
+				"| selected", v.in.selectedIndexes(), "| shown", clip(v.in.textV.text(), 40), "| result", tcl("%s cget -text", v.res.head))
+			fmt.Fprintln(os.Stderr, "dcide gui: smoke: note:", tcl("%s cget -text", v.in.note))
+		}
+		if name == "flowprogress" {
+			done = func() (bool, error) { return v.meter.on && len(v.chart.items) > 0, nil }
+			report = func() {
+				tk.Update()
+				fmt.Fprintln(os.Stderr, "dcide gui: smoke: progress:", v.meter.line(), "| bar height", tk.WinfoHeight(v.meter.frame.Window), "in a row of", tcl("winfo height [winfo parent %s]", v.meter.frame), "| charts drawn in", v.chart.took, "| graph from", tcl("winfo y %s", v.c), "high", tcl("winfo height %s", v.c))
+				v.cancel()
+			}
+		}
 	case "flowfork":
 		phase := 0
 		start = func() { open(); v.run() }
