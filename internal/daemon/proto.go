@@ -146,6 +146,7 @@ const (
 	CodeModel      = "model"       // the model failed, or could not load
 	CodeStopping   = "stopping"    // the daemon is unloading
 	CodeCanceled   = "canceled"
+	CodeBusy       = "busy" // too many requests wait for the model already
 )
 
 // Error is a failed request, as the daemon reports it.

@@ -359,7 +359,7 @@ func shellJoin(args []string) string {
 	return out
 }
 
-const skillUsage = `Usage: dcide skill install [--dir DIR] [--force] [-n]
+const skillUsage = `Usage: dcide skill install [--dir DIR] [--force] [-n|--dry-run]
        dcide skill print
 
 Installs the agent skill, SKILL.md: when to reach for dcide, the shapes of

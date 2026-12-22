@@ -166,10 +166,18 @@ func run(ctx context.Context, args []string, env Env) (int, error) {
 			_, _ = fmt.Fprintf(env.Stdout, "dcide %s\n", env.Version)
 			return ExitOK, nil
 		case "help":
-			_, _ = fmt.Fprint(env.Stdout, usage)
-			if len(args) > 1 && args[1] == "flow" {
-				_, _ = fmt.Fprint(env.Stdout, "\n"+flowUsage)
+			if len(args) > 1 {
+				switch cmd := args[1]; cmd {
+				case "fetch", "transcribe", "status", "models", "load", "unload", "serve", "gui", "flow", "mcp", "skill":
+					return run(ctx, []string{cmd, "--help"}, env)
+				case "version":
+					_, _ = fmt.Fprint(env.Stdout, "Usage: dcide version\n\nPrints this dcide's version, as dcide --version does.\n")
+					return ExitOK, nil
+				default:
+					return ExitError, usagef("no command %q: dcide --help lists them", cmd)
+				}
 			}
+			_, _ = fmt.Fprint(env.Stdout, usage)
 			return ExitOK, nil
 		}
 	}
@@ -236,7 +244,7 @@ func (m *modelFlags) register(fs *pflag.FlagSet) {
 	fs.StringVar(&m.cacheDir, "cache-dir", "", "where downloads are kept (default $DCIDE_CACHE_DIR, else the user cache)")
 	fs.StringVar(&m.ortLib, "ort-lib", "", "an onnxruntime library to load instead of the pinned one")
 	fs.StringVar(&m.asrDir, "asr-dir", "", "a folder holding the speech model's ONNX files, used as is")
-	fs.StringVar(&m.asrModel, "asr-model", "", "the speech model, by name: "+strings.Join(assets.ASRVariants(), " or ")+" (default $DCIDE_ASR_MODEL, else `dcide models use`'s, else the first)")
+	fs.StringVar(&m.asrModel, "asr-model", "", "the speech model, by name: "+strings.Join(assets.ASRVariants(), " or ")+" (default $DCIDE_ASR_MODEL, else the one dcide models use saved, else the first)")
 	fs.StringVar(&m.asrDevice, "asr-device", "", "what the speech model runs on: auto (the GPU when d1 is on it), cpu, gpu, cuda or webgpu (default $DCIDE_ASR_DEVICE, else auto)")
 	fs.StringVar(&m.language, "language", "", "the language spoken, "+strings.Join(asr.Languages, ", ")+" (default $DCIDE_ASR_LANGUAGE, else detected)")
 	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")

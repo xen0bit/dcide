@@ -38,6 +38,13 @@ type serveFlags struct {
 	httpAddr, apiKeyFile string
 	httpOrigins          []string
 	httpMaxBody          int64
+
+	public, modelChanges, converters, trustProxy bool
+	maxQueue, rate                               int
+	requestTimeout                               time.Duration
+	maxMedia                                     int64
+
+	logFormat, logLevel string
 }
 
 func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
@@ -50,12 +57,22 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 	fs.DurationVar(&f.idleTimeout, "idle-timeout", 0, "unload after this long without a question, e.g. 30m (default: never)")
 	fs.IntVar(&f.maxConcurrent, "max-concurrent", 4, "requests read and answered at once; the model itself runs one at a time")
 	fs.StringVar(&f.socket, "socket", "", "the socket to listen on (default $DCIDE_SOCKET, else the runtime folder)")
-	fs.StringVar(&f.httpAddr, "http", "", "also serve the System One API (POST /v1/systemone, as llama-server) on this address, e.g. 127.0.0.1:8080 (default $DCIDE_HTTP; none)")
-	fs.StringVar(&f.apiKeyFile, "api-key-file", "", "a file of API keys, one a line, that HTTP requests must carry as Authorization: Bearer KEY (else $DCIDE_API_KEY, comma-separated); needed beyond 127.0.0.1")
+	fs.StringVar(&f.httpAddr, "http", "", "also serve over HTTP on this address, e.g. 127.0.0.1:8080: the System One API (POST /v1/systemone), the web page at /ui/, and MCP with --mcp (default $DCIDE_HTTP; none)")
+	fs.StringVar(&f.apiKeyFile, "api-key-file", "", "a file of API keys, one a line, that HTTP requests must carry as Authorization: Bearer KEY (else $DCIDE_API_KEY, comma-separated); needed beyond 127.0.0.1 unless --http-public")
 	fs.StringSliceVar(&f.httpOrigins, "http-allow-origin", nil, "a web page's origin allowed to call the HTTP API, e.g. https://app.example (repeat; * is any)")
 	fs.BoolVar(&f.mcp, "mcp", false, "with --http, also serve dcide's MCP tools (dcide mcp) at /mcp, for agents elsewhere; behind the same API keys")
 	fs.BoolVar(&f.noWeb, "no-web", false, "with --http, leave out the web page served at /ui/ (default $DCIDE_WEB=0 leaves it out too)")
 	fs.Int64Var(&f.httpMaxBody, "http-max-body", daemon.DefaultMaxBody>>20, "the largest HTTP request taken, in MiB")
+	fs.BoolVar(&f.public, "http-public", false, "let anyone who can reach --http ask the model, without an API key (keys, if set, then skip the rate limit; MCP still needs one)")
+	fs.BoolVar(&f.modelChanges, "http-allow-model-changes", false, "let the web page load (and download) another model in place of this one, and requests download the speech model (default $DCIDE_HTTP_MODEL_CHANGES; off)")
+	fs.BoolVar(&f.converters, "http-allow-converters", false, "let HTTP requests' PDFs and old Office files be read by pdftotext and LibreOffice (default: refused)")
+	fs.IntVar(&f.maxQueue, "http-max-queue", daemon.DefaultMaxQueue, "HTTP requests that may wait for the model; more are refused with 503 (0: no bound)")
+	fs.DurationVar(&f.requestTimeout, "http-request-timeout", 0, "the longest one HTTP request may take, e.g. 5m (default: 10m with --http-public, else none)")
+	fs.IntVar(&f.rate, "http-rate", daemon.DefaultPublicRate, "with --http-public, requests a minute each address may make to ask or upload without a key (0: no bound)")
+	fs.BoolVar(&f.trustProxy, "http-trust-proxy", false, "read the client's address from X-Forwarded-For, as a reverse proxy in front sets it")
+	fs.Int64Var(&f.maxMedia, "http-max-media", 4096, "the web page's uploaded files kept at once, in MiB (least recently used go first)")
+	fs.StringVar(&f.logFormat, "log-format", "text", "the daemon's log: text (key=value) or json, a line an event")
+	fs.StringVar(&f.logLevel, "log-level", "info", "debug, info, warn or error (debug adds the page's files and /health)")
 	fs.BoolVarP(&f.help, "help", "h", false, "show this help")
 	return fs, f
 }
@@ -64,47 +81,88 @@ const loadUsage = `Usage: dcide load [flags]
 
 Loads the decision model (d1-2B unless --model names another) into a
 background process that keeps it, so later dcide calls skip loading it.
-They use it on their own; --no-daemon opts a call out.
-'dcide unload' frees it. The model stays loaded until then, unless
---idle-timeout says otherwise. --http 127.0.0.1:8080 also serves it as a
-System One API, POST /v1/systemone, and a web page at /ui/ for asking it
-in a browser (see dcide serve --help).
+They use it on their own; --no-daemon opts a call out. 'dcide unload'
+frees it. The model stays loaded until then, unless --idle-timeout says
+otherwise.
+
+  dcide load --http 127.0.0.1:8080
+      also serves it over HTTP: the System One API (POST /v1/systemone),
+      and a web page at http://127.0.0.1:8080/ui/ for asking it in a
+      browser; --mcp adds MCP at /mcp. dcide serve --help says more.
+
+--foreground runs it in this terminal instead, as dcide serve does.
 
 `
 
 const serveUsage = `Usage: dcide serve [flags]
 
 Runs the process 'dcide load' starts, in the foreground: for systemd,
-launchd, or a terminal. SIGINT or SIGTERM, or 'dcide unload', unloads it.
+launchd, a container, or a terminal. SIGINT or SIGTERM, or 'dcide
+unload', unloads it.
 
---http ADDR also serves the System One API over HTTP, as llama-server does
-for decision models: POST /v1/systemone, GET /v1/models, GET /health. The
-TypeSafe SDKs reach it with TYPESAFE_BASE_URL=http://ADDR. Beyond
-127.0.0.1 it needs an API key (DCIDE_API_KEY or --api-key-file), sent as
-Authorization: Bearer KEY.
+Over HTTP (--http ADDR):
+  POST /v1/systemone   the System One API, as llama-server serves it for
+                       decision models; the TypeSafe SDKs reach it with
+                       TYPESAFE_BASE_URL=http://ADDR
+  POST /v1/flows/run   {"flow": FLOW, "inputs": [{"text": ...} or {"data":
+                       BASE64, "kind": "image"}], "subflows": {...}} runs a
+                       flow (dcide help flow) and answers with the run
+  GET  /v1/models, /v1/status, /health
+  /ui/                 a web page doing what dcide gui does, in a browser:
+                       ask, flows, batches, transcripts (--no-web, or
+                       DCIDE_WEB=0, leaves it out); what it makes is kept in
+                       the browser
+  /mcp                 with --mcp, dcide's MCP tools (dcide mcp --help) over
+                       streamable HTTP, for agents on other machines
 
-It serves a web page at http://ADDR/ui/ too (/ redirects there), which
-does everything dcide gui does, in a browser, with the model this process
-holds: ask, flows, batches, transcripts, and loading another model in
-place. What the page makes (flows, tests, history) is kept in the browser.
-With API keys the page asks for one (or takes ?key=KEY once). --no-web,
-or DCIDE_WEB=0, leaves the page out.
+Who may call it:
+  On 127.0.0.1, any program on this machine. Beyond it, an API key is
+  needed (DCIDE_API_KEY, comma-separated, or --api-key-file), sent as
+  Authorization: Bearer KEY; the page asks for one (or takes ?key=KEY
+  once). --http-public lets anyone ask without one, for a server on the
+  internet: then keys, if any, skip the rate limit, and MCP is served only
+  to a caller with one.
 
-With --mcp it also serves dcide's MCP tools (dcide mcp --help) at /mcp,
-over streamable HTTP, for agents on other machines: inputs come in the
-request (text, base64), never by path. It is behind the same API keys.
+What a caller can do, whoever it is:
+  Ask the model held, with the files it sends. It cannot name a file on
+  this machine; it cannot load, change or download a model (unless
+  --http-allow-model-changes); and its PDFs and old Office files are not
+  opened by pdftotext or LibreOffice (unless --http-allow-converters).
+  Requests wait in a queue of --http-max-queue for the model, which runs
+  one at a time; with --http-public each takes at most
+  --http-request-timeout (10m), and an address without a key may make
+  --http-rate requests a minute that ask or upload. Errors name no folder
+  of this machine.
 
-It also serves POST /v1/flows/run: {"flow": FLOW, "inputs": [{"text": ...}
-or {"data": BASE64, "kind": "image"}], "subflows": {"file.flow.json": FLOW}}
-runs a flow (dcide help flow) with the loaded model and answers with the
-run: each step, its answers, the branch taken, and the ending.
+  dcide serve --http 0.0.0.0:8080 --http-public --log-format json
+
+serves anyone, logging a JSON line for each request (its client, status,
+time queued and asking; never its content or key). Put TLS in front with
+a reverse proxy, and pass --http-trust-proxy so the client's address is
+the one it forwards.
 
 `
 
-func logTo(w io.Writer) func(string, ...any) {
-	return func(format string, args ...any) {
-		_, _ = fmt.Fprintf(w, "%s dcide: %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+// logger is the daemon's structured log on w, as --log-format and
+// --log-level ask.
+func (f *serveFlags) logger(w io.Writer) (*slog.Logger, error) {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(f.logLevel)); err != nil {
+		return nil, fmt.Errorf("--log-level %q: debug, info, warn or error", f.logLevel)
 	}
+	ho := &slog.HandlerOptions{Level: level}
+	switch strings.ToLower(f.logFormat) {
+	case "text", "":
+		return slog.New(slog.NewTextHandler(w, ho)), nil
+	case "json":
+		return slog.New(slog.NewJSONHandler(w, ho)), nil
+	}
+	return nil, fmt.Errorf("--log-format %q: text or json", f.logFormat)
+}
+
+// logfOf is l as a printf-style log, for what logs lines.
+func logfOf(l *slog.Logger) func(string, ...any) {
+	return func(format string, args ...any) { l.Info(fmt.Sprintf(format, args...)) }
 }
 
 // runServe is `dcide serve`: the daemon itself.
@@ -125,12 +183,20 @@ func runServe(ctx context.Context, args []string, env Env) error {
 		return err
 	}
 	o := f.model.apply(fs, d1.OptionsFromEnv())
-	log := logTo(env.Stderr)
+	logger, err := f.logger(env.Stderr)
+	if err != nil {
+		return usageError{Err: err}
+	}
+	log := logfOf(logger)
 	if f.model.verbose {
 		o.Log = log
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	hc, err := f.http()
+	if err != nil {
+		return usageError{Err: err}
+	}
 	var openASR func(context.Context) (engine.Transcriber, error)
 	var asrModel string
 	if env.OpenASR != nil {
@@ -145,22 +211,26 @@ func runServe(ctx context.Context, args []string, env Env) error {
 		if so.Dir == "" {
 			asrModel, _, _ = assets.ASRVariantOf(so.Model)
 		}
-		openASR = func(ctx context.Context) (engine.Transcriber, error) { return env.OpenASR(ctx, so) }
-	}
-	hc, err := f.http()
-	if err != nil {
-		return usageError{Err: err}
+		openASR = func(ctx context.Context) (engine.Transcriber, error) {
+			o := so
+			// A caller over HTTP uses the speech model if it is here; it
+			// does not have this machine download one.
+			if hc != nil && !hc.AllowModelChanges && daemon.FromHTTP(ctx) {
+				o.Offline = true
+			}
+			return env.OpenASR(ctx, o)
+		}
 	}
 	cfg := daemon.Config{
 		Paths: paths, Options: o, Open: env.Open, OpenASR: openASR, ASRModel: asrModel, HTTP: hc,
 		IdleTimeout: f.idleTimeout, MaxConcurrent: f.maxConcurrent,
-		Version: env.Version, Log: log,
+		Version: env.Version, Logger: logger,
 	}
 	if f.mcp {
 		cfg.MCP = mcpHandler(env.Version, f.model.verbose)
 	}
 	if hc != nil && hc.Web {
-		cfg.Web = webHandler(env.Version, hc, log)
+		cfg.Web = webHandler(env.Version, hc, f.maxMedia<<20, log)
 	}
 	err = daemon.Serve(ctx, cfg)
 	if errors.Is(err, daemon.ErrRunning) {
@@ -229,14 +299,15 @@ func sameHTTP(st *daemon.Status, hc *daemon.HTTPConfig) error {
 
 // webHandler serves the web page at /ui/ of the daemon's HTTP listener,
 // with the model the daemon holds.
-func webHandler(version string, hc *daemon.HTTPConfig, log func(string, ...any)) func(daemon.WebModel) http.Handler {
+func webHandler(version string, hc *daemon.HTTPConfig, maxMedia int64, log func(string, ...any)) func(daemon.WebModel) http.Handler {
 	return func(m daemon.WebModel) http.Handler {
 		maxBody := hc.MaxBody
 		if maxBody <= 0 {
 			maxBody = daemon.DefaultMaxBody
 		}
 		return webui.New(webui.Options{
-			Version: version, Model: m, MaxBody: maxBody, Auth: len(hc.APIKeys) > 0,
+			Version: version, Model: m, MaxBody: maxBody, MaxMedia: maxMedia,
+			Auth: len(hc.APIKeys) > 0 && !hc.Public, Public: hc.Public, Converters: hc.AllowConverters,
 			Files: web.Files(), Log: log,
 		})
 	}
@@ -317,8 +388,8 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 		addr = os.Getenv("DCIDE_HTTP")
 	}
 	if addr == "" {
-		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp || f.noWeb {
-			return nil, errors.New("--api-key-file, --http-allow-origin, --mcp and --no-web go with --http")
+		if f.apiKeyFile != "" || len(f.httpOrigins) > 0 || f.mcp || f.noWeb || f.public || f.modelChanges || f.converters || f.trustProxy {
+			return nil, errors.New("--api-key-file, --http-allow-origin, --mcp, --no-web and the --http-* flags go with --http ADDR")
 		}
 		return nil, nil
 	}
@@ -327,7 +398,25 @@ func (f *serveFlags) http() (*daemon.HTTPConfig, error) {
 	case "0", "false", "no", "off":
 		withWeb = false
 	}
-	c := &daemon.HTTPConfig{Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp, Web: withWeb}
+	modelChanges := f.modelChanges
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DCIDE_HTTP_MODEL_CHANGES"))) {
+	case "1", "true", "yes", "on":
+		modelChanges = true
+	}
+	if f.maxMedia <= 0 {
+		return nil, fmt.Errorf("--http-max-media is a positive number of MiB, not %d", f.maxMedia)
+	}
+	c := &daemon.HTTPConfig{
+		Addr: addr, AllowOrigins: f.httpOrigins, MaxBody: f.httpMaxBody << 20, MCP: f.mcp, Web: withWeb,
+		Public: f.public, AllowModelChanges: modelChanges, AllowConverters: f.converters,
+		MaxQueue: f.maxQueue, RequestTimeout: f.requestTimeout, RatePerMinute: f.rate, TrustProxy: f.trustProxy,
+	}
+	if c.RatePerMinute <= 0 {
+		c.RatePerMinute = -1
+	}
+	if c.MaxQueue <= 0 {
+		c.MaxQueue = -1 // no bound (HTTPConfig reads 0 as its default)
+	}
 	c.APIKeys = apiKeys(os.Getenv("DCIDE_API_KEY"), ",")
 	if f.apiKeyFile != "" {
 		raw, err := os.ReadFile(f.apiKeyFile)

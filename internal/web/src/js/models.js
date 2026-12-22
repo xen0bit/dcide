@@ -41,8 +41,16 @@ export class ModelsView {
             ),
         );
         if (!app.info.load) {
-            this.loadBtn.disabled = true;
-            this.note.textContent = "This server cannot load another model.";
+            // The tab stays, to show what is held; changing it is the
+            // operator's to allow.
+            for (const el of [this.loadBtn, this.cancelBtn, this.pick, this.device]) el.disabled = true;
+            this.note.className = "note locked";
+            fill(
+                this.note,
+                "This server does not load or download models for the page. Its operator allows it by starting it with ",
+                h("code", "--http-allow-model-changes"),
+                ".",
+            );
         }
     }
 
@@ -63,7 +71,7 @@ export class ModelsView {
                             h("td", h("strong", m.name), h("div.muted.small", m.label)),
                             h("td", (m.modalities || []).join(", ")),
                             h("td.num", m.size ? humanBytes(m.size) : ""),
-                            h("td", m.cached ? "yes" : r.offline ? "no (offline)" : "no: loading downloads it"),
+                            h("td", m.cached ? "yes" : r.offline ? "no (offline)" : app.info.load ? "no: loading downloads it" : "no"),
                             h("td.small", m.license || ""),
                         ),
                     ),

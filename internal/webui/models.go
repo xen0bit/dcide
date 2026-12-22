@@ -41,7 +41,9 @@ func (h *Handler) info(w http.ResponseWriter, _ *http.Request) {
 		"model":          h.o.Model.Model(),
 		"speech":         h.o.Model.Transcribe != nil,
 		"auth":           h.o.Auth,
+		"public":         h.o.Public,
 		"load":           h.o.Model.Load != nil,
+		"converters":     h.o.Converters,
 		"max_body":       h.o.MaxBody,
 		"question_kinds": questionKinds,
 		"node_kinds":     nodeKinds,
@@ -90,7 +92,7 @@ func (h *Handler) models(w http.ResponseWriter, _ *http.Request) {
 // decision model in place of the one held.
 func (h *Handler) loadModel(w http.ResponseWriter, r *http.Request) {
 	if h.o.Model.Load == nil {
-		fail(w, http.StatusNotImplemented, "this server cannot load another model")
+		fail(w, http.StatusForbidden, "this server does not load or download models for its callers: its operator allows it with --http-allow-model-changes")
 		return
 	}
 	var req struct {
@@ -112,8 +114,10 @@ func (h *Handler) loadModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) cancelLoad(w http.ResponseWriter, _ *http.Request) {
-	if h.o.Model.CancelLoad != nil {
-		h.o.Model.CancelLoad()
+	if h.o.Model.CancelLoad == nil {
+		fail(w, http.StatusForbidden, "this server does not load models for its callers: its operator allows it with --http-allow-model-changes")
+		return
 	}
+	h.o.Model.CancelLoad()
 	w.WriteHeader(http.StatusNoContent)
 }

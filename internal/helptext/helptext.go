@@ -51,6 +51,6 @@ Sharing: Copy command gives the dcide flow run command for these inputs; Export 
 // follow a file as it grows.
 const (
 	WebBatch    = "The Ask tab's questions over many items (files, a folder, lines or JSON lines), with each answer listed and filtered. The same as dcide --each."
-	WebModels   = "The model this server holds, and the speech model. Load another decision model in its place: it is downloaded first when it is not yet, and the server keeps answering this page while it loads. Unloading and the default model are the command line's: dcide unload, dcide models use."
+	WebModels   = "The model this server holds, and the speech model. When the server was started with --http-allow-model-changes, load another decision model in its place: it is downloaded first when it is not yet, and the server keeps answering this page while it loads. Without it the page shows the models but changes none. Unloading and the default model are the command line's: dcide unload, dcide models use."
 	WebSettings = "How this page looks and asks, kept in this browser only; and the server's own settings, which its command line or environment set. The flows, tests, saved asks and history this page keeps live in this browser too: Export keeps them anywhere else."
 )

@@ -57,6 +57,11 @@ func askSegments(ctx context.Context, m Model, req d1.Request, segs *input.Segme
 			c := make(chan read, 1)
 			reads[started] = c
 			go func(k int) {
+				defer func() {
+					if p := recover(); p != nil {
+						c <- read{nil, &InputError{fmt.Errorf("segment %d could not be read: %v", k+1, p)}}
+					}
+				}()
 				media, err := segs.Media(k, req.Media)
 				c <- read{media, err}
 			}(started)

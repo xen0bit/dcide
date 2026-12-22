@@ -138,6 +138,10 @@ func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 	if spec.Mode != session.EachFiles {
 		spec.Total = countItems(req.List)
 	}
+	if n := max(spec.Total, len(spec.Files)); n > h.o.MaxItems {
+		fail(w, http.StatusRequestEntityTooLarge, "%d items: this server takes at most %d in one batch", n, h.o.MaxItems)
+		return
+	}
 	s := newStream(w)
 	ctx, stop := s.meter(r.Context())
 	defer stop()

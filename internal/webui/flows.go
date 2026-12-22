@@ -473,6 +473,10 @@ func (h *Handler) flowTest(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "the test set is empty: Save as test from a run first")
 		return
 	}
+	if len(req.Cases) > h.o.MaxItems {
+		fail(w, http.StatusRequestEntityTooLarge, "%d cases: this server takes at most %d in one test set", len(req.Cases), h.o.MaxItems)
+		return
+	}
 	suite := &flow.Suite{Flow: req.Flow.Name}
 	recs := map[string][]flow.Input{}
 	for _, c := range req.Cases {

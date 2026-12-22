@@ -40,8 +40,21 @@ type Options struct {
 	// MaxMedia bounds the uploaded files kept at once, in bytes (default
 	// 4 GiB); the least recently used go first.
 	MaxMedia int64
+	// MaxFiles bounds how many uploaded files are kept at once (default
+	// 1000), and MediaTTL how long one is kept unused (default 1h); the
+	// least recently used go first.
+	MaxFiles int
+	MediaTTL time.Duration
+	// MaxItems bounds a batch's items and a test set's cases (default
+	// 10000).
+	MaxItems int
 	// Auth says the API wants a key, as a copied curl command must send.
 	Auth bool
+	// Public says anyone may ask, without a key.
+	Public bool
+	// Converters says uploaded PDFs and old Office files may be read by
+	// pdftotext and LibreOffice (the server's --http-allow-converters).
+	Converters bool
 	// Files is the page: index.html and what it loads. Nil serves a note
 	// saying how to build a dcide with it.
 	Files fs.FS
@@ -66,8 +79,18 @@ func New(o Options) *Handler {
 	if o.MaxMedia <= 0 {
 		o.MaxMedia = 4 << 30
 	}
+	if o.MaxFiles <= 0 {
+		o.MaxFiles = 1000
+	}
+	if o.MediaTTL <= 0 {
+		o.MediaTTL = time.Hour
+	}
+	if o.MaxItems <= 0 {
+		o.MaxItems = 10000
+	}
 	h := &Handler{o: o, mux: http.NewServeMux(), files: o.Files}
 	h.media = newMediaStore(o.MaxMedia)
+	h.media.maxFiles, h.media.ttl = o.MaxFiles, o.MediaTTL
 	if o.Files == nil {
 		h.logf("this dcide was built without its web page: %s says how to get one (make build-web)", daemon.WebPrefix)
 	}
@@ -222,7 +245,17 @@ func fail(w http.ResponseWriter, code int, format string, args ...any) {
 // failErr writes err with the status it calls for.
 func failErr(w http.ResponseWriter, err error) {
 	code, e := errorOf(err)
+	if isBusy(err) {
+		w.Header().Set("Retry-After", "5")
+	}
 	writeJSON(w, code, e)
+}
+
+// isBusy reports whether err is the daemon refusing a request because too
+// many wait already.
+func isBusy(err error) bool {
+	var de *daemon.Error
+	return errors.As(err, &de) && de.Code == daemon.CodeBusy
 }
 
 // errorOf is err as the page is told it, and the status it calls for.
@@ -234,7 +267,7 @@ func errorOf(err error) (int, apiError) {
 		return http.StatusUnprocessableEntity, apiError{Error: err.Error(), Input: true}
 	case errors.As(err, &de) && de.Code == daemon.CodeCanceled:
 		return http.StatusRequestTimeout, apiError{Error: "cancelled"}
-	case errors.As(err, &de) && (de.Code == daemon.CodeStopping || de.Code == daemon.CodeModel):
+	case errors.As(err, &de) && (de.Code == daemon.CodeStopping || de.Code == daemon.CodeModel || de.Code == daemon.CodeBusy):
 		return http.StatusServiceUnavailable, apiError{Error: de.Message}
 	case errors.As(err, &de) && de.Code == daemon.CodeBadRequest:
 		return http.StatusBadRequest, apiError{Error: de.Message}

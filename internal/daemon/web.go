@@ -37,7 +37,8 @@ type WebModel struct {
 	VideoRules func() vision.VideoRules
 	// Load loads the named decision model on device in place of the one
 	// held, downloading it first if need be. It returns once the load has
-	// started; Status reports how it goes.
+	// started; Status reports how it goes. Nil unless the operator allowed
+	// it (HTTPConfig.AllowModelChanges).
 	Load func(model, device string) error
 	// CancelLoad stops a load Load started.
 	CancelLoad func()
@@ -58,12 +59,8 @@ func (s *server) webModel() WebModel {
 			}
 			return res, nil
 		},
-		Status: func() Status {
-			st := s.status()
-			st.Paths = Paths{}
-			return st
-		},
-		Model: s.modelID,
+		Status: s.httpStatus,
+		Model:  s.modelID,
 		VideoRules: func() vision.VideoRules {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -72,13 +69,14 @@ func (s *server) webModel() WebModel {
 			}
 			return vision.D1Video
 		},
-		Load:       s.reload,
-		CancelLoad: s.cancelReload,
 		Options: func() d1.Options {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.cfg.Options
 		},
+	}
+	if s.cfg.HTTP != nil && s.cfg.HTTP.AllowModelChanges {
+		m.Load, m.CancelLoad = s.reload, s.cancelReload
 	}
 	if s.speech != nil {
 		m.Transcribe = func(ctx context.Context, p audio.PCM) (asr.Transcript, error) {

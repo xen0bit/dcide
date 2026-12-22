@@ -10,6 +10,17 @@ Cohere's
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 speech model, on the same machine; d1-Omni-2B hears it directly.
 
+![Asking about a receipt photo in dcide's web page: a yes-or-no, a choice, an estimate and a box, with the total located on the picture](docs/screenshots/web-ask.png)
+
+*Ask: four kinds of question about one receipt photo, answered in a single pass.
+The same page is served by `dcide load --http 127.0.0.1:8080` at `/ui/`; see
+[In a browser](#in-a-browser).*
+
+![The check-receipt example flow in the web page: a graph of ask and end nodes, the path the run took lit, and its steps and answers below](docs/screenshots/web-flow.png)
+
+*Flows: the built-in `check-receipt` example run on a photo. Each step's
+answers pick the branch taken; see [Flows](#flows-ask-with-branches).*
+
 ```console
 $ echo "I was charged twice for my order" | dcide "Is this a billing issue?"
 {"answers":{"q1":{"noul":0.974,"type":"noul"}},"input_tokens":58,"seconds":0.49,"device":"cpu"}
@@ -386,8 +397,9 @@ The port is guarded:
   a line, as llama-server reads them; never a flag, which `ps` would show):
   every request but `/health` then needs `Authorization: Bearer KEY`. An
   address other machines can reach (`0.0.0.0:8080`, `:8080`) is refused
-  without one. dcide speaks plain HTTP: beyond your machine, put it behind
-  a TLS proxy;
+  without one, unless `--http-public` says anyone may ask (see
+  [On the internet](#on-the-internet)). dcide speaks plain HTTP: beyond
+  your machine, put it behind a TLS proxy;
 - without a key, only requests addressed to `localhost`, `127.0.0.1` or
   `[::1]` are answered (against DNS rebinding);
 - web pages are refused unless `--http-allow-origin https://your.app`
@@ -396,6 +408,52 @@ The port is guarded:
 
 `DCIDE_HTTP` sets the address for every `dcide load`, the systemd unit's
 included. `dcide` itself talks to the loaded model over its socket.
+
+### On the internet
+
+`--http-public` serves anyone who can reach the address, without a key:
+
+```bash
+dcide serve --http 127.0.0.1:8080 --http-public --http-trust-proxy --log-format json
+# behind a TLS reverse proxy (Caddy, nginx) that forwards to 127.0.0.1:8080
+```
+
+Whoever calls it, a caller over HTTP can ask the model held about what it
+sends, and nothing more:
+
+- **No file on the server is read for a caller.** Inputs come in the
+  request (text, base64, or an upload to the web page, kept in a private
+  temporary folder); a path is refused, on every endpoint and over MCP.
+- **No model is loaded, changed or downloaded** unless the server runs with
+  `--http-allow-model-changes`; that includes the speech model, which is
+  used if it is already here and otherwise refused.
+- **No program outside dcide runs on a caller's file** unless
+  `--http-allow-converters`: PDFs and old Office files are refused.
+- **MCP needs a key**, public or not; with `--http-public` and `--mcp`, keys
+  are required. Keys are optional for everything else: a caller with one
+  skips the rate limit, and a wrong one is still refused.
+- **Requests queue for the model**, which runs one at a time: at most
+  `--http-max-queue` (32) wait, and more get `503` with `Retry-After`.
+  With `--http-public` each request takes at most `--http-request-timeout`
+  (10 minutes, `504` after), and each address without a key may make
+  `--http-rate` (30) requests a minute that ask or upload (`429` after).
+  Reading the page, the status and the help is not counted.
+- **Uploads are bounded**: `--http-max-body` per request (256 MiB),
+  `--http-max-media` kept at once (4 GiB, least recently used dropped
+  first), a thousand files, and an hour unused. A batch or test set takes
+  at most 10,000 items.
+- **Errors name no folder of the server**: the temporary folder, home,
+  cache and model folder read as `$TMPDIR`, `~`, `$CACHE` and
+  `$MODEL_DIR`, and `/v1/status` leaves paths out.
+- A file that crashes a decoder fails its request, not the server.
+
+`--log-format json` writes a JSON line an event, and one for each request:
+its method, path, status, bytes, time, client address (from
+`X-Forwarded-For` with `--http-trust-proxy`), whether it carried a key
+(never the key), how long it waited for the model and how long the model
+took, and events such as `rate_limited`, `queue_full`, `auth_failed` or
+`timeout`. What a request asked about is never logged. `--log-level debug`
+adds the page's own files and `/health`.
 
 ### In a browser
 
@@ -418,10 +476,18 @@ dcide load --http 127.0.0.1:8080   # then open http://127.0.0.1:8080/ui/
   with a Clear button for each; **Download** and the **File** menu write
   them out as the `.flow.json`, `.tests.json` and `.dcide` files the
   window and `dcide flow` read.
-- **Models** loads another decision model in place of the one held
-  (downloading it first if need be, with progress); questions asked
-  meanwhile wait for it. It neither unloads the daemon nor changes
+- **Models** shows the model held and the ones this dcide could load. With
+  `--http-allow-model-changes` (or `DCIDE_HTTP_MODEL_CHANGES=1`) it also
+  loads another in place of the one held (downloading it first if need be,
+  with progress); questions asked meanwhile wait for it. Without it, the
+  default, those controls are greyed out and nothing the page does
+  downloads or changes a model. It never unloads the daemon nor changes
   `dcide models use`.
+- PDFs and old Office files (`.doc`, `.xls`, `.ppt`, `.rtf`, OpenDocument)
+  need pdftotext or LibreOffice, programs outside dcide; over HTTP they are
+  refused unless the server runs with `--http-allow-converters`. Word,
+  Excel and PowerPoint's current formats and email are read by dcide
+  itself, and always taken.
 - Behind API keys, the page asks for one and keeps it for the tab only
   (or takes `?key=KEY` once, and drops it from the address). The page
   itself needs no key; everything it calls does. It loads nothing from

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/audio"
@@ -706,5 +707,91 @@ func TestModelsLoad(t *testing.T) {
 	}
 	if resp, _ := post(t, srv, "models/load", map[string]any{}); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("load nothing: %d", resp.StatusCode)
+	}
+}
+
+func TestModelsLoadOffWithoutTheFlag(t *testing.T) {
+	f := newFake(t)
+	m := f.web()
+	m.Load, m.CancelLoad = nil, nil
+	srv := httptest.NewServer(New(Options{Version: "test", Model: m}))
+	t.Cleanup(srv.Close)
+	for _, p := range []string{"models/load", "models/cancel"} {
+		resp, body := post(t, srv, p, map[string]any{"model": "d1-3B"})
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "--http-allow-model-changes") {
+			t.Errorf("%s: %d %s", p, resp.StatusCode, body)
+		}
+	}
+	_, body := get(t, srv, "/ui/api/info")
+	var info map[string]any
+	_ = json.Unmarshal(body, &info)
+	if info["load"] != false || info["converters"] != false {
+		t.Errorf("info: load %v, converters %v", info["load"], info["converters"])
+	}
+	if len(f.loads) != 0 {
+		t.Errorf("loaded %v", f.loads)
+	}
+}
+
+func TestUploadRefusesConverterFiles(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	for _, name := range []string{"report.pdf", "old.DOC", "sheet.xls", "notes.odt"} {
+		resp, err := http.Post(srv.URL+"/ui/api/media?name="+name, "application/octet-stream", strings.NewReader("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnsupportedMediaType || !strings.Contains(string(body), "--http-allow-converters") {
+			t.Errorf("%s: %d %s", name, resp.StatusCode, body)
+		}
+	}
+	// What dcide reads itself is taken.
+	upload(t, srv, "memo.docx", []byte("PK"))
+
+	h := New(Options{Version: "test", Model: newFake(t).web(), Converters: true})
+	srv2 := httptest.NewServer(h)
+	t.Cleanup(func() { srv2.Close(); _ = h.Close() })
+	upload(t, srv2, "report.pdf", []byte("%PDF-1.4"))
+}
+
+func TestMediaStoreLimits(t *testing.T) {
+	s := newMediaStore(1 << 20)
+	s.maxFiles, s.ttl = 2, time.Hour
+	t.Cleanup(func() { _ = s.close() })
+	var ids []string
+	for i := range 3 {
+		m, err := s.add(fmt.Sprintf("f%d.txt", i), strings.NewReader("hello"), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+		time.Sleep(time.Millisecond)
+	}
+	if _, ok := s.get(ids[0]); ok {
+		t.Error("the oldest of three kept past MaxFiles 2")
+	}
+	if _, ok := s.get(ids[2]); !ok {
+		t.Error("the newest was removed")
+	}
+	s.mu.Lock()
+	s.files[ids[2]].used = time.Now().Add(-2 * time.Hour)
+	s.mu.Unlock()
+	if _, ok := s.get(ids[2]); ok {
+		t.Error("a file unused past the TTL is still served")
+	}
+}
+
+func TestBatchItemCap(t *testing.T) {
+	f := newFake(t)
+	h := New(Options{Version: "test", Model: f.web(), MaxItems: 2})
+	srv := httptest.NewServer(h)
+	t.Cleanup(func() { srv.Close(); _ = h.Close() })
+	resp, body := post(t, srv, "batch", map[string]any{
+		"questions": json.RawMessage(`{"q": {"type": "noul", "instructions": "Q?"}}`),
+		"source":    "lines", "list": "a\nb\nc\n",
+	})
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("three items past a cap of two: %d %s", resp.StatusCode, body)
 	}
 }

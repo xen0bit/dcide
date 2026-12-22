@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/input"
+	"github.com/xen0bit/dcide/internal/input/docs"
 )
 
 // The files the page asks about are uploaded once, as they are added, and
@@ -40,7 +41,9 @@ type media struct {
 }
 
 type mediaStore struct {
-	max int64
+	max      int64
+	maxFiles int           // 0: any number
+	ttl      time.Duration // 0: kept until evicted for room
 
 	mu    sync.Mutex
 	dir   string
@@ -147,10 +150,18 @@ func (s *mediaStore) add(name string, r io.Reader, limit int64) (*media, error) 
 
 var errTooLarge = errors.New("the file is larger than this server takes (--http-max-body)")
 
-// evict removes the least recently used files until the rest fit, keeping
-// keep.
+// evict removes the files unused for longer than ttl, then the least
+// recently used until the rest fit, keeping keep.
 func (s *mediaStore) evict(keep string) {
-	for s.total > s.max {
+	if s.ttl > 0 {
+		cut := time.Now().Add(-s.ttl)
+		for id, m := range s.files {
+			if id != keep && m.used.Before(cut) {
+				s.removeLocked(id)
+			}
+		}
+	}
+	for s.total > s.max || s.maxFiles > 0 && len(s.files) > s.maxFiles {
 		var oldest *media
 		for _, m := range s.files {
 			if m.ID != keep && (oldest == nil || m.used.Before(oldest.used)) {
@@ -179,6 +190,10 @@ func (s *mediaStore) get(id string) (*media, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.files[id]
+	if ok && s.ttl > 0 && time.Since(m.used) > s.ttl {
+		s.removeLocked(id)
+		return nil, false
+	}
 	if ok {
 		m.used = time.Now()
 	}
@@ -261,6 +276,10 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		fail(w, http.StatusBadRequest, "name the file: ?name=")
+		return
+	}
+	if tool := docs.Converter(name); tool != "" && !h.o.Converters {
+		fail(w, http.StatusUnsupportedMediaType, "%s: this server does not run %s on uploaded files (its operator allows it with --http-allow-converters); send Word, Excel or PowerPoint's .docx, .xlsx or .pptx, or the text itself", name, tool)
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, h.o.MaxBody+1)
