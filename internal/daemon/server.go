@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,7 +45,11 @@ type Config struct {
 	// one forward pass at a time whatever this is.
 	MaxConcurrent int
 	Version       string
-	Log           func(format string, args ...any)
+	// Logger is where the daemon logs, structured: what it does, and a
+	// line for each HTTP request. Nil logs to Log, as plain lines.
+	Logger *slog.Logger
+	// Log, when Logger is nil, is given each line the daemon logs.
+	Log func(format string, args ...any)
 	// Listening, when set, is called once the socket accepts connections.
 	Listening func()
 	// MCP, when set, serves the Model Context Protocol at /mcp of the HTTP
@@ -95,18 +102,49 @@ type server struct {
 	baseCtx    context.Context
 	cancelLoad context.CancelFunc
 	// webUI is the web page's handler, closed when the daemon stops.
-	webUI    http.Handler
+	webUI http.Handler
+	// scrub takes this machine's folders out of what HTTP clients are told.
+	scrub    *scrubber
 	stop     chan string // why to stop
 	sem      chan struct{}
+	waiting  atomic.Int64 // HTTP requests waiting for sem
 	requests atomic.Int64
 	inFlight atomic.Int64
 	lastUsed atomic.Int64 // unix nanoseconds
 }
 
 func (s *server) logf(format string, args ...any) {
-	if s.cfg.Log != nil {
-		s.cfg.Log(format, args...)
+	s.logger().Info(fmt.Sprintf(format, args...))
+}
+
+// logger is the daemon's structured log: Config.Logger, else one writing
+// Config.Log's plain lines, else none.
+func (s *server) logger() *slog.Logger {
+	if s.cfg.Logger != nil {
+		return s.cfg.Logger
 	}
+	if s.cfg.Log != nil {
+		return slog.New(lineHandler{s.cfg.Log})
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// lineHandler logs to a func(format, args) as one line a record: its
+// message, then its attributes as key=value.
+type lineHandler struct{ log func(string, ...any) }
+
+func (h lineHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelInfo }
+func (h lineHandler) WithAttrs([]slog.Attr) slog.Handler           { return h }
+func (h lineHandler) WithGroup(string) slog.Handler                { return h }
+func (h lineHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		fmt.Fprintf(&b, " %s=%v", a.Key, a.Value)
+		return true
+	})
+	h.log("%s", b.String())
+	return nil
 }
 
 // Serve runs a daemon until ctx ends, a client asks it to unload, or it has
@@ -176,7 +214,11 @@ func Serve(ctx context.Context, cfg Config) error {
 	var web *http.Server
 	if tcp != nil {
 		s.httpAddr = tcp.Addr().String()
-		web = &http.Server{Handler: s.systemOne(cfg.HTTP), ReadHeaderTimeout: 10 * time.Second}
+		web = &http.Server{
+			Handler: s.systemOne(cfg.HTTP), ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
+			ErrorLog: slog.NewLogLogger(s.logger().Handler(), slog.LevelDebug),
+		}
 		go func() { served <- web.Serve(tcp) }()
 	}
 	if cfg.Listening != nil {
@@ -185,13 +227,23 @@ func Serve(ctx context.Context, cfg Config) error {
 	s.logf("pid %d listening on %s", os.Getpid(), cfg.Paths.Socket)
 	if web != nil {
 		auth := "API key required"
-		if len(cfg.HTTP.APIKeys) == 0 {
+		switch {
+		case cfg.HTTP.Public:
+			auth = "public: anyone who can reach it may ask, without a key"
+		case len(cfg.HTTP.APIKeys) == 0:
 			auth = "no API key: any program on this machine may ask"
 		}
 		s.logf("serving the System One API on http://%s/v1/systemone (%s)", s.httpAddr, auth)
 		if cfg.Web != nil {
 			s.logf("serving the web page on http://%s%s", s.httpAddr, WebPrefix)
 		}
+		h := cfg.HTTP
+		rate := 0
+		if h.Public {
+			rate = max(0, h.RatePerMinute)
+		}
+		s.logger().Info("http limits", "public", h.Public, "max_queue", max(0, h.MaxQueue), "request_timeout", h.RequestTimeout.String(),
+			"rate_per_minute", rate, "model_changes", h.AllowModelChanges, "converters", h.AllowConverters, "trust_proxy", h.TrustProxy)
 	}
 
 	loadCtx, cancelLoad := context.WithCancel(ctx)
@@ -362,6 +414,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, e *Error) {
+	if e != nil && e.Code == CodeBusy {
+		w.Header().Set("Retry-After", "5")
+	}
 	writeJSON(w, code, errorBody{Error: e})
 }
 
@@ -492,9 +547,19 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 	}
 	defer s.use.RUnlock()
 
+	hr := httpRequestOf(ctx)
+	queuedAt := time.Now()
 	select {
 	case s.sem <- struct{}{}:
 	default:
+		if hr != nil && s.cfg.HTTP != nil && s.cfg.HTTP.MaxQueue > 0 {
+			if n := s.waiting.Add(1); n > int64(s.cfg.HTTP.MaxQueue) {
+				s.waiting.Add(-1)
+				hr.refused()
+				return nil, http.StatusServiceUnavailable, errorf(CodeBusy, "dcide is busy: %d requests wait for the model already; try again shortly", n-1)
+			}
+			defer s.waiting.Add(-1)
+		}
 		progress.Stage(ctx, progress.Queued)
 		select {
 		case s.sem <- struct{}{}:
@@ -503,6 +568,8 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 		}
 	}
 	defer func() { <-s.sem }()
+	ranAt := time.Now()
+	defer func() { hr.add(ranAt.Sub(queuedAt), time.Since(ranAt)) }()
 	s.inFlight.Add(1)
 	s.requests.Add(1)
 	defer func() {
@@ -514,7 +581,10 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 	info := m.Info()
 	job.Input.Model, job.Input.Hear, job.Input.Blind, job.Input.NoVideo = info.Model, info.Reads(assets.Audio), !info.Reads(assets.Image), !info.Reads(assets.Video)
 	job.Input.Video = d1.VideoRules(info.Family)
-	res, err := engine.Run(ctx, m, job)
+	if hr != nil && s.cfg.HTTP != nil && !s.cfg.HTTP.AllowConverters {
+		job.Input.NoConverters = "the server's --http-allow-converters"
+	}
+	res, err := s.runSafely(ctx, m, job)
 	if err != nil {
 		var ie *engine.InputError
 		switch {
@@ -527,6 +597,18 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 		}
 	}
 	return res, 0, nil
+}
+
+// runSafely is engine.Run, with a panic in it - a decoder meeting a file it
+// was not written for - the request's error rather than the daemon's end.
+func (s *server) runSafely(ctx context.Context, m engine.Model, job engine.Job) (res *engine.Result, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.logger().Error("panic answering a request", "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			res, err = nil, fmt.Errorf("dcide failed reading this request (%v); its log says more", p)
+		}
+	}()
+	return engine.Run(ctx, m, job)
 }
 
 // jobOf checks a request and turns it into a job.

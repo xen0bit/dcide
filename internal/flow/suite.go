@@ -163,7 +163,7 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 					progress.Count(ctx, "case", finished, len(s.Cases), c.Name)
 					mu.Unlock()
 				}
-				run = runner.Run(caseCtx, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
+				run = safeRun(caseCtx, runner, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
 				run.Test = c.Name
 				res.Got, res.Error, res.RunID, res.Path = run.Outcome(), run.Error, run.ID, run.PathIDs()
 			}
@@ -187,6 +187,17 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 		}
 	}
 	return rep
+}
+
+// safeRun is r.Run, with a panic in it this case's error rather than the
+// program's end: the cases run on goroutines of their own.
+func safeRun(ctx context.Context, r Runner, f *Flow, flowPath string, ins []Input) (run *Run) {
+	defer func() {
+		if p := recover(); p != nil {
+			run = &Run{Kind: RunFlow, Name: f.Name, Path: flowPath, Flow: f, Inputs: ins, Error: fmt.Sprintf("the run failed: %v", p)}
+		}
+	}()
+	return r.Run(ctx, f, flowPath, ins)
 }
 
 func absInputs(ins []Input) []Input {

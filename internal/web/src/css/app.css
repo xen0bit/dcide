@@ -79,6 +79,7 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
 .note { min-height: 1.4em; color: var(--muted); }
 .note.error { color: var(--bad); }
 .note.ok { color: var(--ok); }
+.note.locked { margin-top: 0.5em; padding: 0.5em 0.7em; border-left: 3px solid var(--muted); background: var(--hover); }
 
 /* Controls */
 button, select, input, textarea {
@@ -90,7 +91,7 @@ button, select, input, textarea {
 }
 button, select { padding: 4px 10px; cursor: pointer; }
 button:hover:not(:disabled), select:hover { background: var(--hover); }
-button:disabled { opacity: 0.5; cursor: default; }
+button:disabled, select:disabled { opacity: 0.5; cursor: default; }
 button.accent { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button.accent:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
 button.danger { color: var(--bad); border-color: var(--bad); }

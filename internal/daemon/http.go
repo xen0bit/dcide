@@ -15,9 +15,11 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -34,13 +36,49 @@ import (
 // A port is not a socket only this user can open: with API keys every
 // request but /health carries one (Authorization: Bearer KEY); without any,
 // only loopback addresses may be listened on and only requests addressed to
-// this machine are answered (against DNS rebinding); and a web page is
-// refused unless its origin is allowed.
+// this machine are answered (against DNS rebinding), unless Public says
+// anyone may ask; and a web page is refused unless its origin is allowed.
+//
+// Whoever calls it, a caller over HTTP can ask the model and nothing more
+// unless the operator says so: it cannot load or download another model
+// (AllowModelChanges), nor have an uploaded PDF or old Office file opened
+// by pdftotext or LibreOffice (AllowConverters), nor name a file on this
+// machine (never).
 type HTTPConfig struct {
 	Addr         string   // host:port; ":0" picks a port
-	APIKeys      []string // any of them is accepted; none: loopback only
+	APIKeys      []string // any of them is accepted; none: loopback only, unless Public
 	AllowOrigins []string // web pages allowed to call it (CORS); "*" is any
 	MaxBody      int64    // a request's bytes, at most, after decompression (default 256 MiB)
+	// Public lets anyone who can reach the address ask the model, without
+	// a key: for a server on the internet. Keys, if any, are then
+	// optional: a caller with one skips the rate limit, and only a caller
+	// with one may use MCP.
+	Public bool
+	// AllowModelChanges lets the web page load another decision model in
+	// place of the one held, downloading it if need be, and lets a request
+	// download the speech model on first use. Off, a caller asks the
+	// models already here and no request downloads anything.
+	AllowModelChanges bool
+	// AllowConverters lets a request's PDF be read by Poppler's pdftotext,
+	// and its .doc, .xls, .ppt, .rtf or OpenDocument file by LibreOffice:
+	// programs outside dcide, run on a stranger's file. Off, those are
+	// refused over HTTP (Word, Excel and PowerPoint's current formats are
+	// read by dcide itself, and are always taken).
+	AllowConverters bool
+	// MaxQueue bounds the HTTP requests waiting for the model; past it a
+	// request is refused with 503 and Retry-After (0: DefaultMaxQueue,
+	// below 0: unbounded).
+	MaxQueue int
+	// RequestTimeout bounds one request, from its first byte to its last
+	// (0: none, or DefaultPublicTimeout when Public).
+	RequestTimeout time.Duration
+	// RatePerMinute bounds, when Public, the requests a minute that ask
+	// the model or keep a file, per client address, for callers without a
+	// key (0: DefaultPublicRate, below 0: unbounded).
+	RatePerMinute int
+	// TrustProxy reads the client's address from X-Forwarded-For, as a
+	// reverse proxy in front sets it, for the rate limit and the log.
+	TrustProxy bool
 	// MCP says Config.MCP is to be served at /mcp: what `load --mcp`
 	// asked, so a running daemon that does not can be told apart.
 	MCP bool
@@ -64,8 +102,14 @@ func (c *HTTPConfig) Check() error {
 	if err != nil {
 		return fmt.Errorf("--http %q: want host:port, e.g. 127.0.0.1:8080: %w", c.Addr, err)
 	}
-	if len(c.APIKeys) == 0 && !isLoopback(host) {
-		return fmt.Errorf("--http %s can be reached from other machines: set an API key (DCIDE_API_KEY or --api-key-file), or listen on 127.0.0.1", c.Addr)
+	if len(c.APIKeys) == 0 && !c.Public && !isLoopback(host) {
+		return fmt.Errorf("--http %s can be reached from other machines: set an API key (DCIDE_API_KEY or --api-key-file), --http-public to let anyone ask, or listen on 127.0.0.1", c.Addr)
+	}
+	if c.Public && c.MCP && len(c.APIKeys) == 0 {
+		return errors.New("--mcp with --http-public needs an API key: MCP is never served to anyone without one")
+	}
+	if c.RequestTimeout < 0 {
+		return fmt.Errorf("--http-request-timeout %s: want a positive time, or 0", c.RequestTimeout)
 	}
 	for _, o := range c.AllowOrigins {
 		if o != "*" && !strings.Contains(o, "://") {
@@ -84,11 +128,27 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// listenHTTP opens c's port.
-func listenHTTP(c *HTTPConfig) (net.Listener, error) {
+// defaults fills in c's unset limits.
+func (c *HTTPConfig) defaults() {
 	if c.MaxBody <= 0 {
 		c.MaxBody = DefaultMaxBody
 	}
+	if c.MaxQueue == 0 {
+		c.MaxQueue = DefaultMaxQueue
+	}
+	if c.Public {
+		if c.RequestTimeout == 0 {
+			c.RequestTimeout = DefaultPublicTimeout
+		}
+		if c.RatePerMinute == 0 {
+			c.RatePerMinute = DefaultPublicRate
+		}
+	}
+}
+
+// listenHTTP opens c's port.
+func listenHTTP(c *HTTPConfig) (net.Listener, error) {
+	c.defaults()
 	if err := c.Check(); err != nil {
 		return nil, err
 	}
@@ -120,8 +180,13 @@ func fail(w http.ResponseWriter, code int, format string, args ...any) {
 		e.Error.Type = "authentication_error"
 	case http.StatusForbidden:
 		e.Error.Type = "permission_error"
+	case http.StatusTooManyRequests:
+		e.Error.Type = "rate_limit_error"
 	case http.StatusServiceUnavailable:
 		e.Error.Type = "unavailable_error"
+		if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "5")
+		}
 	case http.StatusNotImplemented:
 		e.Error.Type = "not_supported_error"
 	case http.StatusInternalServerError:
@@ -152,13 +217,24 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("POST /v1/systemone", func(w http.ResponseWriter, r *http.Request) { s.handleSystemOne(w, r, c.MaxBody) })
 	mux.HandleFunc("POST /v1/flows/run", func(w http.ResponseWriter, r *http.Request) { s.handleFlowRun(w, r, c.MaxBody) })
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
-		st := s.status()
-		st.Paths = Paths{} // this machine's folders are no business of a client elsewhere
-		writeJSON(w, http.StatusOK, st)
+		writeJSON(w, http.StatusOK, s.httpStatus())
 	})
 	served := []string{"POST /v1/systemone", "POST /v1/flows/run", "GET /v1/models", "GET /v1/status", "GET /health"}
 	if s.cfg.MCP != nil {
-		mux.Handle("/mcp", http.MaxBytesHandler(s.cfg.MCP(s.mcpModel()), c.MaxBody))
+		mcp := http.MaxBytesHandler(s.cfg.MCP(s.mcpModel()), c.MaxBody)
+		if c.Public {
+			// Anyone may ask; only a caller with a key may use MCP.
+			inner := mcp
+			mcp = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !hasKey(r, c.APIKeys) {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="dcide"`)
+					fail(w, http.StatusUnauthorized, "MCP needs an API key")
+					return
+				}
+				inner.ServeHTTP(w, r)
+			})
+		}
+		mux.Handle("/mcp", mcp)
 		served = append(served, "MCP at /mcp")
 	}
 	web := s.cfg.Web != nil
@@ -174,7 +250,7 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "%s %s: dcide serves %s", r.Method, r.URL.Path, servedText)
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.guard(c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The web page's own requests come from its own origin, which needs
 		// no allowing; without the page, none is allowed unasked.
 		if origin := r.Header.Get("Origin"); origin != "" && !(web && sameOrigin(origin, r)) {
@@ -196,7 +272,16 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 				return
 			}
 		}
-		if len(c.APIKeys) == 0 {
+		switch {
+		case c.Public:
+			// A key is optional, but a wrong one is refused: it is a
+			// mistake its sender should hear of.
+			if auth := r.Header.Get("Authorization"); auth != "" && len(c.APIKeys) > 0 && !hasKey(r, c.APIKeys) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="dcide"`)
+				fail(w, http.StatusUnauthorized, "Invalid API Key")
+				return
+			}
+		case len(c.APIKeys) == 0:
 			host := r.Host
 			if h, _, err := net.SplitHostPort(r.Host); err == nil {
 				host = h
@@ -205,13 +290,35 @@ func (s *server) systemOne(c *HTTPConfig) http.Handler {
 				fail(w, http.StatusForbidden, "without an API key, dcide answers only requests addressed to localhost, not %q", r.Host)
 				return
 			}
-		} else if p := r.URL.Path; p != "/health" && p != "/v1/health" && !(web && webPublic(p)) && !hasKey(r, c.APIKeys) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="dcide"`)
-			fail(w, http.StatusUnauthorized, "Invalid API Key")
-			return
+		default:
+			if p := r.URL.Path; p != "/health" && p != "/v1/health" && !(web && webPublic(p)) && !hasKey(r, c.APIKeys) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="dcide"`)
+				fail(w, http.StatusUnauthorized, "Invalid API Key")
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
+}
+
+// httpStatus is the status as a client elsewhere is told it: without this
+// machine's folders, which are none of its business.
+func (s *server) httpStatus() Status {
+	st := s.status()
+	st.Paths = Paths{}
+	st.Options.ModelDir, st.Options.ORTLib = "", ""
+	if st.Info != nil {
+		info := *st.Info
+		info.ModelDir = ""
+		if info.Runtime != "" {
+			info.Runtime = filepath.Base(info.Runtime)
+		}
+		st.Info = &info
+	}
+	if s.scrub != nil {
+		st.Error = s.scrub.String(st.Error)
+	}
+	return st
 }
 
 // mcpModel is the loaded model for the MCP endpoint.
@@ -224,12 +331,8 @@ func (s *server) mcpModel() MCPModel {
 			}
 			return res, nil
 		},
-		Status: func() Status {
-			st := s.status()
-			st.Paths = Paths{}
-			return st
-		},
-		Model: s.modelID,
+		Status: s.httpStatus,
+		Model:  s.modelID,
 	}
 }
 

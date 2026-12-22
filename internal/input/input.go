@@ -92,6 +92,12 @@ type Options struct {
 	// MinFrameSide is the short side, in pixels, SegmentAuto keeps frames
 	// at; 0 is $DCIDE_MIN_FRAME_SIDE, else DefaultMinFrameSide.
 	MinFrameSide int
+	// NoConverters, when set, refuses a document only a program outside
+	// dcide reads - a PDF (pdftotext), an old Office or OpenDocument file
+	// (LibreOffice) - rather than run that program on it. It names what
+	// allows them, for the error: a server's caller cannot have this
+	// machine run one on a file of theirs unless its operator says so.
+	NoConverters string
 	// Warn reports what is read with less than was asked: a video whose
 	// sound track cannot be read is still read for its frames.
 	Warn func(format string, args ...any)
@@ -214,6 +220,9 @@ func LoadAll(sources []Source, o Options) (l Loaded, err error) {
 		}
 		// A document is asked about as the text it holds.
 		if docName := firstNonEmpty(src.Path, src.Name); kind == Auto && docs.Is(docName) {
+			if tool := docs.Converter(docName); tool != "" && o.NoConverters != "" {
+				return l, fmt.Errorf("%s: reading %s files needs %s, which this server does not run on a request's files (%s allows it)", src.Name, strings.ToLower(filepath.Ext(docName)), tool, o.NoConverters)
+			}
 			if data == nil {
 				if data, err = os.ReadFile(src.Path); err != nil {
 					return l, err

@@ -126,8 +126,18 @@ func TestWebPageKeys(t *testing.T) {
 	}
 }
 
+func TestWebNoModelChangesByDefault(t *testing.T) {
+	ws := startWeb(t, HTTPConfig{}, 0)
+	ws.mu.Lock()
+	m := ws.m
+	ws.mu.Unlock()
+	if m.Load != nil || m.CancelLoad != nil {
+		t.Error("the web page may load models without --http-allow-model-changes")
+	}
+}
+
 func TestWebReload(t *testing.T) {
-	ws := startWeb(t, HTTPConfig{}, 200*time.Millisecond)
+	ws := startWeb(t, HTTPConfig{AllowModelChanges: true}, 200*time.Millisecond)
 	ws.mu.Lock()
 	m := ws.m
 	ws.mu.Unlock()

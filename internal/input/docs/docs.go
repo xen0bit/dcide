@@ -45,6 +45,19 @@ func Is(name string) bool {
 	return false
 }
 
+// Converter is the program outside dcide that Text runs to read a file of
+// this name - "pdftotext" or "LibreOffice" - or "" for one dcide reads
+// itself.
+func Converter(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return "pdftotext"
+	case ".doc", ".odt", ".rtf", ".ppt", ".xls", ".odp", ".ods":
+		return "LibreOffice"
+	}
+	return ""
+}
+
 // Timeout bounds one run of pdftotext or LibreOffice.
 var Timeout = 3 * time.Minute
 

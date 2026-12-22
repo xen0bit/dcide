@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xen0bit/dcide/internal/d1/prompt"
@@ -175,5 +176,20 @@ func TestParseKind(t *testing.T) {
 	}
 	if _, err := ParseKind("sound"); err == nil {
 		t.Error("ParseKind(sound) succeeded")
+	}
+}
+
+func TestLoadRefusesConvertersWhenAsked(t *testing.T) {
+	_, _, err := Load([]Source{{Name: "report.pdf", Data: []byte("%PDF-1.4")}}, Options{NoConverters: "--allow"})
+	if err == nil || !strings.Contains(err.Error(), "pdftotext") || !strings.Contains(err.Error(), "--allow") {
+		t.Errorf("a PDF without converters: %v", err)
+	}
+	_, _, err = Load([]Source{{Name: "old.doc", Data: []byte("x")}}, Options{NoConverters: "--allow"})
+	if err == nil || !strings.Contains(err.Error(), "LibreOffice") {
+		t.Errorf("a .doc without converters: %v", err)
+	}
+	// Text typed in is text, whatever it is called.
+	if _, _, err := Load([]Source{{Name: "notes.pdf", Data: []byte("hello"), Kind: Text}}, Options{NoConverters: "--allow"}); err != nil {
+		t.Errorf("text named .pdf: %v", err)
 	}
 }

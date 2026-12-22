@@ -180,7 +180,12 @@ func parseXML(b []byte) (*xnode, error) {
 // pkg is an Office file's parts, by name.
 type pkg struct{ parts map[string][]byte }
 
-const maxPart = 256 << 20
+// maxPart and maxUnpacked bound what an Office file unpacks to, against a
+// zip bomb: one part, and all of them.
+const (
+	maxPart     = 64 << 20
+	maxUnpacked = 256 << 20
+)
 
 func openPkg(b []byte) (*pkg, error) {
 	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
@@ -197,14 +202,14 @@ func openPkg(b []byte) (*pkg, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(r, maxPart+1))
+		data, err := io.ReadAll(io.LimitReader(r, int64(min(maxPart, maxUnpacked-total))+1))
 		_ = r.Close()
 		if err != nil {
 			return nil, err
 		}
 		total += len(data)
-		if len(data) > maxPart || total > 4*maxPart {
-			return nil, fmt.Errorf("the file unpacks to more than %d MiB", 4*maxPart>>20)
+		if len(data) > maxPart || total > maxUnpacked {
+			return nil, fmt.Errorf("the file unpacks to more than %d MiB", maxUnpacked>>20)
 		}
 		p.parts[f.Name] = data
 	}

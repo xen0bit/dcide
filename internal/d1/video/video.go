@@ -360,6 +360,15 @@ func (c *Clip) decodeAt(idx []int, use func(at, i int, p planes)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// A decoder that meets a stream it was not written for fails
+			// this video, not the program reading it.
+			defer func() {
+				if p := recover(); p != nil {
+					mu.Lock()
+					errs = append(errs, fmt.Errorf("the video could not be decoded: %v", p))
+					mu.Unlock()
+				}
+			}()
 			for {
 				mu.Lock()
 				if next >= len(runs) || len(errs) > 0 {

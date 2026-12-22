@@ -101,3 +101,70 @@ func TestServeWebFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestServePublicFlags(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCIDE_HTTP", "")
+	t.Setenv("DCIDE_API_KEY", "")
+	t.Setenv("DCIDE_HTTP_MODEL_CHANGES", "")
+	parse := func(args ...string) (*serveFlags, error) {
+		fs, f := newServeFlags("serve")
+		if err := fs.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.http()
+		return f, err
+	}
+	// Public lets a listener beyond loopback go without a key.
+	fs, f := newServeFlags("serve")
+	_ = fs.Parse([]string{"--http", "0.0.0.0:8080", "--http-public"})
+	hc, err := f.http()
+	if err != nil || !hc.Public || hc.AllowModelChanges || hc.AllowConverters {
+		t.Fatalf("--http-public: %+v, %v", hc, err)
+	}
+	if _, err := parse("--http", "0.0.0.0:8080", "--http-public", "--mcp"); err == nil {
+		t.Error("public MCP without a key was allowed")
+	}
+	if _, err := parse("--http-public"); err == nil {
+		t.Error("--http-public without --http was taken")
+	}
+	if _, err := parse("--http", "127.0.0.1:8080", "--http-max-media", "0"); err == nil {
+		t.Error("--http-max-media 0 was taken")
+	}
+	// Model changes and converters are the operator's to turn on.
+	fs, f = newServeFlags("serve")
+	_ = fs.Parse([]string{"--http", "127.0.0.1:8080", "--http-allow-converters", "--http-max-queue", "0", "--http-rate", "0"})
+	if hc, err = f.http(); err != nil || !hc.AllowConverters || hc.AllowModelChanges || hc.MaxQueue >= 0 || hc.RatePerMinute >= 0 {
+		t.Errorf("%+v, %v", hc, err)
+	}
+	t.Setenv("DCIDE_HTTP_MODEL_CHANGES", "1")
+	fs, f = newServeFlags("serve")
+	_ = fs.Parse([]string{"--http", "127.0.0.1:8080"})
+	if hc, err = f.http(); err != nil || !hc.AllowModelChanges {
+		t.Errorf("DCIDE_HTTP_MODEL_CHANGES=1: %+v, %v", hc, err)
+	}
+}
+
+func TestServeLogFlags(t *testing.T) {
+	for _, c := range []struct {
+		format, level string
+		ok            bool
+	}{
+		{"text", "info", true}, {"json", "debug", true}, {"JSON", "warn", true},
+		{"xml", "info", false}, {"text", "loud", false},
+	} {
+		f := &serveFlags{logFormat: c.format, logLevel: c.level}
+		var b strings.Builder
+		l, err := f.logger(&b)
+		if (err == nil) != c.ok {
+			t.Errorf("%s/%s: %v", c.format, c.level, err)
+			continue
+		}
+		if l != nil {
+			l.Warn("hello", "k", 1)
+			if !strings.Contains(b.String(), "hello") {
+				t.Errorf("%s: %q", c.format, b.String())
+			}
+		}
+	}
+}
