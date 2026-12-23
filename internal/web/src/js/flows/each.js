@@ -11,7 +11,8 @@ const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 /* readBy says whether a node reading names (none: everything) reads the
  * input i ({name, item}). */
 export function readBy(i, names) {
-    return !names?.length || names.some((n) => same(n, i.name || i.path || "text") || (i.item && same(n, ITEM)));
+    const name = i.name || i.path || "text";
+    return !names?.length || names.some((n) => same(n, name) || same(n, name.split("/").pop()) || (i.item && same(n, ITEM)));
 }
 
 /* eachRecords is records as one run's inputs for each file: the file,

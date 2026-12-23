@@ -7,6 +7,7 @@ import { Results } from "../answers.js";
 import { app, error, info, status, warn } from "../app.js";
 import { button, copy, download, field, fill, h, modal, pickFiles, prompt, when } from "../dom.js";
 import { answerDialog } from "../human.js";
+import { namedInputs, namesOf, pickedItems } from "../files.js";
 import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
 import { readBy } from "./each.js";
@@ -70,6 +71,7 @@ function stepWords(s) {
         case "end":
             return `The run ended here: ${s.ending}.`;
         case "set":
+        case "jq":
             return `Set ${answersLine(s)}.`;
         case "flow":
             return `Ran a sub-flow, which ended ${answersLine(s) || s.answers?.ending || ""}; its steps are listed under this one.`;
@@ -104,6 +106,9 @@ export function outcome(run) {
     return run.ending || "";
 }
 
+/* ended is the outcome, marked when the run ended with a warning. */
+export const ended = (run) => outcome(run) + (!run.stopped && !run.error && run.warnings?.length ? " ⚠" : "");
+
 function tokens(run) {
     let n = 0;
     for (const s of run.steps || []) n += (s.tokens || 0) + (s.sub ? tokens(s.sub) : 0) + (s.runs || []).reduce((a, r) => a + tokens(r), 0);
@@ -111,7 +116,7 @@ function tokens(run) {
 }
 
 function inputNames(ins) {
-    return (ins || []).map((i) => i.name || i.path || "text").join(", ");
+    return namesOf((ins || []).map((i) => i.name || i.path || "text"));
 }
 
 /* RunPane is the Result tab; with watch, a run of somebody else's, which
@@ -121,6 +126,7 @@ export class RunPane {
         this.v = view;
         this.idle = watch ? "Each step it takes shows here, with its answers." : "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.";
         this.head = h("div.note", this.idle);
+        this.warns = h("div.warn", { hidden: true });
         this.outs = h("div.row.wrap");
         this.list = h("table.rows.steps");
         this.btns = watch ? [] : [
@@ -130,7 +136,7 @@ export class RunPane {
             button("Copy JSON", () => this.copyJSON(), { title: "the whole run as JSON, as dcide flow run --json prints it" }),
         ];
         this.ans = new Results({ empty: "Select a step to see its answers." });
-        this.el = h("div.runpane", this.head, this.outs, h("div.split", h("div.steps", h("div.tablewrap", this.list), h("div.row", this.btns)), this.ans.el));
+        this.el = h("div.runpane", this.head, this.warns, this.outs, h("div.split", h("div.steps", h("div.tablewrap", this.list), h("div.row", this.btns)), this.ans.el));
         this.clear();
     }
 
@@ -140,6 +146,7 @@ export class RunPane {
         this.sel = -1;
         fill(this.list, h("tbody"));
         fill(this.outs);
+        this.warns.hidden = true;
         this.ans.clear("Select a step to see its answers.");
         this.head.textContent = this.idle;
         this.head.className = "note";
@@ -181,6 +188,9 @@ export class RunPane {
         if (run.parent) text += ` · forked from ${run.parent} at step ${run.fork_step}`;
         this.head.textContent = text;
         this.head.className = cls;
+        const warned = (!run.error && run.warnings) || [];
+        fill(this.warns, warned.map((w) => h("div", `⚠ ${w}`)));
+        this.warns.hidden = !warned.length;
         const outs = Object.entries(run.outputs || {});
         if (outs.length) fill(this.outs, h("span.muted", "It made"), outs.map(([name, body]) => button(`⭳ ${name}`, () => download(name.split("/").pop(), body, "text/plain"), { class: "small", title: `download ${name}` })));
         this.enable(true);
@@ -309,6 +319,7 @@ export class TestsPane {
                 button("Remove", () => this.remove()),
                 h("span.grow"),
                 button("Import…", () => this.importSet(), { title: "read a NAME.tests.json, with the files its cases name" }),
+                button("Import folder…", () => this.importSet(true), { title: "read the test set in a folder, with the files and folders its cases name" }),
                 button("Export", () => this.exportSet(), { title: "NAME.tests.json, as dcide flow test reads it (the files its cases name are not in it)" }),
             ),
             h("div.tablewrap", this.list),
@@ -356,7 +367,7 @@ export class TestsPane {
                     this.sel = i;
                     this.render();
                 }, ondblclick: () => this.showRun() },
-                h("td", (r ? (r.pass ? "✓ " : "✗ ") : "") + c.name), h("td", inputNames(c.inputs)), h("td", wants(c)), h("td", { title: (r?.failures || []).join("\n") }, r ? r.error || r.got : "", r && !r.pass ? (r.failures || []).map((x) => h("div.small", x)) : null), h("td.small", (r?.path || []).join(" → ")));
+                h("td", (r ? (r.pass ? "✓ " : "✗ ") : "") + c.name), h("td", inputNames(c.inputs)), h("td", wants(c)), h("td", { title: (r?.failures || []).join("\n") }, r ? r.error || r.got + (r.warnings?.length ? " ⚠" : "") : "", (r?.warnings || []).map((x) => h("div.small.warn", x)), r && !r.pass ? (r.failures || []).map((x) => h("div.small", x)) : null), h("td.small", (r?.path || []).join(" → ")));
             })),
         );
         const passed = [...this.last.values()].filter((r) => r.pass).length;
@@ -476,31 +487,26 @@ export class TestsPane {
         download(`${this.key()}.tests.json`, stringify(suite, 2) + "\n", "application/json");
     }
 
-    async importSet() {
-        const files = await pickFiles({ accept: ".json,image/*,audio/*,video/*,text/*" });
-        const set = files.find((f) => f.name.endsWith(".tests.json")) || files.find((f) => f.name.endsWith(".json"));
-        if (!set) return;
+    async importSet(directory = false) {
+        const files = await pickFiles(directory ? { directory } : { accept: ".json,image/*,audio/*,video/*,text/*" });
+        const sets = files.filter((f) => f.name.endsWith(".tests.json"));
+        const set = sets.find((f) => f.name === `${this.key()}.tests.json`) || sets[0] || (directory ? null : files.find((f) => f.name.endsWith(".json")));
+        if (!set) return directory && files.length ? warn("the folder has no .tests.json file") : undefined;
         try {
             const suite = toPlain(parse(await set.text()));
-            const byName = new Map(files.map((f) => [f.name, f]));
+            const items = pickedItems(files);
+            const dir = items[files.indexOf(set)].path.split("/").slice(0, -1).join("/");
             const missing = [];
             const cases = [];
             for (const c of suite.cases || []) {
-                const inputs = [];
-                for (const i of c.inputs || []) {
-                    if (i.path) {
-                        const base = i.path.split("/").pop();
-                        const f = byName.get(base);
-                        if (f) inputs.push({ name: i.name || base, path: base, kind: i.kind, blob: await store.putBlob(f, base) });
-                        else missing.push(base);
-                    } else inputs.push({ name: i.name || "text", text: i.text, kind: i.kind });
-                }
-                cases.push({ ...c, inputs });
+                const got = await namedInputs(items, dir, c.inputs, this.v.flow?.files, store.putBlob);
+                missing.push(...got.missing);
+                cases.push({ ...c, inputs: got.inputs });
             }
             this.cases = cases;
             await this.keep();
             this.render();
-            if (missing.length) warn(`the test set names files not picked with it: ${[...new Set(missing)].join(", ")}; pick them together with the .tests.json`);
+            if (missing.length) warn(`the test set names files not picked with it: ${[...new Set(missing)].join(", ")}; pick them together with the .tests.json, or import their folder`);
             status(`Read ${cases.length} cases`);
         } catch (e) {
             error(`import tests: ${e.message}`);
@@ -564,7 +570,7 @@ export class HistoryPane {
                 }, ondblclick: () => {
                     this.sel = i;
                     this.show();
-                } }, h("td", when(r.started)), h("td", name), h("td", inputNames(r.inputs)), h("td", o), h("td.num", String(r.steps?.length || 0)), h("td", r.model || ""));
+                } }, h("td", when(r.started)), h("td", name), h("td", inputNames(r.inputs)), h("td", { title: (r.warnings || []).join("\n") }, ended(r)), h("td.num", String(r.steps?.length || 0)), h("td", r.model || ""));
             })),
         );
     }

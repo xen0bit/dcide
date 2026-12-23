@@ -9,10 +9,10 @@ import { Builder } from "../questions.js";
 import { buildCond, defaultCond, exprLines, matchTest, parseExprLines, parseSetLines, setLines, testsFor } from "./conds.js";
 import { condLabel, ports, refs, runsFlow, setTarget, takesBranches } from "./model.js";
 
-const KIND_LABEL = { start: "Start", ask: "Ask", rule: "Rule", set: "Set", flow: "Sub-flow", each: "Each", end: "End" };
+const KIND_LABEL = { start: "Start", ask: "Ask", rule: "Rule", set: "Set", flow: "Sub-flow", each: "Each", jq: "jq", end: "End" };
 export const kindLabel = (k) => KIND_LABEL[k] || k;
 
-const FLOW_GUIDE = `A flow asks questions in steps and branches on the answers. A run starts at Start and follows the wires: an Ask node asks the model about the inputs; its branches test the answers, the first that holds is taken, else "otherwise". A Rule branches on answers already given and variables, a Set changes variables, a Sub-flow runs another flow, an Each runs one over every file or finding, and an End ends the run with an ending. Add nodes with the buttons above the graph, then drag from a node's dot to the node it goes to.`;
+const FLOW_GUIDE = `A flow asks questions in steps and branches on the answers. A run starts at Start and follows the wires: an Ask node asks the model about the inputs; its branches test the answers, the first that holds is taken, else "otherwise". A Rule branches on answers already given and variables, a Set changes variables, a Sub-flow runs another flow, an Each runs one over every file or finding, a jq reshapes what the run has, and an End ends the run with an ending. Add nodes with the buttons above the graph, then drag from a node's dot to the node it goes to.`;
 
 export class Inspector {
     constructor(view) {
@@ -62,6 +62,9 @@ export class Inspector {
             case "set":
                 body.append(this.setFields(n), this.targetRow(n, -1, "Next →"));
                 break;
+            case "jq":
+                body.append(this.jqFields(n), this.letField(n), this.targetRow(n, -1, "Next →"));
+                break;
             case "flow":
                 body.append(this.subflowFields(n), this.letField(n), this.branches(n));
                 break;
@@ -105,6 +108,11 @@ export class Inspector {
             this.v.edited();
         } });
         const result = this.expr(f, "result", 'ending == "found" ? answers.look : nil');
+        const files = h("input", { type: "text", value: (f.files || []).join(", "), placeholder: "every text file", spellcheck: false, oninput: () => {
+            const ps = files.value.split(",").map((s) => s.trim()).filter(Boolean);
+            f.files = ps.length ? ps : undefined;
+            this.v.edited();
+        } });
         const issues = this.v.check?.issues || [];
         fill(
             this.el,
@@ -114,6 +122,7 @@ export class Inspector {
             field("Most steps", steps),
             field("Params", params, "variables a run is given: what an Each or a Sub-flow of another flow passes this one, comma-separated"),
             field("Result", result, "an expression: what a run of this flow gives the Each that runs it"),
+            field("Files", files, "of a folder the flow is run over, the files it reads: patterns such as *.c, src/**/*.py, and !test for those it does not, comma-separated"),
             this.outputs(),
             h("h4", "Checks"),
             issues.length ? issues.map((i) => button(`${i.warning ? "" : "✗ "}${i.node ? `${i.node}: ` : ""}${i.message}`, () => i.node && this.v.select(i.node), { class: `issue ${i.warning ? "warn" : "error"}` })) : h("div.ok", "✓ The flow runs."),
@@ -355,6 +364,23 @@ export class Inspector {
             }
         } });
         return h("div", h("p.muted.small", "One variable a line: name = value sets it (a number, true, false or text); name += 1 adds to it; name := expression works it out from the answers and variables so far. Branches test variables as vars.name."), ta, err);
+    }
+
+    /* jqFields edits a jq node: the program, and where its value goes. */
+    jqFields(n) {
+        const text = Array.isArray(n.jq) ? n.jq.join("\n") : n.jq || "";
+        const ta = h("textarea.code", { rows: Math.max(6, text.split("\n").length), value: text, placeholder: ".vars.findings | group_by(.file)", spellcheck: false, oninput: () => {
+            const lines = ta.value.split("\n");
+            n.jq = !ta.value.trim() ? undefined : lines.length > 1 ? lines : ta.value;
+            this.v.edited();
+        } });
+        const into = h("input", { type: "text", value: n.into || "", placeholder: "result", oninput: () => {
+            n.into = into.value.trim() || undefined;
+            this.v.edited();
+            this.v.draw();
+        } });
+        return h("div", h("p.muted.small", "A jq program that reads the run: .vars, .answers.NODE.QUESTION, .inputs and .path. It gives one value (put several in [ ]), and reaches no file, network or environment."),
+            field("Program", ta), field("Kept as", into, "the variable its value goes to: vars.NAME"));
     }
 
     subflowFields(n) {

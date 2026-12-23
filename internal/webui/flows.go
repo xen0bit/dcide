@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
@@ -224,6 +225,7 @@ func (h *Handler) runner(req flowRequest) (flow.Runner, error) {
 	return flow.Runner{
 		Ask:      session.FlowAsk(asker{h.o.Model.Ask}, req.Options, io),
 		Model:    h.o.Model.Model(),
+		Answers:  assets.AnswersOf(h.o.Model.Model()),
 		Vars:     req.Vars,
 		Input:    text,
 		MaxItems: h.o.MaxItems,
@@ -361,7 +363,7 @@ func (h *Handler) flowRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var wait *errPending
 	if req.Human {
-		runner.Model = "you"
+		runner.Model, runner.Answers = "you", nil
 		runner.Ask = func(_ context.Context, q flow.Request) (*engine.Result, error) {
 			wait = &errPending{q}
 			return nil, wait
@@ -636,6 +638,8 @@ func (h *Handler) flowEdit(w http.ResponseWriter, r *http.Request) {
 			n.Title = "Rule"
 		case flow.KindSet:
 			n.Set = map[string]any{"flag": true}
+		case flow.KindJQ:
+			n.JQ, n.Into = ".vars", "result"
 		case flow.KindEach:
 			n.Title = "Each"
 			n.Over, n.Collect = "inputs", "results"

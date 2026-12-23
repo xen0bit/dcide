@@ -45,6 +45,8 @@ export function normNode(n) {
         as: get(n, "as") || undefined,
         collect: get(n, "collect") || undefined,
         on_error: get(n, "on_error") || undefined,
+        jq: plainOf(get(n, "jq")) || undefined,
+        into: get(n, "into") || undefined,
         ending: get(n, "ending") || undefined,
     };
     if (!node.branches.length) node.branches = undefined;
@@ -63,6 +65,7 @@ export function normFlow(v) {
         params: list(plainOf(get(v, "params"))),
         result: get(v, "result") || undefined,
         outputs: some(plainOf(get(v, "outputs"))),
+        files: list(plainOf(get(v, "files"))),
         nodes: (get(v, "nodes") || []).map(normNode),
         inputs: (get(v, "inputs") || []).map(normInput),
     };
@@ -93,6 +96,8 @@ export function forServer(f, { keepBlobs = false } = {}) {
         as: n.as || undefined,
         collect: n.collect || undefined,
         on_error: n.on_error || undefined,
+        jq: n.jq?.length ? n.jq : undefined,
+        into: n.into || undefined,
         ending: n.ending || undefined,
     }));
     const inputs = (f.inputs || []).map((i) => {
@@ -100,7 +105,7 @@ export function forServer(f, { keepBlobs = false } = {}) {
         if (keepBlobs) o.blob = i.blob;
         return o;
     });
-    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, params: list(f.params), result: f.result || undefined, outputs: some(f.outputs), nodes, inputs: inputs.length ? inputs : undefined };
+    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, params: list(f.params), result: f.result || undefined, outputs: some(f.outputs), files: list(f.files), nodes, inputs: inputs.length ? inputs : undefined };
 }
 
 /* fileText is NAME.flow.json, as dcide flow run reads it. */
@@ -205,6 +210,7 @@ export function varNames(f) {
     for (const m of f.nodes) {
         for (const k of [...Object.keys(m.set || {}), ...Object.keys(m.add || {}), ...Object.keys(m.let || {})]) vars.add(k);
         if (m.collect) vars.add(m.collect);
+        if (m.into) vars.add(m.into);
     }
     return [...vars];
 }

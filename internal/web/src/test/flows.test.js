@@ -12,6 +12,9 @@ describe("collections and expressions", () => {
             const text = readFileSync(`${dir}${name}.flow.json`, "utf8");
             expect(JSON.parse(stringify(forServer(clone(parseFlow(text)))))).toEqual(JSON.parse(text));
         }
+        const repo = readFileSync(`${dir}../review-repo/review-repo.flow.json`, "utf8");
+        expect(JSON.parse(stringify(forServer(clone(parseFlow(repo)))))).toEqual(JSON.parse(repo));
+        expect(varNames(parseFlow(repo))).toEqual(["raw", "suspects", "findings"]);
         const all = { id: "e", kind: "each", over: "inputs", as: "f", with: { a: "1" }, collect: "c", on_error: "skip", flow: "x.flow.json", let: { b: "2" }, branches: [{ when: [{ expr: "true", not: true }, { ref: "scan", answered: false }], to: "z" }] };
         expect(JSON.parse(stringify(forServer(parseFlow(JSON.stringify({ name: "n", start: "s", params: ["p"], result: "1", nodes: [all] }))))).nodes[0]).toEqual(all);
     });

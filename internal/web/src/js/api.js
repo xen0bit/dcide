@@ -135,10 +135,26 @@ export async function askStream(body, signal, onProgress) {
  * it is sent again. */
 const uploaded = new WeakMap();
 
+/* A folder's files are sent a few at a time. */
+const SENDING = 4;
+let sending = 0;
+const waiting = [];
+
+async function inTurn(f) {
+    if (sending >= SENDING) await new Promise((go) => waiting.push(go));
+    else sending++;
+    try {
+        return await f();
+    } finally {
+        if (waiting.length) waiting.shift()();
+        else sending--;
+    }
+}
+
 export async function upload(blob, name, signal) {
     const known = uploaded.get(blob);
     if (known) return known;
-    const p = call(`media?name=${encodeURIComponent(name || blob.name || "file")}`, { body: blob, signal }).catch((e) => {
+    const p = inTurn(() => call(`media?name=${encodeURIComponent(name || blob.name || "file")}`, { body: blob, signal })).catch((e) => {
         uploaded.delete(blob);
         throw e;
     });

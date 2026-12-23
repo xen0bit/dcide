@@ -200,7 +200,7 @@ export class Graph {
                 s("rect", { width: g.width, height: hgt, rx: 6, class: "body" }),
                 s("rect", { width: 6, height: hgt, rx: 3, fill: color, class: "stripe" }),
                 s("text", { x: 14, y: 20, class: "title" }, clip(n.title || n.id, 20)),
-                s("text", { x: 14, y: 36, class: "sub" }, clip(n.kind === "end" ? `ends ${n.ending || n.id}` : n.kind === "flow" ? `runs ${n.flow || "?"}` : n.kind === "each" ? `${n.flow || "?"} for each of ${n.over || "?"}` : `${n.kind} · ${n.id}`, 26)),
+                s("text", { x: 14, y: 36, class: "sub" }, clip(n.kind === "end" ? `ends ${n.ending || n.id}` : n.kind === "flow" ? `runs ${n.flow || "?"}` : n.kind === "each" ? `${n.flow || "?"} for each of ${n.over || "?"}` : n.kind === "jq" ? `jq ⇒ ${n.into || "?"}` : `${n.kind} · ${n.id}`, 26)),
             );
             if (this.issues.get(n.id)) box.append(s("text", { x: g.width - 8, y: 18, "text-anchor": "end", class: "issue" }, "!"));
             ports(n).forEach((pt, i) => {

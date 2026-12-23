@@ -6,6 +6,7 @@
 import { APIError, call, stream, withMedia } from "../api.js";
 import { app, error, info, status, warn } from "../app.js";
 import { button, confirmDialog, copy, debounce, download, fill, h, pickFiles, prompt, select, tabs } from "../dom.js";
+import { namedInputs, pickedItems } from "../files.js";
 import { answerDialog } from "../human.js";
 import { Inputs, Picture } from "../inputs.js";
 import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
@@ -16,7 +17,7 @@ import { eachRecords, namesFiles, textClash } from "./each.js";
 import { Graph } from "./graph.js";
 import { Inspector, kindLabel } from "./inspector.js";
 import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflowNames } from "./model.js";
-import { HistoryPane, outcome, RunPane, TestsPane, toWire } from "./runs.js";
+import { ended, HistoryPane, RunPane, TestsPane, toWire } from "./runs.js";
 
 const UNDO = 100;
 const AGGREGATE = "Aggregate results";
@@ -37,6 +38,7 @@ export class FlowsView {
         this.inspector = new Inspector(this);
         this.inputs = new Inputs({
             flow: true,
+            patterns: () => this.flow?.files || [],
             clash: (texts) => textClash(this.flow, texts),
             onselect: (i) => {
                 const at = this.batch.findIndex((x) => x.file && x.file === this.inputs.files[i]);
@@ -73,12 +75,13 @@ export class FlowsView {
             group("File",
                 button("New", () => this.newFlow(), { title: "a new flow: a start, one question, an end for each answer" }),
                 button("Open…", () => this.importFiles(), { title: "read a NAME.flow.json, with the sample files it names (pick them together)" }),
+                button("Open folder…", () => this.importFiles(true), { title: "read the flow in a folder, with its sub-flows, samples and test set" }),
                 button("Save", () => this.save(), { title: "keep the flow in this browser (Ctrl+S)" }),
                 button("Save as…", () => this.saveAs(), { title: "keep the flow in this browser under another name" }),
                 button("Download", () => this.download(), { title: "save NAME.flow.json, as dcide flow run reads it" }),
             ),
             group("Build: add a node, then wire it",
-                ["ask", "rule", "set", "flow", "each", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
+                ["ask", "rule", "set", "jq", "flow", "each", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
                 button("Arrange", () => this.arrange(), { class: "small", title: "place the nodes in columns from the start" }),
                 button("Fit", () => this.graph.fit(), { class: "small", title: "fit the flow in the view" }),
                 button("−", () => this.graph.zoomBy(1 / 1.2), { class: "small icon", title: "zoom out (Ctrl+wheel)" }),
@@ -296,23 +299,14 @@ export class FlowsView {
         this.renderTitle();
     }
 
-    /* exampleFile is a built-in example's file, kept in this browser. */
-    async exampleFile(ex, rel) {
-        const resp = await call(`examples/${encodeURIComponent(ex)}/${rel.split("/").map(encodeURIComponent).join("/")}`, { raw: true });
-        const blob = await resp.blob();
-        const base = rel.split("/").pop();
-        return store.putBlob(new File([blob], base, { type: blob.type }), base);
-    }
-
-    async exampleInputs(ex, ins) {
-        const out = [];
-        for (const i of ins || []) {
-            if (i.path) {
-                const base = i.path.split("/").pop();
-                out.push({ name: i.name || base, path: base, kind: i.kind, blob: await this.exampleFile(ex, i.path) });
-            } else out.push({ ...i });
-        }
-        return out;
+    /* exampleInputs are a built-in example's inputs, their files kept in
+     * this browser. */
+    async exampleInputs(ex, ins, patterns) {
+        const items = ex.files.map((path) => ({ path, load: async () => {
+            const blob = await call(`examples/${encodeURIComponent(ex.name)}/${path.split("/").map(encodeURIComponent).join("/")}`, { raw: true }).then((r) => r.blob());
+            return new File([blob], path.split("/").pop(), { type: blob.type });
+        } }));
+        return (await namedInputs(items, "", ins, patterns, store.putBlob)).inputs;
     }
 
     async openExample(name, { quiet = false } = {}) {
@@ -322,11 +316,11 @@ export class FlowsView {
         try {
             const text = await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text());
             const f = parseFlow(text);
-            f.inputs = await this.exampleInputs(name, f.inputs);
+            f.inputs = await this.exampleInputs(ex, f.inputs, f.files);
             if (ex.tests && !(await store.get("tests", f.name))) {
                 const suite = toPlain(parse(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.tests)}`, { raw: true }).then((r) => r.text())));
                 const cases = [];
-                for (const c of suite.cases || []) cases.push({ ...c, inputs: await this.exampleInputs(name, c.inputs) });
+                for (const c of suite.cases || []) cases.push({ ...c, inputs: await this.exampleInputs(ex, c.inputs, f.files) });
                 await store.put("tests", f.name, { flow: f.name, cases });
             }
             this.inputs.clear();
@@ -413,29 +407,38 @@ export class FlowsView {
         if (this.flow.inputs?.some((i) => i.blob)) info("the flow's sample files are named by their names: put them beside the flow file to run it with dcide flow run");
     }
 
-    async importFiles() {
-        const files = await pickFiles({ accept: ".json,image/*,audio/*,video/*,text/*,.pdf,.docx" });
-        const ff = files.find((f) => f.name.endsWith(EXT)) || files.find((f) => f.name.endsWith(".json"));
-        if (!ff) return;
+    async importFiles(directory = false) {
+        const files = await pickFiles(directory ? { directory } : { accept: ".json,image/*,audio/*,video/*,text/*,.pdf,.docx" });
+        const flows = files.filter((f) => f.name.endsWith(EXT));
+        const top = files[0]?.webkitRelativePath?.split("/")[0];
+        // A folder's own flow is called as it is, or runs the others in it.
+        let ff = flows.find((f) => f.name === top + EXT);
+        if (!ff && flows.length > 1) {
+            const texts = await Promise.all(flows.map((f) => f.text()));
+            ff = flows.find((f) => !texts.some((t) => t.includes(`"${f.name}"`)));
+        }
+        ff ||= flows[0] || (directory ? null : files.find((f) => f.name.endsWith(".json")));
+        if (!ff) return directory && files.length ? warn(`${top} has no ${EXT} file`) : undefined;
         if (!(await this.confirmLeave())) return;
         try {
             const f = parseFlow(await ff.text());
-            const byName = new Map(files.map((x) => [x.name, x]));
-            const missing = [];
-            for (const i of f.inputs || []) {
-                if (!i.path) continue;
-                const base = i.path.split("/").pop();
-                const file = byName.get(base);
-                if (file) {
-                    i.name = i.name || base;
-                    i.path = base;
-                    i.blob = await store.putBlob(file, base);
-                } else missing.push(base);
-            }
-            f.inputs = (f.inputs || []).filter((i) => !i.path || i.blob);
+            const items = pickedItems(files);
+            const dir = items[files.indexOf(ff)].path.split("/").slice(0, -1).join("/");
+            const { inputs, missing } = await namedInputs(items, dir, f.inputs, f.files, store.putBlob);
+            f.inputs = inputs;
+            const subs = new Map();
+            for (const file of flows) if (file !== ff) subs.set(flowName(file.name), parseFlow(await file.text()));
             if (missing.length) warn(`the flow names sample files not picked with it: ${missing.join(", ")}`);
             this.inputs.clear();
             await this.setFlow(f, { savedText: "" });
+            this.lent = subs;
+            await this.runCheck();
+            const set = files.find((x) => x.name === `${f.name}.tests.json`);
+            if (set && !this.tests.kept) {
+                const cases = [];
+                for (const c of toPlain(parse(await set.text())).cases || []) cases.push({ ...c, inputs: (await namedInputs(items, dir, c.inputs, f.files, store.putBlob)).inputs });
+                this.tests.lend(cases);
+            }
             status(`Read ${ff.name}: Save keeps it in this browser`);
         } catch (e) {
             error(`open ${ff.name}: ${e.message}`);
@@ -727,7 +730,7 @@ export class FlowsView {
             if (run.error) {
                 status(`${this.flow.name} stopped: ${run.error}`);
                 if (!run.stopped) error(`flow ${this.flow.name}: ${run.error}`);
-            } else status(`${this.flow.name} ended ${run.ending} after ${run.steps.length} steps (${Number(run.seconds).toFixed(1)} s)`);
+            } else status(`${this.flow.name} ended ${ended(run)} after ${run.steps.length} steps (${Number(run.seconds).toFixed(1)} s)`);
         } catch (e) {
             if (e.name === "AbortError") {
                 this.result.failed("Stopped.");
@@ -872,7 +875,7 @@ export class FlowsView {
         this.batch.push(item);
         this.chart.add(item);
         const at = this.inputs.files.indexOf(item.file);
-        if (at >= 0) this.inputs.setAnswer(at, item.error ? "failed" : outcome(item.run));
+        if (at >= 0) this.inputs.setAnswer(at, item.error ? "failed" : ended(item.run));
     }
 
     /* showItem shows the run of the batch's file i: its bar, its path on
@@ -965,7 +968,10 @@ export class FlowsView {
     async copyCommand() {
         const parts = ["dcide", "flow", "run", shq(`${this.flow.name}${EXT}`)];
         if (this.inputs.eachMode()) parts.push("--each");
-        for (const i of await this.inputs.record()) parts.push(i.blob ? shq(i.name) : `--state ${shq(i.text)}`);
+        const whole = this.inputs.whole();
+        for (const root of whole) parts.push(shq(`./${root}`));
+        const alone = new Set(this.inputs.files.filter((f) => !whole.includes(f.root)).map((f) => f.name));
+        for (const i of await this.inputs.record()) if (!i.blob || alone.has(i.name)) parts.push(i.blob ? shq(i.name) : `--state ${shq(i.text)}`);
         const cmd = parts.join(" ");
         if (await copy(cmd)) status(`Copied: ${cmd}`);
     }
