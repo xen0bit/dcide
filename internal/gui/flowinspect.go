@@ -122,6 +122,10 @@ func (v *flowsView) showInspector() {
 		case flow.KindSet:
 			next(v.setFields(f, n))
 			next(v.targetRow(f, n, flow.PortNext, "Next →"))
+		case flow.KindJQ:
+			next(v.jqFields(f, n))
+			next(v.letFields(f, n))
+			next(v.targetRow(f, n, flow.PortNext, "Next →"))
 		case flow.KindFlow:
 			next(v.subflowFields(f, n))
 			next(v.letFields(f, n))
@@ -161,10 +165,12 @@ func (v *flowsView) flowPanel() {
 	tip(params, "variables a run is given: what an Each or a Sub-flow of another flow passes this one, comma-separated")
 	result := entry(f, v.f.Result, 24)
 	tip(result, "an expression: what a run of this flow gives the Each that runs it")
+	wanted := entry(f, strings.Join(v.f.Files, ", "), 24)
+	tip(wanted, "of a folder the flow is run over, the files it reads (every text file when empty): patterns such as *.c, src/**/*.py, and !test for those it does not, comma-separated")
 	rows := []struct {
 		text string
 		w    tk.Widget
-	}{{"name", name}, {"what it is for", summary.frame}, {"most steps", steps}, {"params", params}, {"result", result}}
+	}{{"name", name}, {"what it is for", summary.frame}, {"most steps", steps}, {"params", params}, {"result", result}, {"files", wanted}}
 	for i, r := range rows {
 		tk.Grid(label(f, r.text, "Muted"), tk.Row(i+1), tk.Column(0), tk.Sticky("nw"), tk.Padx("0 1m"), tk.Pady("0.3m"))
 		tk.Grid(r.w, tk.Row(i+1), tk.Column(1), tk.Sticky("we"), tk.Pady("0.3m"))
@@ -178,6 +184,15 @@ func (v *flowsView) flowPanel() {
 		for _, s := range strings.Split(params.Textvariable(), ",") {
 			if s = strings.TrimSpace(s); s != "" {
 				v.f.Params = append(v.f.Params, s)
+			}
+		}
+		v.edited()
+	}))
+	tk.Bind(wanted, "<KeyRelease>", tk.Command(func() {
+		v.f.Files = nil
+		for _, s := range strings.Split(wanted.Textvariable(), ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				v.f.Files = append(v.f.Files, s)
 			}
 		}
 		v.edited()
@@ -1017,6 +1032,32 @@ func (v *flowsView) exprFields(f *tk.Window, title, help string, of *map[string]
 // letFields edits the variables a node works out.
 func (v *flowsView) letFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	return v.exprFields(f, "Work out (name = expression, one a line)", "variables worked out from the answers so far, before the branches are tried: severity = yes(answers.read.bad) ? \"high\" : \"low\". dcide flow guide expressions says what one can be", &n.Let)
+}
+
+// jqFields edits a jq node: its program, and the variable it gives.
+func (v *flowsView) jqFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
+	box := f.TFrame()
+	b := box.Window
+	tk.GridColumnConfigure(box, 1, tk.Weight(1))
+	tk.Grid(label(b, "A jq program that reads the run: .vars, .answers.NODE.QUESTION, .inputs and .path. It gives one value (put several in [ ]), and reaches no file, network or environment.", "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"))
+	prog := newTextBox(b, 8, tk.Width(34))
+	prog.set(string(n.JQ))
+	tk.Grid(prog.frame, tk.Row(1), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"), tk.Pady("0.5m"))
+	tk.Bind(prog.t, "<KeyRelease>", tk.Command(func() {
+		n.JQ = flow.Lines(strings.TrimRight(prog.text(), "\n"))
+		v.edited()
+		v.nodeIssues()
+	}))
+	tk.Grid(label(b, "kept as", "Muted"), tk.Row(2), tk.Column(0), tk.Sticky("w"), tk.Padx("0 1m"))
+	into := entry(b, n.Into, 20)
+	tip(into, "the variable the program's value goes to: vars.NAME")
+	tk.Grid(into, tk.Row(2), tk.Column(1), tk.Sticky("we"))
+	tk.Bind(into, "<KeyRelease>", tk.Command(func() {
+		n.Into = strings.TrimSpace(into.Textvariable())
+		v.edited()
+		v.nodeIssues()
+	}))
+	return box
 }
 
 // eachFields edits what an each node runs over, and what it does with the

@@ -13,6 +13,7 @@ import (
 
 	tk "modernc.org/tk9.0"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
@@ -29,16 +30,17 @@ func (v *flowsView) flowRunner(ctx context.Context, load func(string) (*flow.Flo
 	if err != nil {
 		return flow.Runner{}, err
 	}
-	model := session.ModelName(settings)
+	model := session.AskerModel(asker, settings)
+	answers := assets.AnswersOf(model)
 	if _, ok := asker.(humanAsker); ok {
-		model = humanDevice
+		model, answers = humanDevice, nil
 	}
 	w := v.w
 	in := input.Options{MinFrameSide: w.prefs.minFrameSide(), Warn: func(f string, args ...any) {
 		s := fmt.Sprintf(f, args...)
 		post(func() { w.warnf("%s", s) })
 	}}
-	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Load: load, Input: input.Options{MinFrameSide: in.MinFrameSide}}, nil
+	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Answers: answers, Load: load, Input: input.Options{MinFrameSide: in.MinFrameSide}}, nil
 }
 
 // run runs the flow over the inputs tab's inputs, lighting the path as it
@@ -91,6 +93,10 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent *f
 		v.w.statusRunf("Add the inputs to run the flow over: files, or text")
 		return
 	}
+	root := ""
+	if parent == nil {
+		root = v.in.root()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancelRun = cancel
 	v.busy(true)
@@ -111,6 +117,9 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent *f
 			r.Script = script
 			if path != "" {
 				r.Base = filepath.Dir(path)
+			}
+			if root != "" {
+				r.Base = root // a folder's files are named by their paths in it
 			}
 			if parent != nil {
 				r.Vars = parent.Given
@@ -151,7 +160,7 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent *f
 				}
 				return
 			}
-			v.w.statusRunf("%s ended %s after %d steps (%.1f s)", f.Name, run.Ending, len(run.Steps), run.Seconds)
+			v.w.statusRunf("%s ended %s after %d steps (%.1f s)", f.Name, flow.SummaryOf(run).Ended(), len(run.Steps), run.Seconds)
 		})
 	}()
 }
@@ -277,7 +286,7 @@ func (v *flowsView) runEach() {
 func (v *flowsView) setEnding(path string, run *flow.Run) {
 	for i, f := range v.in.files {
 		if f.path == path {
-			end := run.Outcome()
+			end := flow.SummaryOf(run).Ended()
 			if run.Error != "" {
 				end = "failed"
 			}
@@ -530,17 +539,16 @@ func (p *runPane) show(run *flow.Run) {
 	for _, s := range run.Steps {
 		p.addStep(s)
 	}
-	names := make([]string, len(run.Inputs))
-	for i, in := range run.Inputs {
-		names[i] = in.Label()
-	}
-	text := fmt.Sprintf("Ended %s after %d steps · %s · %s · %.1f s · %d tokens · run %s", run.Ending, len(run.Steps), strings.Join(names, ", "), run.Model, run.Seconds, run.Tokens(), run.ID)
+	text := fmt.Sprintf("Ended %s after %d steps · %s · %s · %.1f s · %d tokens · run %s", run.Ending, len(run.Steps), flow.SummaryOf(run).Inputs, run.Model, run.Seconds, run.Tokens(), run.ID)
 	style := "OK.TLabel"
 	switch {
 	case run.Stopped:
 		text, style = "Stopped after "+fmt.Sprint(len(run.Steps))+" steps.", "Muted.TLabel"
 	case run.Error != "":
 		text, style = "Did not end: "+run.Error, "Error.TLabel"
+	}
+	if run.Error == "" && len(run.Warnings) > 0 {
+		text, style = "⚠ "+strings.Join(run.Warnings, "\n⚠ ")+"\n"+text, "Warn.TLabel"
 	}
 	if run.Parent != "" {
 		text += fmt.Sprintf(" · forked from %s at step %d", run.Parent, run.ForkStep)
@@ -680,7 +688,7 @@ func stepWords(s flow.Step) string {
 		return "The run began here."
 	case flow.KindEnd:
 		return "The run ended here: " + s.Ending + "."
-	case flow.KindSet:
+	case flow.KindSet, flow.KindJQ:
 		return "Set " + session.AnswersLine(s) + "."
 	case flow.KindFlow:
 		return "Ran a sub-flow, which ended " + session.AnswersLine(s) + "; its steps are listed under this one."
@@ -917,7 +925,7 @@ func (h *historyPane) refresh() {
 		case "stopped":
 			tag = "dim"
 		}
-		h.list.add("", fmt.Sprint(i), s.Started.Local().Format("2006-01-02 15:04:05"), []string{name, s.Inputs, s.Outcome, fmt.Sprint(s.Steps), s.Model}, tag)
+		h.list.add("", fmt.Sprint(i), s.Started.Local().Format("2006-01-02 15:04:05"), []string{name, s.Inputs, s.Ended(), fmt.Sprint(s.Steps), s.Model}, tag)
 	}
 	where := "this flow's runs"
 	if checked(h.all.Variable()) {

@@ -114,6 +114,11 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 			return ""
 		}
 		return v.f.TextClash(texts)
+	}, func() *flow.Flow {
+		if v.f == nil {
+			return &flow.Flow{}
+		}
+		return v.f.Clone()
 	})
 	v.in.onSelect = func(path string) {
 		if i := v.itemAt(path); i >= 0 && i != v.pinned {
@@ -194,14 +199,14 @@ func (v *flowsView) toolbar(f *tk.Window) {
 	group := func(name string) *tk.TFrameWidget {
 		g := bar.TFrame()
 		tk.Grid(label(g.Window, name, "Muted"), tk.Row(0), tk.Column(0), tk.Columnspan(20), tk.Sticky("w"))
-		tk.Grid(g, tk.Row(0), tk.Column(col), tk.Sticky("nw"), tk.Padx("0 3m"))
+		tk.Grid(g, tk.Row(0), tk.Column(col), tk.Sticky("nw"), tk.Padx("0 0.8m"))
 		col++
 		return g
 	}
 	btnIn := func(g *tk.TFrameWidget, text, help string, do func()) *tk.TButtonWidget {
 		b := g.TButton(tk.Txt(text), tk.Width(-len([]rune(text))), tk.Style("Small.TButton"), tk.Command(do))
 		tip(b, help)
-		tk.Grid(b, tk.Row(1), tk.Column(len(tk.WinfoChildren(g.Window))-1), tk.Padx("0 0.5m"))
+		tk.Grid(b, tk.Row(1), tk.Column(len(tk.WinfoChildren(g.Window))-1), tk.Padx("0 0.2m"))
 		return b
 	}
 	file := group("File")
@@ -213,7 +218,7 @@ func (v *flowsView) toolbar(f *tk.Window) {
 	btnIn(file, "Save as…", "save the flow under another name", func() { v.saveAs() })
 
 	build := group("Build: add a node, then wire it")
-	for _, k := range []string{flow.KindAsk, flow.KindRule, flow.KindSet, flow.KindFlow, flow.KindEach, flow.KindEnd} {
+	for _, k := range []string{flow.KindAsk, flow.KindRule, flow.KindSet, flow.KindJQ, flow.KindFlow, flow.KindEach, flow.KindEnd} {
 		btnIn(build, "+ "+kindLabel(k), flow.KindHelp[k], func() { v.addNode(k) })
 	}
 	btnIn(build, "Arrange", "place the nodes in columns from the start", func() { v.arrange() })
@@ -258,6 +263,8 @@ func kindLabel(k string) string {
 		return "Ask"
 	case flow.KindFlow:
 		return "Sub-flow"
+	case flow.KindJQ:
+		return "jq"
 	}
 	return capitalize(k)
 }
@@ -623,7 +630,15 @@ func (v *flowsView) copyCommand() {
 	if v.in.eachMode() {
 		parts = append(parts, "--each")
 	}
-	for _, in := range v.inputs() {
+	folders := map[string]bool{}
+	for i, in := range v.inputs() {
+		if i < len(v.in.files) && v.in.whole(v.in.files[i].root) {
+			if root := v.in.files[i].root; !folders[root] {
+				folders[root] = true
+				parts = append(parts, shellQuote(root))
+			}
+			continue
+		}
 		if in.Path != "" {
 			parts = append(parts, shellQuote(in.Path))
 		} else {

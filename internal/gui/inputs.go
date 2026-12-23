@@ -29,6 +29,7 @@ import (
 // inputFile is one -f FILE.
 type inputFile struct {
 	path string
+	root string     // the folder it was added with
 	kind input.Kind // sniffed: what dcide will read it as
 	info string
 	err  error
@@ -36,15 +37,19 @@ type inputFile struct {
 
 // inputsPanel is what is asked about: files, and text given inline.
 type inputsPanel struct {
-	w       *window
-	frame   *tk.TFrameWidget
-	files   []*inputFile
-	tv      *tk.TTreeviewWidget
-	state   *textBox
-	kind    *tk.TComboboxWidget
-	start   *tk.TEntryWidget
-	end     *tk.TEntryWidget
-	noAudio *tk.TCheckbuttonWidget
+	w     *window
+	frame *tk.TFrameWidget
+	files []*inputFile
+	// wants is the flow whose files patterns say what a folder gives.
+	wants     func() *flow.Flow
+	folderBtn *tk.TButtonWidget
+	roots     map[string]int // the folders added, and how many files each gave
+	tv        *tk.TTreeviewWidget
+	state     *textBox
+	kind      *tk.TComboboxWidget
+	start     *tk.TEntryWidget
+	end       *tk.TEntryWidget
+	noAudio   *tk.TCheckbuttonWidget
 	// segMode is how a long video is cut into passes (auto, whole clip,
 	// every N s), segSecs the N, and segNote what that makes of the video
 	// shown.
@@ -86,8 +91,9 @@ type inputsPanel struct {
 // flowMode makes the panel a flow's inputs, with the selected file's
 // content beside the list: the flow runs over each file on its own, or
 // over all of them together, each Ask node reading the ones it names.
-func (p *inputsPanel) flowMode(clash func(texts []flow.Input) string) {
-	p.flow, p.clash = true, clash
+func (p *inputsPanel) flowMode(clash func(texts []flow.Input) string, wants func() *flow.Flow) {
+	p.flow, p.clash, p.wants = true, clash, wants
+	tk.Grid(p.folderBtn)
 	tk.GridRemove(p.media.Window)
 	p.preview.videoHeight = 0
 	// The pane is short and wide: two columns, the list over the text's
@@ -211,12 +217,17 @@ func newInputsPanel(w *window, parent *tk.Window) *inputsPanel {
 	bar := f.TFrame()
 	p.bar = bar
 	bar.TButton(tk.Txt("Add files…"), tk.Command(func() { p.addDialog() }))
+	p.folderBtn = bar.TButton(tk.Txt("Add folder…"), tk.Command(func() {
+		chooseFolder("Run over the files in", p.addFolder)
+	}))
+	tip(p.folderBtn, "the files in a folder, such as a repository: those the flow's files patterns take, else every text file, but what git ignores and what is in dot folders, node_modules and vendor")
 	bar.TButton(tk.Txt("Paste paths"), tk.Command(func() { p.pastePaths() }))
 	bar.TButton(tk.Txt("Remove"), tk.Command(func() { p.removeSelected() }))
 	bar.TButton(tk.Txt("Clear"), tk.Command(func() { p.clear() }))
 	for i, c := range tk.WinfoChildren(bar.Window) {
 		tk.Grid(c, tk.Row(0), tk.Column(i), tk.Padx("0.5m"))
 	}
+	tk.GridRemove(p.folderBtn.Window) // for flows: see flowMode
 	grid(bar)
 
 	tf := f.TFrame()
@@ -443,12 +454,88 @@ func parsePaths(text string) []string {
 }
 
 func (p *inputsPanel) add(path string) {
+	if !p.insert(path) {
+		return
+	}
+	p.showMode()
+	p.showSelected()
+	p.check()
+}
+
+// addFolder adds the files in dir that the flow wants, naming each by its
+// path in dir.
+func (p *inputsPanel) addFolder(dir string) {
+	p.w.statusRunf("Looking through %s…", dir)
+	want := p.wants()
+	go func() {
+		ins, notes, err := want.TakeFolders([]flow.Input{{Path: dir}}, nil, nil)
+		post(func() {
+			if err != nil {
+				p.w.statusRunf("%v", err)
+				p.w.warnf("%v", err)
+				return
+			}
+			if len(ins) > maxListed {
+				p.w.warnf("%s: %d files, and this list takes %d: say which under files in the flow's own panel, or use dcide flow run", dir, len(ins), maxListed)
+				return
+			}
+			if p.roots == nil {
+				p.roots = map[string]int{}
+			}
+			p.roots[dir] = 0
+			for _, in := range ins {
+				if p.insert(in.Path) {
+					p.roots[dir]++
+					p.files[len(p.files)-1].root = dir
+					if rel, err := filepath.Rel(dir, in.Path); err == nil {
+						tcl("%s item %s -text %s", p.tv, p.tv.Children("")[len(p.files)-1], quote(filepath.ToSlash(rel)))
+					}
+				}
+			}
+			p.showMode()
+			p.showSelected()
+			p.check()
+			p.w.statusRunf("%s", strings.Join(notes, "; "))
+		})
+	}()
+}
+
+// root is the folder every file in the list came from, "" when they did not
+// come from one.
+func (p *inputsPanel) root() string {
+	if len(p.files) == 0 {
+		return ""
+	}
+	for _, f := range p.files {
+		if f.root != p.files[0].root {
+			return ""
+		}
+	}
+	return p.files[0].root
+}
+
+// whole reports whether the list still holds all that the folder root gave.
+func (p *inputsPanel) whole(root string) bool {
+	n := 0
+	for _, f := range p.files {
+		if f.root == root {
+			n++
+		}
+	}
+	return root != "" && n > 0 && n == p.roots[root]
+}
+
+// maxListed is how many files the list takes of a folder.
+const maxListed = 2000
+
+// insert adds a file to the list, unless it is there.
+func (p *inputsPanel) insert(path string) bool {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
 	for _, f := range p.files {
 		if f.path == path {
-			return
+			return false
 		}
 	}
 	f := sniffFile(path)
@@ -459,9 +546,7 @@ func (p *inputsPanel) add(path string) {
 	}
 	id := p.tv.Insert("", "end", tk.Txt(filepath.Base(path)), tk.Values(tclList([]string{kind, f.info})))
 	p.tv.Selection("set", id)
-	p.showMode()
-	p.showSelected()
-	p.check()
+	return true
 }
 
 // sniffFile says what dcide will read a file as, from its first bytes, as

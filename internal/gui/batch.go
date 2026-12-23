@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 
 	tk "modernc.org/tk9.0"
 
+	"github.com/xen0bit/dcide/internal/files"
 	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/session"
 )
@@ -313,26 +313,9 @@ func walk(dir, globs string, recurse bool) ([]string, error) {
 	if len(pats) == 0 {
 		pats = []string{"*"}
 	}
-	var out []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != dir && (!recurse || strings.HasPrefix(d.Name(), ".")) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		for _, p := range pats {
-			if ok, _ := filepath.Match(p, d.Name()); ok {
-				out = append(out, path)
-				break
-			}
-		}
-		return nil
-	})
-	return out, err
+	// As it is: whatever is there may be asked about.
+	found, err := files.Folder(dir, files.Options{Include: pats, Plain: true, Flat: !recurse})
+	return found.Files, err
 }
 
 // tail reads a file and then what is added to it, until ctx ends: tail -f.
