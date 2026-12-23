@@ -142,7 +142,7 @@ func (v *flowsView) saveLent() {
 	walk = func(f *flow.Flow, dir string) {
 		for _, n := range f.Nodes {
 			sub := lent[filepath.Base(n.Flow)]
-			if n.Kind != flow.KindFlow || sub == nil || !filepath.IsLocal(n.Flow) {
+			if !flow.RunsFlow(n.Kind) || sub == nil || !filepath.IsLocal(n.Flow) {
 				continue
 			}
 			p := filepath.Join(dir, n.Flow)

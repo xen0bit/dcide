@@ -213,7 +213,7 @@ func (v *flowsView) toolbar(f *tk.Window) {
 	btnIn(file, "Save as…", "save the flow under another name", func() { v.saveAs() })
 
 	build := group("Build: add a node, then wire it")
-	for _, k := range []string{flow.KindAsk, flow.KindRule, flow.KindSet, flow.KindFlow, flow.KindEnd} {
+	for _, k := range []string{flow.KindAsk, flow.KindRule, flow.KindSet, flow.KindFlow, flow.KindEach, flow.KindEnd} {
 		btnIn(build, "+ "+kindLabel(k), flow.KindHelp[k], func() { v.addNode(k) })
 	}
 	btnIn(build, "Arrange", "place the nodes in columns from the start", func() { v.arrange() })

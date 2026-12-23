@@ -227,6 +227,9 @@ func (v *flowsView) addNode(kind string) {
 		n.Title = "Rule"
 	case flow.KindSet:
 		n.Set = map[string]any{"flag": true}
+	case flow.KindEach:
+		n.Title = "Each"
+		n.Over, n.Collect = "inputs", "results"
 	case flow.KindEnd:
 		n.Ending = id
 	}

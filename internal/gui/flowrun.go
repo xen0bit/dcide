@@ -38,7 +38,7 @@ func (v *flowsView) flowRunner(ctx context.Context, load func(string) (*flow.Flo
 		s := fmt.Sprintf(f, args...)
 		post(func() { w.warnf("%s", s) })
 	}}
-	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Load: load}, nil
+	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Load: load, Input: input.Options{MinFrameSide: in.MinFrameSide}}, nil
 }
 
 // run runs the flow over the inputs tab's inputs, lighting the path as it
@@ -48,7 +48,7 @@ func (v *flowsView) run() {
 		v.runEach()
 		return
 	}
-	v.runScript(nil, nil, "")
+	v.runScript(nil, nil, nil)
 }
 
 // ready reports whether the flow runs, and its inputs when they are the
@@ -75,7 +75,7 @@ func (v *flowsView) ready(inputs bool) bool {
 
 // runScript runs the flow, replaying script first (a fork or a replay of
 // parent); inputs nil are the inputs tab's.
-func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent string) {
+func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent *flow.Run) {
 	if !v.ready(inputs == nil) {
 		return
 	}
@@ -109,10 +109,20 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent st
 		var run *flow.Run
 		if err == nil {
 			r.Script = script
+			if path != "" {
+				r.Base = filepath.Dir(path)
+			}
+			if parent != nil {
+				r.Vars = parent.Given
+				if parent.Base != "" {
+					r.Base = parent.Base
+				}
+			}
+			r.OnCheckpoint = func(run *flow.Run) { _ = flow.DefaultHistory().Save(run) }
 			r.OnStep = func(s flow.Step) { post(func() { v.onStep(s) }) }
 			run = r.Run(ctx, f, path, inputs)
-			if parent != "" {
-				run.Parent = parent
+			if parent != nil {
+				run.Parent = parent.ID
 				run.ForkStep = len(script)
 			}
 			if serr := flow.DefaultHistory().Save(run); serr != nil {
@@ -380,6 +390,7 @@ type runPane struct {
 	idle   string // what it says with no run
 	frame  *tk.Window
 	head   *tk.TLabelWidget
+	outs   *tk.TButtonWidget // saves a file the run made
 	steps  *tree
 	ans    *resultsPanel
 	run    *flow.Run
@@ -404,7 +415,9 @@ func newWatchPane(w *window, f *tk.Window, light func(*flow.Run, int)) *runPane 
 func buildRunPane(p *runPane, f *tk.Window) *runPane {
 	p.frame = f
 	p.head = label(f, p.idle, "Muted", tk.Wraplength("200m"), tk.Justify("left"))
-	tk.Grid(p.head, tk.Row(0), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"), tk.Padx("1m"), tk.Pady("0.5m"))
+	tk.Grid(p.head, tk.Row(0), tk.Column(0), tk.Sticky("we"), tk.Padx("1m"), tk.Pady("0.5m"))
+	p.outs = f.TButton(tk.Txt("Save output ▾"), tk.Style("Small.TButton"), tk.Command(func() { p.saveOutput() }))
+	tip(p.outs, "save a file the run made, such as a report (the flow's outputs)")
 	pw := f.TPanedwindow(tk.Orient("horizontal"))
 	left := pw.TFrame()
 	p.steps = newTree(left.Window, "step", []string{"node", "answers", "then"}, []int{64, 100, 240, 190}, tk.Height(6))
@@ -435,7 +448,7 @@ func buildRunPane(p *runPane, f *tk.Window) *runPane {
 	p.ans = newAnswerPanel(p.w, pw.Window)
 	pw.Add(left.Window, tk.Weight(3))
 	pw.Add(p.ans.frame.Window, tk.Weight(2))
-	tk.Grid(pw, tk.Row(1), tk.Column(0), tk.Sticky("news"))
+	tk.Grid(pw, tk.Row(1), tk.Column(0), tk.Columnspan(2), tk.Sticky("news"))
 	tk.GridRowConfigure(f, 1, tk.Weight(1))
 	tk.GridColumnConfigure(f, 0, tk.Weight(1))
 	return p
@@ -446,6 +459,7 @@ func (p *runPane) clear() {
 	p.steps.clear()
 	p.ans.message("", "Select a step to see its answers.")
 	p.head.Configure(tk.Txt(p.idle), tk.Style("Muted.TLabel"))
+	tk.GridRemove(p.outs.Window)
 	p.enable(false)
 }
 
@@ -482,7 +496,27 @@ func (p *runPane) addStep(s flow.Step) {
 			p.steps.add(id, fmt.Sprintf("%s/%d", id, j), "", []string{ss.Node, session.AnswersLine(ss), session.StepThen(ss)}, "dim")
 		}
 	}
+	for j, r := range s.Runs {
+		answers, then, tag := "", "ended "+r.Outcome(), "dim"
+		if a := lastAsk(r); a != nil {
+			answers = session.AnswersLine(*a)
+		}
+		if r.Error != "" {
+			then, tag = "failed: "+r.Error, "failed"
+		}
+		p.steps.add(id, fmt.Sprintf("%s/%d", id, j), "", []string{r.ItemName(), answers, then}, tag)
+	}
 	p.steps.tv.See(id)
+}
+
+// lastAsk is the last step of a run that asked something, nil for none.
+func lastAsk(r *flow.Run) *flow.Step {
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if r.Steps[i].Kind == flow.KindAsk {
+			return &r.Steps[i]
+		}
+	}
+	return nil
 }
 
 // show shows a finished run.
@@ -512,6 +546,11 @@ func (p *runPane) show(run *flow.Run) {
 		text += fmt.Sprintf(" · forked from %s at step %d", run.Parent, run.ForkStep)
 	}
 	p.head.Configure(tk.Txt(text), tk.Style(style))
+	if len(run.Outputs) > 0 {
+		tk.Grid(p.outs, tk.Row(0), tk.Column(1), tk.Sticky("ne"), tk.Padx("1m"), tk.Pady("0.5m"))
+	} else {
+		tk.GridRemove(p.outs.Window)
+	}
 	p.enable(true)
 	if n := len(run.Steps); n > 0 {
 		// The last step that asked something is the one to look at first.
@@ -559,7 +598,20 @@ func (p *runPane) showStep() {
 	}
 	s := steps[i]
 	f := p.flow
-	if isSub && s.Sub != nil && atoi(sub) < len(s.Sub.Steps) {
+	inputs := p.inputs
+	if isSub && atoi(sub) < len(s.Runs) {
+		r := s.Runs[atoi(sub)]
+		s, f, inputs = flow.Step{Node: r.ItemName()}, nil, r.Inputs
+		if a := lastAsk(r); a != nil {
+			s = *a
+		} else if p.run != nil {
+			p.light(p.run, i+1)
+		}
+		if s.Kind != flow.KindAsk {
+			p.ans.message(s.Node, "Its run "+endedWords(r))
+			return
+		}
+	} else if isSub && s.Sub != nil && atoi(sub) < len(s.Sub.Steps) {
 		s = s.Sub.Steps[atoi(sub)]
 		f = nil
 	}
@@ -572,7 +624,7 @@ func (p *runPane) showStep() {
 		p.light(p.run, upTo)
 	}
 	if s.Kind != flow.KindAsk {
-		p.ans.message(s.Node, stepWords(s))
+		p.ans.message(s.Node, strings.Join(append([]string{stepWords(s)}, missedWords(s)...), "\n"))
 		return
 	}
 	var qs []prompt.Named
@@ -581,6 +633,9 @@ func (p *runPane) showStep() {
 			qs, _, _ = n.ParsedQuestions()
 		}
 	}
+	if len(s.Questions) > 0 { // as they were asked, templates filled in
+		qs, _, _ = flow.Node{Questions: s.Questions}.ParsedQuestions()
+	}
 	res := &engine.Result{Names: s.AnswerNames(), Answers: map[string]any{}, InputTokens: s.Tokens, Seconds: s.Seconds, Device: "step " + fmt.Sprint(i+1)}
 	for k, a := range s.AnswerMap() {
 		res.Answers[k] = a
@@ -588,7 +643,7 @@ func (p *runPane) showStep() {
 	var sources []input.Source
 	pic := ""
 	pics := 0
-	for _, in := range p.inputs {
+	for _, in := range inputs {
 		var reads []string
 		if f != nil {
 			if n := f.Node(s.Node); n != nil {
@@ -629,11 +684,64 @@ func stepWords(s flow.Step) string {
 		return "Set " + session.AnswersLine(s) + "."
 	case flow.KindFlow:
 		return "Ran a sub-flow, which ended " + session.AnswersLine(s) + "; its steps are listed under this one."
+	case flow.KindEach:
+		failed := 0
+		for _, r := range s.Runs {
+			if r.Error != "" {
+				failed++
+			}
+		}
+		text := fmt.Sprintf("Ran a flow over %d items", len(s.Runs))
+		if failed > 0 {
+			text += fmt.Sprintf(", %d of which failed", failed)
+		}
+		return text + "; each is listed under this one."
 	}
 	if s.Took == "otherwise" || s.Took == "next" {
 		return "No branch held: went on to " + s.Next + "."
 	}
 	return "Went on to " + s.Next + ": " + s.Took + "."
+}
+
+// missedWords say why each branch before the one taken was not.
+func missedWords(s flow.Step) []string {
+	out := make([]string, len(s.Missed))
+	for i, m := range s.Missed {
+		out[i] = fmt.Sprintf("Not %s: %s (%s).", m.To, m.Cond, m.Got)
+	}
+	return out
+}
+
+func endedWords(r *flow.Run) string {
+	if r.Error != "" {
+		return "failed: " + r.Error
+	}
+	return "ended " + r.Outcome() + "."
+}
+
+// saveOutput offers the files the run made, to save one.
+func (p *runPane) saveOutput() {
+	if p.run == nil {
+		return
+	}
+	m := tk.Menu(tk.Tearoff(false))
+	var names []string
+	for name := range p.run.Outputs {
+		names = append(names, name)
+	}
+	for _, name := range sortedStrings(names) {
+		body := p.run.Outputs[name]
+		m.AddCommand(tk.Lbl(name+"…"), tk.Command(func() {
+			saveFile("Save "+name, filepath.Base(name), func(path string) {
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					p.w.errorf("%v", err)
+					return
+				}
+				p.w.statusRunf("Saved %s", path)
+			})
+		}))
+	}
+	tcl("tk_popup %s [winfo pointerx .] [winfo pointery .]", m)
 }
 
 // fork runs again from the selected step, with its answers edited first
@@ -651,7 +759,7 @@ func (p *runPane) fork(edit bool) {
 			p.v.w.warnf("%v", err)
 			return
 		}
-		p.v.runScript(script, run.Inputs, run.ID)
+		p.v.runScript(script, run.Inputs, run)
 		return
 	}
 	s := run.Steps[i]
@@ -676,7 +784,7 @@ func (p *runPane) fork(edit bool) {
 				p.v.w.warnf("%v", err)
 				return
 			}
-			p.v.runScript(script, run.Inputs, run.ID)
+			p.v.runScript(script, run.Inputs, run)
 		})
 }
 
@@ -875,7 +983,7 @@ func (h *historyPane) replay(fresh bool) {
 	if !fresh {
 		script = run.Steps
 	}
-	h.v.runScript(script, run.Inputs, run.ID)
+	h.v.runScript(script, run.Inputs, run)
 }
 
 func (h *historyPane) remove() {
@@ -1081,9 +1189,12 @@ func (t *testsPane) fill() {
 				failed++
 				tag = "failed"
 				got = "✗ " + got
+				if len(r.Failures) > 0 {
+					path = strings.Join(r.Failures, "; ")
+				}
 			}
 		}
-		t.list.add("", fmt.Sprint(i), c.Name, []string{strings.Join(names, ", "), c.Expect, got, path}, tag)
+		t.list.add("", fmt.Sprint(i), c.Name, []string{strings.Join(names, ", "), caseWants(c), got, path}, tag)
 	}
 	where := "in " + t.path
 	if t.path == "" {
@@ -1260,4 +1371,23 @@ func (t *testsPane) run() {
 			v.hist.refresh()
 		})
 	}()
+}
+
+// caseWants is what a test case expects, in a few words.
+func caseWants(c flow.Case) string {
+	var parts []string
+	if c.Expect != "" {
+		parts = append(parts, c.Expect)
+	}
+	if c.ExpectError != "" {
+		parts = append(parts, "an error: "+c.ExpectError)
+	}
+	switch n := len(c.Assert); n {
+	case 0:
+	case 1:
+		parts = append(parts, "1 assertion")
+	default:
+		parts = append(parts, fmt.Sprintf("%d assertions", n))
+	}
+	return strings.Join(parts, ", ")
 }

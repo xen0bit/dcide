@@ -112,9 +112,14 @@ func subtitle(n flow.Node) string {
 		for k := range n.Add {
 			parts = append(parts, k+"+")
 		}
+		for k := range n.Let {
+			parts = append(parts, k)
+		}
 		return "set · " + strings.Join(sortedStrings(parts), ", ")
 	case flow.KindFlow:
 		return "runs " + filepath.Base(n.Flow)
+	case flow.KindEach:
+		return filepath.Base(n.Flow) + " for each of " + n.Over
 	}
 	return n.Kind
 }
