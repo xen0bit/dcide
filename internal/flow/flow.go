@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/files"
 )
 
 // Node kinds.
@@ -33,11 +35,12 @@ const (
 	KindSet   = "set"
 	KindFlow  = "flow"
 	KindEach  = "each"
+	KindJQ    = "jq"
 	KindEnd   = "end"
 )
 
 // Kinds are the node kinds, in the order a palette shows them.
-var Kinds = []string{KindStart, KindAsk, KindRule, KindSet, KindFlow, KindEach, KindEnd}
+var Kinds = []string{KindStart, KindAsk, KindRule, KindSet, KindFlow, KindEach, KindJQ, KindEnd}
 
 // KindHelp says what each kind of node does.
 var KindHelp = map[string]string{
@@ -47,6 +50,7 @@ var KindHelp = map[string]string{
 	KindSet:   "sets variables, adds to them, or computes them: counters, scores, flags, lists",
 	KindFlow:  "runs another flow file on the same inputs and branches on how it ended",
 	KindEach:  "runs another flow file once for each file, or each item of a list, and collects what the runs give",
+	KindJQ:    "reshapes variables and answers with a jq program: groups, joins, pairs, totals",
 	KindEnd:   "ends the run with an ending, such as approve or escalate",
 }
 
@@ -74,6 +78,10 @@ type Flow struct {
 	Result string `json:"result,omitempty"`
 	// Outputs are the files a run makes as it ends, by name: a report.
 	Outputs map[string]Output `json:"outputs,omitempty"`
+	// Files are the files a run takes of a folder it is given: patterns
+	// such as "**/*.c", and "!**/test/**" for those it does not. Without
+	// one that takes, it takes every text file.
+	Files []string `json:"files,omitempty"`
 }
 
 // Output is a file a run makes: a template filled in, or an expression's
@@ -95,7 +103,7 @@ func (l *Lines) UnmarshalJSON(b []byte) error {
 	}
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
-		return errors.New("a template is text, or a list of lines")
+		return errors.New("this is text, or a list of lines")
 	}
 	*l = Lines(s)
 	return nil
@@ -159,6 +167,11 @@ type Node struct {
 	// OnError is what a run that fails does: OnErrorFail (the default),
 	// OnErrorSkip or OnErrorCollect.
 	OnError string `json:"on_error,omitempty"`
+
+	// JQ is a jq node's program, given {"vars", "answers", "inputs",
+	// "path"}, and Into the variable its one value is kept in.
+	JQ   Lines  `json:"jq,omitempty"`
+	Into string `json:"into,omitempty"`
 
 	// Ending is how a run that ends at an end node ended (its id when "").
 	Ending string `json:"ending,omitempty"`
@@ -372,6 +385,11 @@ func (f *Flow) Check() []Issue {
 	if f.MaxSteps < 0 {
 		bad("", "max_steps is 0 (the default, %d) or more", DefaultMaxSteps)
 	}
+	for _, p := range f.Files {
+		if err := files.CheckPattern(strings.TrimPrefix(p, "!")); err != nil {
+			bad("", "files: %v", err)
+		}
+	}
 	seen := map[string]bool{}
 	for _, n := range f.Nodes {
 		if strings.TrimSpace(n.ID) == "" || strings.ContainsAny(n.ID, `./\ `) {
@@ -408,7 +426,7 @@ func (f *Flow) Check() []Issue {
 			if p.To != "" && f.Node(p.To) == nil {
 				bad(n.ID, "%q goes to %q, which is no node", p.Label, p.To)
 			}
-			if p.To == n.ID && n.Kind != KindSet {
+			if p.To == n.ID && n.Kind != KindSet && n.Kind != KindJQ {
 				warn(n.ID, "%q goes back to the node itself", p.Label)
 			}
 		}
@@ -416,7 +434,10 @@ func (f *Flow) Check() []Issue {
 			bad(n.ID, "a %s node has no branches; it goes on to next", n.Kind)
 		}
 		switch n.Kind {
-		case KindStart, KindSet:
+		case KindStart, KindSet, KindJQ:
+			if n.Kind == KindJQ && !validVar(n.Into) {
+				bad(n.ID, "say which variable the program's value goes into: a word of letters, digits and _, not %q", n.Into)
+			}
 			if n.Next == "" {
 				bad(n.ID, "connect it to the node that runs next")
 			}
@@ -458,6 +479,9 @@ func (f *Flow) Check() []Issue {
 				}
 				if n.Collect != "" && !validVar(n.Collect) {
 					bad(n.ID, "%q is not a variable name: a word of letters, digits and _", n.Collect)
+				}
+				if n.OnError == OnErrorSkip && !f.readsFailures(n.ID) {
+					warn(n.ID, "it goes on without the items that fail, and nothing in the flow says how many did: put answers.%s.failed in a branch or a report", n.ID)
 				}
 				if !slices.Contains([]string{"", OnErrorFail, OnErrorSkip, OnErrorCollect}, n.OnError) {
 					bad(n.ID, "on_error is fail, skip or collect, not %q", n.OnError)
@@ -525,7 +549,7 @@ func (f *Flow) Check() []Issue {
 
 func hasInput(ins []Input, name string) bool {
 	for _, in := range ins {
-		if in.Label() == name {
+		if in.Label() == name || path.Base(in.Label()) == name {
 			return true
 		}
 	}

@@ -26,7 +26,7 @@ func (t *tools) registerResources(s *mcp.Server) {
 		URITemplate: "dcide://flow-example/{name}",
 		Name:        "flow-example",
 		Title:       "dcide example flow",
-		Description: "A built-in example flow (support-triage, grade-memo, check-receipt, review-code) and its test set.",
+		Description: "A built-in example flow (support-triage, grade-memo, check-receipt, review-code, review-repo) and its test set.",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		name := strings.TrimPrefix(req.Params.URI, "dcide://flow-example/")

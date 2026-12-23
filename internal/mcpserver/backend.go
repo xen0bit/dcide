@@ -9,7 +9,6 @@ import (
 
 	"github.com/xen0bit/dcide/internal/asr"
 	"github.com/xen0bit/dcide/internal/d1"
-	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/session"
@@ -233,17 +232,9 @@ func (b *LocalBackend) Model() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.a != nil {
-		if st := b.a.Daemon(); st != nil {
-			if st.Info != nil && st.Info.Model != "" {
-				return st.Info.Model
-			}
-			if st.Options.Model != "" {
-				return st.Options.Model
-			}
-			return assets.DefaultDecision()
-		}
+		return session.AskerModel(b.a, b.Settings)
 	}
-	return session.ModelName(b.Settings)
+	return session.WouldAsk(context.Background(), b.Settings)
 }
 
 // Close frees this server's own model, if it loaded one; a daemon stays.

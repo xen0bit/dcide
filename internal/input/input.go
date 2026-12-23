@@ -115,6 +115,17 @@ func (o Options) warn(format string, args ...any) {
 // their tracks), a picture, a JSON object or array, or text. Bytes that
 // are none of these are an error naming what they look like.
 func Sniff(data []byte) (Kind, error) {
+	k, err := SniffStart(data)
+	if err == nil && k == Text && looksJSON(data) {
+		if _, err := prompt.DecodeOrdered(data); err == nil {
+			return JSON, nil
+		}
+	}
+	return k, err
+}
+
+// SniffStart is Sniff of a file's start, which does not tell JSON from text.
+func SniffStart(data []byte) (Kind, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return "", errors.New("the input is empty")
 	}
@@ -135,11 +146,6 @@ func Sniff(data []byte) (Kind, error) {
 	}
 	if !utf8.Valid(data) {
 		return "", fmt.Errorf("the input is binary (%s), not text, a picture, a video or a sound dcide reads", ct)
-	}
-	if looksJSON(data) {
-		if _, err := prompt.DecodeOrdered(data); err == nil {
-			return JSON, nil
-		}
 	}
 	return Text, nil
 }

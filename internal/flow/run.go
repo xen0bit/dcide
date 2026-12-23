@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/input"
@@ -189,6 +190,9 @@ type Run struct {
 	Outputs map[string]string `json:"outputs,omitempty"`
 	Error   string            `json:"error,omitempty"`
 	Stopped bool              `json:"stopped,omitempty"`
+	// Warnings are what to know of the ending: items an each node went on
+	// without.
+	Warnings []string `json:"warnings,omitempty"`
 	// Parent is the run this one was forked or replayed from, at step
 	// ForkStep (counted from 1).
 	Parent   string `json:"parent,omitempty"`
@@ -282,6 +286,9 @@ type Runner struct {
 	OnOwnStep func(Step)
 	// Model names who answers, in the record.
 	Model string
+	// Answers reports whether who answers does so for a type of question
+	// (nil: any). A flow that asks one it does not is refused before it runs.
+	Answers func(typ string) bool
 }
 
 // NewID is a run id: the time, and a few random letters.
@@ -295,6 +302,7 @@ func NewID(t time.Time) string {
 // folder relative sub-flow paths are read from. The run is returned
 // whether it ended, failed or was stopped.
 func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) *Run {
+	inputs, _, folders := f.takeFolders(inputs)
 	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Clone(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}, Given: r.Vars, Base: r.Base}
 	// Each input is read once a run, however many nodes ask about it.
 	ctx, done := engine.WithReadCache(ctx)
@@ -302,11 +310,19 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 	w := &walker{r: r, ctx: ctx, e: newEvaluator(ctx), texts: map[string]*inputText{}, flows: map[string]*Flow{}, asked: map[string]int{}, top: run, saved: time.Now()}
 	err := f.Err()
 	if err == nil {
+		err = folders
+	}
+	if err == nil {
 		var given any
 		if given, err = jsonValue(r.Vars); err == nil {
 			if m, ok := given.(map[string]any); ok {
 				maps.Copy(run.Vars, m)
 			}
+			if len(r.Script) == 0 {
+				err = w.answerable(f, path, "", 0)
+			}
+		}
+		if err == nil {
 			err = w.walk(ctx, w.frame(f, path, inputs, run, append([]Step(nil), r.Script...), nil))
 		}
 	}
@@ -317,6 +333,7 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 		}
 		run.Error = err.Error()
 	}
+	run.Warnings = run.itemsFailed()
 	if len(run.Vars) == 0 {
 		run.Vars = nil
 	}
@@ -332,6 +349,116 @@ const checkpointEvery = 10 * time.Second
 // Stops is an error of an ask that ends the run, whatever an each node
 // does with the runs that fail.
 type Stops interface{ StopsRun() }
+
+// stopping is an error made one of those.
+type stopping struct{ error }
+
+func (stopping) StopsRun()       {}
+func (e stopping) Unwrap() error { return e.error }
+
+// askError is an ask's error as an each node takes it. An input that cannot
+// be read, or is too long, or of a kind the model does not read, is that
+// item's own trouble; anything else is the model's or the machine's, which
+// the next item would meet too.
+func askError(err error) error {
+	var in *engine.InputError
+	if errors.As(err, &in) || errors.Is(err, d1.ErrUnsupported) || errors.Is(err, d1.ErrTooLong) || stopsRun(err) {
+		return err
+	}
+	return stopping{err}
+}
+
+// cannotAnswer is what is wrong with asking node at the questions qs, or
+// nil.
+func (r *Runner) cannotAnswer(at string, qs []prompt.Named) error {
+	if r.Answers == nil {
+		return nil
+	}
+	for _, q := range qs {
+		if !r.Answers(q.Question.Type) {
+			model := r.Model
+			if model == "" {
+				model = "the model"
+			}
+			return stopping{fmt.Errorf("%s does not answer %s questions, and %s asks one (%s): run the flow with a model that does", model, q.Question.Type, at, q.Name)}
+		}
+	}
+	return nil
+}
+
+// answerable finds a question the model does not answer in f or a flow it
+// runs, before anything is asked. What is wrong with a flow it runs is left
+// for the run to say.
+func (w *walker) answerable(f *Flow, path, at string, depth int) error {
+	if w.r.Answers == nil || depth > maxDepth {
+		return nil
+	}
+	for i := range f.Nodes {
+		n := &f.Nodes[i]
+		switch {
+		case n.Kind == KindAsk:
+			if _, fixed := w.r.Fixed[at+n.ID]; fixed {
+				continue
+			}
+			qs, _, err := n.ParsedQuestions()
+			if err != nil {
+				continue
+			}
+			if err := w.r.cannotAnswer(at+n.ID, qs); err != nil {
+				return err
+			}
+		case RunsFlow(n.Kind):
+			if sf, p, err := w.load(&frame{path: path, depth: depth}, n); err == nil {
+				if err := w.answerable(sf, p, at+n.ID+"/", depth+1); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// itemsFailed says, for each each node of the run, how many of its items
+// failed, when some did and the run went on.
+func (r *Run) itemsFailed() []string {
+	type tally struct {
+		failed, count int
+		first         string
+	}
+	var order []string
+	at := map[string]*tally{}
+	var walk func(r *Run, in string)
+	walk = func(r *Run, in string) {
+		for _, s := range r.Steps {
+			if s.Sub != nil {
+				walk(s.Sub, in+s.Node+"/")
+			}
+			for _, sub := range s.Runs {
+				t := at[in+s.Node]
+				if t == nil {
+					t = &tally{}
+					at[in+s.Node] = t
+					order = append(order, in+s.Node)
+				}
+				t.count++
+				if sub.Error != "" {
+					if t.failed++; t.first == "" {
+						t.first = sub.ItemName() + ": " + clipText(sub.Error, 200)
+					}
+				}
+				walk(sub, in+s.Node+"/")
+			}
+		}
+	}
+	walk(r, "")
+	var out []string
+	for _, n := range order {
+		if t := at[n]; t.failed > 0 {
+			out = append(out, fmt.Sprintf("%s: %d of %d items failed (%s)", n, t.failed, t.count, t.first))
+		}
+	}
+	return out
+}
 
 func stopsRun(err error) bool {
 	var s Stops
@@ -371,7 +498,7 @@ func (w *walker) frame(f *Flow, path string, inputs []Input, run *Run, script []
 	if in != nil {
 		fr.depth, fr.each = in.depth+1, in.each
 	}
-	fr.k = facts{answers: map[string]map[string]any{}, vars: run.Vars, inputs: w.inputRecords(inputs)}
+	fr.k = facts{answers: map[string]map[string]any{}, vars: run.Vars, inputs: inputRecords(inputs, w.r.Base)}
 	return fr
 }
 
@@ -432,6 +559,13 @@ func (w *walker) walk(ctx context.Context, fr *frame) error {
 				k.vars[name] = cur + n.Add[name]
 				step.Set[name] = k.vars[name]
 			}
+		case KindJQ:
+			v, err := w.e.jq(string(n.JQ), *k)
+			if err != nil {
+				return fmt.Errorf("%s: %w", n.ID, err)
+			}
+			k.vars[n.Into] = v
+			step.Set = map[string]any{n.Into: v}
 		case KindAsk:
 			if scripted != nil && len(scripted.Answers) > 0 {
 				step.Answers, step.Questions, step.Replayed, step.Edited = scripted.Answers, scripted.Questions, !scripted.Edited, scripted.Edited
@@ -725,11 +859,14 @@ func (w *walker) ask(ctx context.Context, fr *frame, n Node, step *Step) error {
 		return errors.New("the run has no inputs: add a file or text")
 	}
 	if w.r.Ask == nil {
-		return errors.New("no model to ask")
+		return stopping{errors.New("no model to ask")}
+	}
+	if err := w.r.cannotAnswer(at, qs); err != nil {
+		return err
 	}
 	res, err := w.r.Ask(ctx, req)
 	if err != nil {
-		return err
+		return askError(err)
 	}
 	if shift > 0 {
 		shiftLines(res.Answers, shift)

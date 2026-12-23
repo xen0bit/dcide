@@ -640,8 +640,25 @@ func TestFlowsOverFiles(t *testing.T) {
 		t.Errorf("an example's sub-flows: %s", out)
 	}
 
+	// A folder: the flow's patterns say what is read, or the call's.
+	rp := "ex/review-repo/review-repo.flow.json"
+	out = call(t, cs, "flow_run", map[string]any{"flow": rp, "files": []string{"ex/review-repo/repo"}}, false)
+	run = briefRunOut{}
+	if err := json.Unmarshal([]byte(out), &run); err != nil || len(run.Took) != 1 || !strings.HasPrefix(run.Took[0], "4 files from ") || len(run.Steps[1].Runs) != 4 {
+		t.Fatalf("a folder: %v %s", err, out)
+	}
+	if out = call(t, cs, "flow_run", map[string]any{"flow": rp, "files": []string{"ex/review-repo/repo"}, "exclude": []string{"*.py", "*.md"}}, false); !strings.Contains(out, `"took":["1 file from `) {
+		t.Errorf("exclude: %s", out)
+	}
+	call(t, cs, "flow_run", map[string]any{"flow": rp, "files": []string{"ex/review-repo/repo"}, "include": []string{"*.rs"}}, true)
+	if out = call(t, cs, "ask_each", map[string]any{"questions": map[string]any{"q": map[string]any{"type": "noul", "instructions": "?"}}, "paths": []string{"ex/review-repo/repo"}, "include": []string{"*.py"}, "exclude": []string{"test"}}, false); strings.Count(out, ".py") != 3 {
+		t.Errorf("ask_each over a folder: %s", out)
+	}
+	call(t, cs, "flow_check", map[string]any{"paths": []string{"ex"}}, true)
+
 	remote := connect(t, &fakemodel.Model{}, base, false)
 	call(t, remote, "flow_run", map[string]any{"resume": run.ID}, true)
+	call(t, remote, "flow_run", map[string]any{"flow_json": map[string]any{}, "files": []string{"ex"}}, true)
 	call(t, remote, "flow_run", map[string]any{"flow_json": map[string]any{}, "text": "x", "out_dir": base}, true)
 }
 

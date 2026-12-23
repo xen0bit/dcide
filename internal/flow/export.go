@@ -21,6 +21,7 @@ var KindColor = map[string]string{
 	KindSet:   "#5f7480",
 	KindFlow:  "#2f8f9d",
 	KindEach:  "#7a5bb5",
+	KindJQ:    "#8a7a2e",
 	KindEnd:   "#b3473e",
 }
 
@@ -164,6 +165,9 @@ func (f *Flow) Text() string {
 	if vars := f.VarNames(); len(vars) > 0 {
 		fmt.Fprintf(&b, "variables: %s\n", strings.Join(vars, ", "))
 	}
+	if len(f.Files) > 0 {
+		fmt.Fprintf(&b, "of a folder, reads: %s\n", strings.Join(f.Files, " "))
+	}
 	if f.Result != "" {
 		fmt.Fprintf(&b, "result: %s\n", f.Result)
 	}
@@ -203,6 +207,9 @@ func (f *Flow) Text() string {
 		}
 		for _, k := range sortedKeys(n.With) {
 			fmt.Fprintf(&b, "  with %s = %s\n", k, n.With[k])
+		}
+		if n.Kind == KindJQ {
+			fmt.Fprintf(&b, "  %s = jq: %s\n", n.Into, strings.ReplaceAll(strings.TrimSpace(string(n.JQ)), "\n", "\n    "))
 		}
 		for _, k := range sortedKeys(n.Let) {
 			fmt.Fprintf(&b, "  let %s = %s\n", k, n.Let[k])

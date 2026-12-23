@@ -78,8 +78,8 @@ func fileNames(ins []Input, base string) []string {
 
 // inputRecords are the inputs as expressions see them: {"file"} a file, or
 // a text when there are only texts.
-func (w *walker) inputRecords(ins []Input) []any {
-	names := fileNames(ins, w.r.Base)
+func inputRecords(ins []Input, base string) []any {
+	names := fileNames(ins, base)
 	files := false
 	for _, in := range ins {
 		files = files || in.isFile()
@@ -342,6 +342,10 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 		w.checkpoint(fr, *step)
 	}
 	progress.Count(ctx, "item", len(items), len(items), "")
+	if n := len(failures); n > 0 && n == len(items) {
+		first, _ := failures[0].(map[string]any)
+		return fmt.Errorf("every item failed, %d of %d; the first, %s: %s", n, n, itemName(first["item"]), show(first["error"]))
+	}
 	if n.Collect != "" {
 		// A copy: what the runs hold is not the variable's to share.
 		v, err := jsonValue(collected)

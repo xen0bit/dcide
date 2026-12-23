@@ -94,6 +94,19 @@ func (v DecisionVariant) Answers(typ string) bool {
 	return len(v.Questions) == 0 || slices.Contains(v.Questions, typ)
 }
 
+// AnswersOf says which question types the pinned model called name answers;
+// nil for a model that is not in the lock, of which nothing is known.
+func AnswersOf(name string) func(typ string) bool {
+	if name == "" {
+		return nil
+	}
+	_, v, err := DecisionVariantOf(name)
+	if err != nil {
+		return nil
+	}
+	return v.Answers
+}
+
 // Size is the bytes the variant downloads for the CPU.
 func (v DecisionVariant) Size() int64 {
 	var n int64

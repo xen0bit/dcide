@@ -115,7 +115,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	for _, r := range rows {
 		tokens += len(r.ids)
 		if len(r.ids) > limit {
-			return nil, fmt.Errorf("the state and its questions are %d tokens; %s reads at most %d in one pass (trim the state, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.ids), m.info.Model, limit, MaxRowTokens)
+			return nil, tooLongf("the state and its questions are %d tokens; %s reads at most %d in one pass (trim the state, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.ids), m.info.Model, limit, MaxRowTokens)
 		}
 	}
 
@@ -143,7 +143,7 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 		for _, r := range rows {
 			tokens += len(r.ids)
 			if len(r.ids) > limit {
-				return nil, fmt.Errorf("the media, state and question are %d tokens; %s reads at most %d in one pass (send smaller pictures or fewer frames, trim the state, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.ids), m.info.Model, limit, MaxRowTokens)
+				return nil, tooLongf("the media, state and question are %d tokens; %s reads at most %d in one pass (send smaller pictures or fewer frames, trim the state, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.ids), m.info.Model, limit, MaxRowTokens)
 			}
 		}
 	}
@@ -355,7 +355,7 @@ func (j *julia) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
 		}
 		ids = append(ids, j.sep)
 		if room := j.maxLength - len(ids) - 1; len(stateIDs) > room {
-			return nil, fmt.Errorf("%s: the state is %d tokens; with this question Julia reads at most %d", nq.Name, len(stateIDs), max(room, 0))
+			return nil, tooLongf("%s: the state is %d tokens; with this question Julia reads at most %d", nq.Name, len(stateIDs), max(room, 0))
 		}
 		ids = append(ids, stateIDs...)
 		ids = append(ids, j.sep)
@@ -563,7 +563,7 @@ func (k *kev) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
 	}
 	stateIDs := k.enc(state)
 	if len(stateIDs)+1 > k.maxState {
-		return nil, fmt.Errorf("the state is %d tokens; kev reads at most %d", len(stateIDs)+1, k.maxState)
+		return nil, tooLongf("the state is %d tokens; kev reads at most %d", len(stateIDs)+1, k.maxState)
 	}
 	ids := append([]int64{k.state}, stateIDs...)
 	head := len(ids)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/types"
 	"github.com/expr-lang/expr/vm"
+	"github.com/itchyny/gojq"
 )
 
 // Expressions compute what conditions and constants cannot: a severity from
@@ -43,6 +45,7 @@ const maxText = 16 << 20
 type evaluator struct {
 	ctx      context.Context
 	programs map[string]*vm.Program
+	jqs      map[string]*gojq.Code
 	k        facts
 	ticks    int
 	// text is the text of the input called name, and the line its first is.
@@ -52,17 +55,21 @@ type evaluator struct {
 }
 
 func newEvaluator(ctx context.Context) *evaluator {
-	return &evaluator{ctx: ctx, programs: map[string]*vm.Program{}}
+	return &evaluator{ctx: ctx, programs: map[string]*vm.Program{}, jqs: map[string]*gojq.Code{}}
 }
 
 // tolerant makes every field access give nil when what it is read from is
-// nil, and has each call of a predicate counted.
+// nil, has a field of a list refused, which would otherwise be nil too, and
+// has each call of a predicate counted.
 type tolerant struct{}
 
 func (tolerant) Visit(n *ast.Node) {
 	switch m := (*n).(type) {
 	case *ast.MemberNode:
 		if !m.Method {
+			if _, named := m.Property.(*ast.StringNode); named {
+				m.Node = &ast.CallNode{Callee: &ast.IdentifierNode{Value: fieldName}, Arguments: []ast.Node{m.Node, m.Property}}
+			}
 			m.Optional = true
 			ast.Patch(n, &ast.ChainNode{Node: m})
 		}
@@ -71,7 +78,18 @@ func (tolerant) Visit(n *ast.Node) {
 	}
 }
 
-const tickName = "__tick"
+const (
+	tickName  = "__tick"
+	fieldName = "__fields"
+)
+
+// hasFields is v, unless it is a list, which has items and no fields.
+func hasFields(a ...any) (any, error) {
+	if v := reflect.ValueOf(a[0]); v.IsValid() && v.Kind() == reflect.Slice {
+		return nil, fmt.Errorf("a list has no field %s, its items may: map(list, .%s), or list[0].%s for the first one's", show(a[1]), show(a[1]), show(a[1]))
+	}
+	return a[0], nil
+}
 
 // compile checks an expression that can name extras too.
 func (e *evaluator) compile(src string, extras ...string) (*vm.Program, error) {
@@ -103,6 +121,8 @@ func exprError(src string, err error) error {
 	switch {
 	case strings.Contains(msg, "<nil>"):
 		msg += "; something it reads is missing (a node that did not run, a variable not set): give it a value with ??, as in (x ?? 0)"
+	case strings.Contains(msg, "index out of range"):
+		msg += "; look before you take an item that may not be there: len(list) > 0 ? list[0] : nil"
 	case strings.Contains(msg, `unexpected token Operator(":")`):
 		msg += "; inside map or filter, an object needs braces of its own: map(list, { {\"a\": .a} })"
 	}
@@ -266,7 +286,7 @@ func (e *evaluator) functions() []expr.Option {
 			return nil, e.ctx.Err()
 		}
 		return a[0], nil
-	}, new(func(any) any))}
+	}, new(func(any) any)), expr.Function(fieldName, hasFields, new(func(any, string) any))}
 	for _, f := range functions {
 		out = append(out, expr.Function(f.name, func(a ...any) (any, error) { return f.call(e, a) }, f.typ))
 	}
@@ -284,6 +304,8 @@ func jsonValue(v any) (any, error) {
 	case json.Number:
 		f, err := x.Float64()
 		return f, err
+	case *big.Int:
+		return bigNumber(x), nil
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
 			return nil, fmt.Errorf("the result is not a number (%v): is something divided by 0?", x)

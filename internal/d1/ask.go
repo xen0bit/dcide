@@ -61,6 +61,18 @@ var ErrUnsupported = errors.New("not supported by this model")
 // ErrOutOfMemory is a forward pass ONNX Runtime could not allocate for.
 var ErrOutOfMemory = errors.New("d1 ran out of memory")
 
+// ErrTooLong is a request with more text than the model reads at once: the
+// caller's to shorten, and no fault of the model.
+var ErrTooLong = errors.New("too long for the model")
+
+// tooLong is an ErrTooLong that says how long, in its own words.
+type tooLong string
+
+func (e tooLong) Error() string        { return string(e) }
+func (e tooLong) Is(target error) bool { return target == ErrTooLong }
+
+func tooLongf(format string, args ...any) error { return tooLong(fmt.Sprintf(format, args...)) }
+
 // outOfMemory turns ONNX Runtime's arena failure into an error that says what
 // to change; any other error comes back as it was. The raw message ("Non-zero
 // status code ... BFCArena::AllocateRawInternal ... Failed to allocate memory
@@ -182,7 +194,7 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	limit := m.MaxTokens()
 	for _, r := range rows {
 		if len(r.IDs) > limit {
-			return nil, fmt.Errorf("the state and its questions are %d tokens; d1 reads at most %d in one pass (trim the state, ask fewer questions at once with SetSize, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.IDs), limit, MaxRowTokens)
+			return nil, tooLongf("the state and its questions are %d tokens; d1 reads at most %d in one pass (trim the state, ask fewer questions at once with SetSize, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.IDs), limit, MaxRowTokens)
 		}
 	}
 

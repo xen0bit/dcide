@@ -21,6 +21,7 @@ import (
 	"github.com/xen0bit/dcide/internal/activity"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/engine"
+	"github.com/xen0bit/dcide/internal/files"
 	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/session"
 )
@@ -199,7 +200,9 @@ type askArgs struct {
 
 type askEachArgs struct {
 	Questions any      `json:"questions" jsonschema:"QUESTIONS"`
-	Paths     []string `json:"paths,omitempty" jsonschema:"the items: files by path or glob, e.g. photos/**/*.jpg (** is any depth); each file is one item"`
+	Paths     []string `json:"paths,omitempty" jsonschema:"the items: files by path or glob, e.g. photos/**/*.jpg (** is any depth), or a folder, for the text files in it; each file is one item"`
+	Include   []string `json:"include,omitempty" jsonschema:"of a folder in paths, only the files these patterns take, e.g. *.c or src/**/*.py"`
+	Exclude   []string `json:"exclude,omitempty" jsonschema:"of a folder in paths, not the files these patterns take, e.g. test"`
 	Texts     []string `json:"texts,omitempty" jsonschema:"the items: texts, each one item"`
 	Shared    []string `json:"shared,omitempty" jsonschema:"files asked about with every item, after it (e.g. a reference picture)"`
 	SharedTxt string   `json:"shared_text,omitempty" jsonschema:"text asked about with every item, after it"`
@@ -268,22 +271,22 @@ func (w *warnings) get() []string {
 }
 
 // paths are files named by path or glob, refused unless the client
-// shares this machine.
-func (t *tools) paths(what string, patterns []string) ([]string, error) {
+// shares this machine; folders says how one is read, nil to refuse it.
+func (t *tools) paths(what string, patterns []string, folders *files.Options) ([]string, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
 	if !t.opts.Local {
 		return nil, fmt.Errorf("%s: over HTTP, inputs are given whole (data, text), not by path: this server reads nothing of its disk for a caller", what)
 	}
-	return expandGlobs(patterns, t.opts.Base)
+	return files.Expand(patterns, t.opts.Base, folders)
 }
 
 // fileSources are files as inputs, named as the client would name them.
-func (t *tools) fileSources(files []string) []input.Source {
-	out := make([]input.Source, len(files))
-	for i, f := range files {
-		out[i] = input.Source{Name: shown(f, t.opts.Base), Path: f}
+func (t *tools) fileSources(paths []string) []input.Source {
+	out := make([]input.Source, len(paths))
+	for i, f := range paths {
+		out[i] = input.Source{Name: files.Shown(f, t.opts.Base), Path: f}
 	}
 	return out
 }
@@ -356,11 +359,11 @@ func (t *tools) registerAsk(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		files, err := t.paths("files", a.Files)
+		paths, err := t.paths("files", a.Files, nil)
 		if err != nil {
 			return nil, err
 		}
-		sources := t.fileSources(files)
+		sources := t.fileSources(paths)
 		data, err := dataSources(a.Data)
 		if err != nil {
 			return nil, err
@@ -470,12 +473,12 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 	}
 	jobs = min(jobs, maxJobs)
 
-	files, err := t.paths("paths", a.Paths)
+	paths, err := t.paths("paths", a.Paths, &files.Options{Include: a.Include, Exclude: a.Exclude})
 	if err != nil {
 		return nil, err
 	}
 	var items []input.Source
-	items = append(items, t.fileSources(files)...)
+	items = append(items, t.fileSources(paths)...)
 	for i, s := range a.Texts {
 		items = append(items, input.Source{Name: fmt.Sprintf("text %d", i+1), Data: []byte(s), Kind: input.Text})
 	}
@@ -485,7 +488,7 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 	if len(items) > limit {
 		return nil, fmt.Errorf("%d items, more than the limit of %d: narrow the paths, or raise limit (at most %d)", len(items), limit, maxEachLimit)
 	}
-	sharedFiles, err := t.paths("shared", a.Shared)
+	sharedFiles, err := t.paths("shared", a.Shared, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -588,7 +591,7 @@ func (t *tools) askEach(ctx context.Context, req *mcp.CallToolRequest, a askEach
 
 // absUnder is p made absolute against base.
 func absUnder(p, base string) string {
-	p = expandHome(p)
+	p = files.Home(p)
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(base, p)
 	}

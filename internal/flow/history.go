@@ -148,7 +148,20 @@ type Summary struct {
 	Test    string    `json:"test,omitempty"`
 	Parent  string    `json:"parent,omitempty"`
 	Batch   string    `json:"batch,omitempty"`
+	// Warnings are how many the run ended with.
+	Warnings int `json:"warnings,omitempty"`
 }
+
+// Ended is the outcome, marked when the run ended with a warning.
+func (s Summary) Ended() string {
+	if s.Warnings > 0 {
+		return s.Outcome + " ⚠"
+	}
+	return s.Outcome
+}
+
+// summaryNames is how many inputs a summary names.
+const summaryNames = 20
 
 // SummaryOf is a run's summary.
 func SummaryOf(r *Run) Summary {
@@ -156,7 +169,10 @@ func SummaryOf(r *Run) Summary {
 	for i, in := range r.Inputs {
 		names[i] = in.Label()
 	}
-	return Summary{ID: r.ID, Kind: r.Kind, Name: r.Name, Path: r.Path, Started: r.Started, Outcome: r.Outcome(),
+	if n := len(names); n > summaryNames {
+		names = append(names[:summaryNames], fmt.Sprintf("and %d more", n-summaryNames))
+	}
+	return Summary{ID: r.ID, Warnings: len(r.Warnings), Kind: r.Kind, Name: r.Name, Path: r.Path, Started: r.Started, Outcome: r.Outcome(),
 		Steps: len(r.Steps), Inputs: strings.Join(names, ", "), Model: r.Model, Test: r.Test, Parent: r.Parent, Batch: r.Batch}
 }
 

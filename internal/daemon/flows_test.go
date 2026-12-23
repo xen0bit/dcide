@@ -1,10 +1,15 @@
 package daemon
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/fakemodel"
 )
 
 const testFlow = `{"name": "t", "start": "s", "nodes": [
@@ -83,5 +88,43 @@ func TestFlowRunEachNode(t *testing.T) {
 	r = call(t, "POST", base+"/v1/flows/run", []byte(body), nil)
 	if r.code != 200 || !strings.Contains(r.raw, `"replayed":true`) || r.body["ending"] != "end" {
 		t.Errorf("resumed: %d %s", r.code, r.raw)
+	}
+}
+
+// TestFlowRunFailures: a file too long is an item that failed; a model that
+// fails stops the run. A jq node works over HTTP.
+func TestFlowRunFailures(t *testing.T) {
+	const flow = `{"name": "e", "start": "s", "nodes": [{"id": "s", "kind": "start", "next": "scan"},
+ {"id": "scan", "kind": "each", "over": "inputs", "flow": "one.flow.json", "on_error": "skip", "next": "sum"},
+ {"id": "sum", "kind": "jq", "jq": "{failed: .answers.scan.failed, files: [.inputs[].file]}", "into": "sum", "next": "end"},
+ {"id": "end", "kind": "end"}]}`
+	_, base := startHTTPWith(t, func(m *fakemodel.Model) {
+		m.Fail = func(state any) error {
+			switch s := fmt.Sprint(state); {
+			case strings.Contains(s, "long"):
+				return fmt.Errorf("the text: %w", d1.ErrTooLong)
+			case strings.Contains(s, "crash"):
+				return errors.New("CUDA failure 2")
+			}
+			return nil
+		}
+	})
+	run := func(texts ...string) reply {
+		var ins []string
+		for i, s := range texts {
+			ins = append(ins, fmt.Sprintf(`{"name": "%d.txt", "data": %q, "kind": "text"}`, i, base64.StdEncoding.EncodeToString([]byte(s))))
+		}
+		return call(t, "POST", base+"/v1/flows/run", []byte(fmt.Sprintf(`{"flow": %s, "subflows": {"one.flow.json": %s}, "inputs": [%s]}`, flow, strings.Replace(oneFlow, "vars.item.window[0]", "1", 1), strings.Join(ins, ", "))), nil)
+	}
+	r := run("yes", "long")
+	vars, _ := json.Marshal(r.body["vars"])
+	if r.code != 200 || r.body["ending"] != "end" || !strings.Contains(fmt.Sprint(r.body["warnings"]), "scan: 1 of 2 items failed") || !strings.Contains(string(vars), `"sum":{"failed":1,"files":["0.txt","1.txt"]}`) {
+		t.Errorf("one too long: %d %s", r.code, r.raw)
+	}
+	if r = run("long", "long"); !strings.Contains(fmt.Sprint(r.body["error"]), "every item failed, 2 of 2") {
+		t.Errorf("all too long: %d %s", r.code, r.raw)
+	}
+	if r = run("yes", "crash", "yes"); !strings.Contains(r.raw, "CUDA failure 2") || r.body["ending"] == "end" {
+		t.Errorf("a broken model: %d %s", r.code, r.raw)
 	}
 }

@@ -152,6 +152,8 @@ type Result struct {
 	// Failures are what did not hold: the ending, each assertion, with
 	// what there was instead.
 	Failures []string `json:"failures,omitempty"`
+	// Warnings are the run's: a case can pass with some.
+	Warnings []string `json:"warnings,omitempty"`
 	RunID    string   `json:"run,omitempty"`
 	Path     []string `json:"path,omitempty"`
 }
@@ -210,7 +212,7 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 				run = safeRun(caseCtx, runner, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
 				run.Test = c.Name
 				res.Got, res.Error, res.RunID, res.Path = run.Outcome(), run.Error, run.ID, run.PathIDs()
-				res.Failures = c.judge(ctx, run)
+				res.Failures, res.Warnings = c.judge(ctx, run), run.Warnings
 			}
 			res.Pass = len(res.Failures) == 0
 			mu.Lock()
@@ -299,7 +301,7 @@ func orNone(s string) string {
 
 // facts are what a run that is over knew at its end, for assertions.
 func (r *Run) facts() facts {
-	k := facts{answers: map[string]map[string]any{}, vars: r.Vars, path: r.PathIDs(), ending: r.Ending}
+	k := facts{answers: map[string]map[string]any{}, vars: r.Vars, path: r.PathIDs(), ending: r.Ending, inputs: inputRecords(r.Inputs, r.Base)}
 	for _, s := range r.Steps {
 		if m := s.AnswerMap(); m != nil {
 			k.answers[s.Node] = m

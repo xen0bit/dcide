@@ -1,0 +1,45 @@
+{
+  "name": "recheck",
+  "summary": "Takes a second look at a file that was flagged, and says how bad it is.",
+  "start": "start",
+  "params": ["suspect"],
+  "result": "merge(vars.suspect, {\"verdict\": ending, \"risk\": answers.check.outsider.noul})",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 120,
+      "next": "check"
+    },
+    {
+      "id": "check",
+      "kind": "ask",
+      "title": "Check the file",
+      "x": 280,
+      "y": 110,
+      "questions": {
+        "outsider": {
+          "type": "noul",
+          "instructions": "Could someone who controls the input of this code misuse it ({{join(vars.suspect.kinds, \", \")}})?"
+        }
+      },
+      "branches": [
+        {"when": [{"ref": "outsider", "above": 0.5}], "to": "confirmed"}
+      ],
+      "next": "unsure"
+    },
+    {
+      "id": "confirmed",
+      "kind": "end",
+      "x": 520,
+      "y": 60
+    },
+    {
+      "id": "unsure",
+      "kind": "end",
+      "x": 520,
+      "y": 200
+    }
+  ]
+}

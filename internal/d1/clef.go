@@ -155,12 +155,12 @@ func (c *clef) rowsWith(stateValue any, qs []prompt.Named, media qwenMedia, feat
 	fixed := len(prefix) + len(schema) + len(c.suff)
 	if fixed > c.maxTokens {
 		if media.markup != "" {
-			return nil, fmt.Errorf("the media and questions are %d tokens before the state; clef reads at most %d (send smaller pictures or shorter videos)", fixed, c.maxTokens)
+			return nil, tooLongf("the media and questions are %d tokens before the state; clef reads at most %d (send smaller pictures or shorter videos)", fixed, c.maxTokens)
 		}
-		return nil, fmt.Errorf("the questions are %d tokens before the state; clef reads at most %d", fixed, c.maxTokens)
+		return nil, tooLongf("the questions are %d tokens before the state; clef reads at most %d", fixed, c.maxTokens)
 	}
 	if len(stateIDs) > c.maxTokens-fixed {
-		return nil, fmt.Errorf("the state is %d tokens; with these questions clef reads at most %d", len(stateIDs), c.maxTokens-fixed)
+		return nil, tooLongf("the state is %d tokens; with these questions clef reads at most %d", len(stateIDs), c.maxTokens-fixed)
 	}
 	offset := int64(len(prefix) + len(stateIDs))
 	for i := range qspans {
