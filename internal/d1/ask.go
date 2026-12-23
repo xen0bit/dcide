@@ -194,7 +194,7 @@ func (m *Model) Ask(ctx context.Context, req Request) (*Response, error) {
 	limit := m.MaxTokens()
 	for _, r := range rows {
 		if len(r.IDs) > limit {
-			return nil, tooLongf("the state and its questions are %d tokens; d1 reads at most %d in one pass (trim the state, ask fewer questions at once with SetSize, or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d)", len(r.IDs), limit, MaxRowTokens)
+			return nil, tooLongf("the state and its questions are %d tokens; d1 reads at most %d in one pass on the %s (trim the state, ask fewer questions at once with SetSize, %s)", len(r.IDs), limit, m.info.Device, m.raiseHint())
 		}
 	}
 
@@ -333,9 +333,9 @@ func (m *Model) forward(ctx context.Context, row prompt.Row, images, videos, sou
 			delete(inputs, name)
 		}
 	}
-	out, err := m.dec.Run(ctx, inputs, outputs)
+	out, err := m.runDecoder(ctx, inputs, outputs, len(row.IDs), "row")
 	if err != nil {
-		return prompt.RowOutput{}, m.outOfMemory(fmt.Errorf("decoder: %w", err), len(row.IDs), "row")
+		return prompt.RowOutput{}, fmt.Errorf("decoder: %w", err)
 	}
 	logits := out["logits"]
 	if len(logits.Shape) != 2 || logits.Shape[0] != int64(len(slots)) {

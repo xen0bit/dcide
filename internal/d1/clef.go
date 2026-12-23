@@ -47,7 +47,7 @@ const (
 )
 
 func newClef(tok *tokenizer.Tokenizer, decision []byte) (*clef, error) {
-	d := clefDecision{MaxTokens: 4096, Types: map[string]int64{prompt.Noul: 0, prompt.Choice: 1, prompt.Score: 2}}
+	d := clefDecision{MaxTokens: clefMaxTokens, Types: map[string]int64{prompt.Noul: 0, prompt.Choice: 1, prompt.Score: 2}}
 	d.Contract.Multiple = 64
 	if len(decision) > 0 {
 		if err := json.Unmarshal(decision, &d); err != nil {

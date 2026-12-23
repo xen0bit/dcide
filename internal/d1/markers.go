@@ -151,9 +151,9 @@ func (m *Model) askMarkers(ctx context.Context, req Request, start time.Time) (*
 	progress.Stage(ctx, progress.Thinking)
 	probs := make([][]float64, len(req.Questions))
 	for _, r := range rows {
-		out, err := m.dec.Run(ctx, m.marker.feeds(r), []string{"logits"})
+		out, err := m.runDecoder(ctx, m.marker.feeds(r), []string{"logits"}, len(r.ids), "forward pass")
 		if err != nil {
-			return nil, m.outOfMemory(err, len(r.ids), "forward pass")
+			return nil, err
 		}
 		logits, ok := out["logits"]
 		z := logits.F32
@@ -531,7 +531,7 @@ type kev struct {
 }
 
 func newKev(tok *tokenizer.Tokenizer) (*kev, error) {
-	k := &kev{tok: tok, maxState: 8192, maxBranch: 8192}
+	k := &kev{tok: tok, maxState: kevMaxTokens, maxBranch: kevMaxTokens}
 	for s, p := range map[string]*int64{
 		"<|fim_prefix|>": &k.state, "<|fim_middle|>": &k.q, "<|box_start|>": &k.opt,
 		"<|box_end|>": &k.optEnd, "<|fim_suffix|>": &k.decide,

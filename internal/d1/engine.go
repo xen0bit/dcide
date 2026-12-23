@@ -187,7 +187,8 @@ type Model struct {
 	builder *prompt.Builder
 	cal     *prompt.Calibration
 	dec     *ort.Session
-	vis     *ort.Session // nil for a model that reads no pictures
+	reopen  func() (*ort.Session, error) // loads dec again
+	vis     *ort.Session                 // nil for a model that reads no pictures
 	// lfm2 is set for a model that reads pictures as LFM2-VL does (d1-3B):
 	// SigLIP2 tiles, and no video.
 	lfm2 *vision.LFM2
@@ -214,10 +215,42 @@ func (m *Model) SetMaxTokens(n int) { m.maxTokens.Store(int64(n)) }
 
 // MaxTokens is the ceiling Ask refuses a row above.
 func (m *Model) MaxTokens() int {
-	if n := int(m.maxTokens.Load()); n > 0 && n < MaxRowTokens {
+	most := MaxRowTokens
+	if m.info.Family == assets.FamilyD1 && m.info.Device != CPU {
+		most = d1GPUTokens
+	}
+	if n := int(m.maxTokens.Load()); n > 0 && n < most {
 		return n
 	}
-	return MaxRowTokens
+	return most
+}
+
+// raiseHint is how a row past MaxTokens could be read after all.
+func (m *Model) raiseHint() string {
+	if m.info.Family == assets.FamilyD1 && m.info.Device != CPU {
+		return fmt.Sprintf("or use --device cpu, which is slower and reads up to %d", MaxRowTokens)
+	}
+	return fmt.Sprintf("or raise DCIDE_MAX_TOKENS (--max-tokens) up to %d", MaxRowTokens)
+}
+
+// runDecoder runs the decoder. A session that ran out of memory keeps what
+// it took, which can leave none for the shortest text after it, so it is
+// opened anew. The caller holds mu.
+func (m *Model) runDecoder(ctx context.Context, in map[string]ort.Tensor, outputs []string, tokens int, what string) (map[string]ort.Tensor, error) {
+	out, err := m.dec.Run(ctx, in, outputs)
+	if err == nil {
+		return out, nil
+	}
+	err = m.outOfMemory(err, tokens, what)
+	if errors.Is(err, ErrOutOfMemory) && m.reopen != nil {
+		m.dec.Close()
+		dec, again := m.reopen()
+		if m.dec = dec; again != nil {
+			m.dec = nil
+			return nil, fmt.Errorf("the model could not be loaded again (%w) after: %w", again, err)
+		}
+	}
+	return nil, err
 }
 
 // Info describes the model.
@@ -402,7 +435,10 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 			return nil, fmt.Errorf("%s is a %s model, which this dcide cannot run", model.Name, model.Pin.Family)
 		}
 	}
-	dec, err := lib.NewSession(ort.ModelSource{Path: model.Path(model.Decoder())}, so)
+	open := func() (*ort.Session, error) {
+		return lib.NewSession(ort.ModelSource{Path: model.Path(model.Decoder())}, so)
+	}
+	dec, err := open()
 	if err != nil {
 		return nil, fmt.Errorf("loading %s: %w", model.Decoder(), err)
 	}
@@ -410,6 +446,7 @@ func build(lib *ort.Library, model *assets.Model, rt *assets.Runtime, so ort.Ses
 		builder:    prompt.NewBuilder(tok, cfg),
 		cal:        cal,
 		dec:        dec,
+		reopen:     open,
 		marker:     marker,
 		omni:       om,
 		audioInput: model.Audio() != "",
