@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 )
@@ -72,6 +73,8 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 	}
 	runner := flow.Runner{
 		Model:    s.modelID(),
+		Answers:  assets.AnswersOf(s.modelID()),
+		Tokens:   assets.TokensOf(s.modelID()),
 		Vars:     req.Vars,
 		Script:   req.Script,
 		MaxItems: maxFlowItems,
@@ -85,9 +88,12 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 			res, code, e := s.run(ctx, engine.Job{Questions: q.Questions, Sources: q.Sources, Options: req.Options})
 			if e != nil {
 				if code == http.StatusUnprocessableEntity {
-					return nil, e
+					return nil, asInput(e)
 				}
 				failure.code, failure.e = code, e
+				if e.Reason == ReasonMemory {
+					return nil, e // an each node goes on with shorter pieces
+				}
 				return nil, stopRun{e}
 			}
 			return res, nil
@@ -97,6 +103,9 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		runner.Input.NoConverters = "the server's --http-allow-converters"
 	}
 	run := runner.Run(r.Context(), req.Flow, "", req.Inputs)
+	if run.Error == "" {
+		failure.e = nil // the run got over it
+	}
 	if failure.e != nil && failure.code == 0 {
 		return // the client went away
 	}

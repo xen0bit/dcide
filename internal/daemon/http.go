@@ -337,7 +337,7 @@ func (s *server) mcpModel() MCPModel {
 		Ask: func(ctx context.Context, job engine.Job) (*engine.Result, error) {
 			res, _, e := s.run(ctx, job)
 			if e != nil {
-				return nil, e
+				return nil, asInput(e)
 			}
 			return res, nil
 		},
@@ -345,6 +345,15 @@ func (s *server) mcpModel() MCPModel {
 		Model:    s.modelID,
 		Activity: s.activity,
 	}
+}
+
+// asInput is e as an engine.InputError when it is the request's input that
+// is wrong rather than the model.
+func asInput(e *Error) error {
+	if e.Code == CodeInput {
+		return &engine.InputError{Err: e}
+	}
+	return e
 }
 
 // hasKey reports whether r carries one of the keys, compared in constant

@@ -5,6 +5,7 @@
 
 import { call, upload, withMedia } from "./api.js";
 import { button, fill, h, pickFiles, s, seconds, select } from "./dom.js";
+import { dropped, MAX_FILES, pickedItems, takeFolder } from "./files.js";
 import { getBlob, putBlob } from "./store.js";
 
 /* Picture shows a picture with boxes drawn on it, in one SVG so the boxes
@@ -202,7 +203,7 @@ const KIND_WORDS = { text: "text", json: "JSON", image: "picture", video: "video
  * run over) each on its own unless told otherwise. In flow mode clash (given the text inputs) is the
  * ask node that would read two texts at once, "" for none. */
 export class Inputs {
-    constructor({ flow = false, onchange, onselect, clash } = {}) {
+    constructor({ flow = false, patterns = () => [], onchange, onselect, clash } = {}) {
         this.flow = flow;
         this.files = []; // {file, name, kind, info, error, media}
         this.onchange = onchange || (() => {});
@@ -228,6 +229,8 @@ export class Inputs {
         });
         this.eachRow = h("label.inline", flow ? "Run over the files " : "Ask about the files ", this.each);
         this.eachChosen = false;
+        this.patterns = patterns;
+        this.took = h("div.muted.small", { hidden: true });
         this.note = h("div.note");
         this.preview = h("div.preview");
         this.picture = new Picture();
@@ -240,12 +243,14 @@ export class Inputs {
                 h("h3", "Inputs"),
                 h("span.grow"),
                 button("Add files…", () => this.pick(), { title: "Ctrl+O" }),
+                flow ? button("Add folder…", () => this.pickFolder(), { title: "the files in a folder, such as a repository: those the flow's files patterns take, else every text file, but none in dot folders, node_modules and vendor" }) : null,
                 button("Remove", () => this.removeSelected()),
                 button("Clear", () => this.clear()),
             ),
             this.list,
+            this.took,
             this.eachRow,
-            h("div.muted.small", "Drop files here, or paste them."),
+            h("div.muted.small", "Drop files or folders here, or paste files."),
             this.text,
             h("div.row.wrap", h("label.inline", "Text is read as ", this.textKind)),
             h("details.media",
@@ -267,7 +272,7 @@ export class Inputs {
         drop.addEventListener("drop", (e) => {
             e.preventDefault();
             drop.classList.remove("over");
-            this.addFiles([...(e.dataTransfer?.files || [])]);
+            this.drop(e.dataTransfer);
         });
         drop.addEventListener("paste", (e) => {
             const fs = [...(e.clipboardData?.files || [])];
@@ -289,13 +294,59 @@ export class Inputs {
         this.addFiles(await pickFiles());
     }
 
-    async addFiles(files) {
-        for (const file of files) {
-            const entry = { file, name: file.name || "file", kind: "", info: "sending…", error: "" };
-            this.files.push(entry);
-            this.render();
-            this.send(entry);
+    async pickFolder() {
+        const files = await pickFiles({ directory: true });
+        if (files.length) await this.addFolder((files[0].webkitRelativePath || "folder").split("/")[0], pickedItems(files));
+    }
+
+    async drop(data) {
+        try {
+            const { files, folders } = await dropped(data);
+            await this.addFiles(files);
+            for (const f of folders) await this.addFolder(f.name, f.items);
+        } catch (e) {
+            this.say(`the drop could not be read: ${e.message}`, true);
         }
+    }
+
+    /* whole are the folders all of whose files are still in the list. */
+    whole() {
+        return [...(this.roots || [])].filter(([root, n]) => this.files.filter((f) => f.root === root).length === n).map(([root]) => root);
+    }
+
+    /* say tells what a folder gave. */
+    say(text, bad = false) {
+        this.took.textContent = text;
+        this.took.className = bad ? "error small" : "muted small";
+        this.took.hidden = !text;
+    }
+
+    /* addFolder adds the files of a folder that the flow wants, named by
+     * their paths in it. */
+    async addFolder(root, items) {
+        this.say(`Looking through ${root}…`);
+        let got;
+        try {
+            got = await takeFolder(items, this.patterns());
+        } catch (e) {
+            return this.say(`${root}: ${e.message}`, true);
+        }
+        const left = got.note ? `; left out ${got.note}` : "";
+        const n = got.files.length;
+        if (!n) return this.say(`${root}: no file to read${left}`, true);
+        if (this.files.length + n > MAX_FILES) return this.say(`${root}: ${n} files, and this page takes ${MAX_FILES} at once: say which under Files in the flow's own panel, or use dcide flow run`, true);
+        const taken = new Set(this.files.map((f) => f.name));
+        await this.addFiles(got.files.map((f) => f.file), got.files.map((f) => (taken.has(f.path) ? `${root}/${f.path}` : f.path)), root);
+        (this.roots ||= new Map()).set(root, n);
+        this.say(`${n} ${n === 1 ? "file" : "files"} from ${root}${left}`);
+    }
+
+    async addFiles(files, names = [], root = "") {
+        files.forEach((file, i) => {
+            const entry = { file, name: names[i] || file.name || "file", root, kind: "", info: "sending…", error: "" };
+            this.files.push(entry);
+            this.send(entry);
+        });
         if (files.length) {
             this.selectIndex(this.files.length - files.length);
             this.changed();
@@ -310,9 +361,12 @@ export class Inputs {
             entry.error = e.message;
             entry.info = "not sent";
         }
-        this.render();
         if (this.files[this.selected] === entry) this.showSelected();
-        this.changed();
+        this.sentT ??= setTimeout(() => { // many files are drawn together
+            this.sentT = null;
+            this.render();
+            this.changed();
+        }, 50);
     }
 
     /* ready waits for every file to be sent and read. */
@@ -332,6 +386,7 @@ export class Inputs {
 
     clear() {
         this.files = [];
+        this.say("");
         this.answers.clear();
         this.selected = -1;
         this.render();
@@ -555,6 +610,7 @@ export class Inputs {
      * returns the names of those it no longer has. */
     async restore(ins, { keepText = false } = {}) {
         this.files = [];
+        this.say("");
         if (!keepText) this.text.value = "";
         const missing = [];
         for (const i of ins || []) {

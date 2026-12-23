@@ -95,6 +95,9 @@ func (f *Flow) VarNames() []string {
 		if n.Kind == KindEach && n.Collect != "" {
 			seen[n.Collect] = true
 		}
+		if n.Kind == KindJQ && n.Into != "" {
+			seen[n.Into] = true
+		}
 	}
 	return sortedKeys(seen)
 }
@@ -153,6 +156,22 @@ func (f *Flow) checkExprs(asked map[string][]QuestionType, vars []string, bad fu
 		}
 		if len(n.Let) > 0 && (n.Kind == KindStart || n.Kind == KindEnd) {
 			bad(n.ID, "a %s node has no let: put it on the node before, or a set node", n.Kind)
+		}
+		if n.Kind == KindJQ {
+			q, _, err := jqCompile(string(n.JQ))
+			if err != nil {
+				bad(n.ID, "%v", err)
+				continue
+			}
+			refs, wrong := jqRefs(q)
+			for _, w := range wrong {
+				bad(n.ID, "jq: the program's input has no .%s: it has .%s", w, strings.Join(jqInput, ", ."))
+			}
+			for _, r := range refs {
+				if msg := f.checkRef(r, asked, vars); msg != "" {
+					bad(n.ID, "jq: %s", msg)
+				}
+			}
 		}
 		if n.Kind == KindAsk && isTemplate(string(n.Questions)) {
 			if v, err := prompt.DecodeOrdered(n.Questions); err == nil {
@@ -217,6 +236,45 @@ func (f *Flow) checkRef(r exprRef, asked map[string][]QuestionType, vars []strin
 		return fmt.Sprintf("%s is a %s node, which has no answers", n.ID, n.Kind)
 	}
 	return ""
+}
+
+// readsFailures reports whether the flow anywhere looks at how many of each
+// node id's items failed, or which.
+func (f *Flow) readsFailures(id string) bool {
+	of := func(refs []exprRef) bool {
+		return slices.ContainsFunc(refs, func(r exprRef) bool {
+			return r.root == "answers" && r.names[0] == id && (len(r.names) == 1 || r.names[1] == "failed" || r.names[1] == "errors")
+		})
+	}
+	found := false
+	look := func(src string, _ []string) {
+		refs, _ := exprRefs(src)
+		found = found || of(refs)
+	}
+	for _, s := range f.sites() {
+		if s.tmpl {
+			_ = tmplExprs(s.src, look)
+		} else {
+			look(s.src, nil)
+		}
+	}
+	for _, n := range f.Nodes {
+		for _, b := range n.Branches {
+			for _, c := range b.When {
+				node, name := splitRef(c.Ref)
+				found = found || c.Expr == "" && (node == id || node == "" && n.ID == id) && (name == "failed" || name == "errors")
+			}
+		}
+		if n.Kind == KindJQ { // its functions' arguments are not told apart
+			found = found || strings.Contains(string(n.JQ), id) && (strings.Contains(string(n.JQ), "failed") || strings.Contains(string(n.JQ), "errors"))
+		}
+		if n.Kind == KindAsk && isTemplate(string(n.Questions)) {
+			if v, err := prompt.DecodeOrdered(n.Questions); err == nil {
+				_, _ = mapQuestionText(v, func(s string) (string, error) { return s, tmplExprs(s, look) })
+			}
+		}
+	}
+	return found
 }
 
 // warnCond are things about a condition of n's that are likely mistakes,
@@ -410,6 +468,9 @@ func (f *Flow) renameExprs(from, to string) {
 	}
 	for i := range f.Nodes {
 		n := &f.Nodes[i]
+		if n.Kind == KindJQ {
+			n.JQ = Lines(renameInJQ(string(n.JQ), from, to))
+		}
 		if n.Kind != KindAsk || !isTemplate(string(n.Questions)) {
 			continue
 		}

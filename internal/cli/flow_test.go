@@ -166,6 +166,64 @@ func TestFlowRunEach(t *testing.T) {
 	}
 }
 
+// TestFlowFolder reviews a folder, as the flow and then the flags say.
+func TestFlowFolder(t *testing.T) {
+	t.Setenv("DCIDE_HISTORY", t.TempDir())
+	dir := t.TempDir()
+	if r := runT(t, "", "flow", "examples", dir); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	ex := filepath.Join(dir, "review-repo")
+	fp, repo := filepath.Join(ex, "review-repo.flow.json"), filepath.Join(ex, "repo")
+	r := runT(t, "", "flow", "run", fp, repo, "--no-daemon")
+	if r.code != 0 || !strings.Contains(r.stderr, "4 files from "+repo+"; left out 2 the patterns do not take") || !strings.Contains(r.stdout, "suspects = ") {
+		t.Fatalf("a folder: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	r = runT(t, "", "flow", "run", fp, repo, "--no-daemon", "--include", "src/**/*.py", "--exclude", "ping.py")
+	if r.code != 0 || !strings.Contains(r.stderr, "2 files from ") || strings.Contains(r.stdout, "greet.c") {
+		t.Fatalf("patterns: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	r = runT(t, "", "flow", "run", fp, repo, "--no-daemon", "--include", "*.rs")
+	if r.code != ExitError || !strings.Contains(r.stderr, "no file to read") || r.model.opened.Model != "" {
+		t.Fatalf("nothing to read: %d %s", r.code, r.stderr)
+	}
+	r = runT(t, "", "flow", "test", filepath.Join(ex, "review-repo.tests.json"), "--tag", "logic", "--no-daemon")
+	if r.code != 0 || !strings.Contains(r.stdout, "1 passed, 0 failed") {
+		t.Fatalf("test: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestFlowWarns shows how many items failed beside the ending, and refuses
+// a model that does not answer what a sub-flow asks.
+func TestFlowWarns(t *testing.T) {
+	t.Setenv("DCIDE_HISTORY", t.TempDir())
+	dir := t.TempDir()
+	one, many := filepath.Join(dir, "one.flow.json"), filepath.Join(dir, "many.flow.json")
+	writeFile(t, one, `{"name": "one", "start": "s", "params": ["n"], "nodes": [{"id": "s", "kind": "start", "next": "a"}, {"id": "a", "kind": "set", "let": {"x": "10 / vars.n"}, "next": "e"}, {"id": "e", "kind": "end"}]}`)
+	writeFile(t, many, `{"name": "many", "start": "s", "params": ["ns"], "nodes": [{"id": "s", "kind": "start", "next": "scan"},
+		{"id": "scan", "kind": "each", "over": "vars.ns", "as": "n", "flow": "one.flow.json", "on_error": "skip", "next": "clean"}, {"id": "clean", "kind": "end"}]}`)
+	if r := runT(t, "", "flow", "check", many); r.code != 0 || !strings.Contains(r.stdout+r.stderr, "answers.scan.failed") {
+		t.Errorf("check: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	r := runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--var", "ns=[1, 0, 2]")
+	if r.code != 0 || !strings.Contains(r.stderr, "warning: scan: 1 of 3 items failed") || !strings.Contains(r.stdout, "ending: clean ⚠") {
+		t.Errorf("some failed: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if r = runT(t, "", "flow", "history"); !strings.Contains(r.stdout, "clean ⚠") {
+		t.Errorf("history: %s", r.stdout)
+	}
+	r = runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--var", "ns=[0, 0]")
+	if r.code != ExitError || !strings.Contains(r.stderr+r.stdout, "every item failed, 2 of 2") {
+		t.Errorf("all failed: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+
+	writeFile(t, one, `{"name": "one", "start": "s", "params": ["n"], "nodes": [{"id": "s", "kind": "start", "next": "a"}, {"id": "a", "kind": "ask", "questions": {"line": {"type": "text", "instructions": "The line"}}, "next": "e"}, {"id": "e", "kind": "end"}]}`)
+	r = runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--model", "clef-flash", "--var", "ns=[1]")
+	if r.code != ExitError || !strings.Contains(r.stderr+r.stdout, "clef-flash does not answer text questions") {
+		t.Errorf("a model that cannot: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+}
+
 // TestFlowEachNode reviews a folder with the example, without the model
 // where a test fixes the answers.
 func TestFlowEachNode(t *testing.T) {

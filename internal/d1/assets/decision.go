@@ -94,6 +94,46 @@ func (v DecisionVariant) Answers(typ string) bool {
 	return len(v.Questions) == 0 || slices.Contains(v.Questions, typ)
 }
 
+// AnswersOf says which question types the pinned model called name answers;
+// nil for a model that is not in the lock, of which nothing is known.
+func AnswersOf(name string) func(typ string) bool {
+	if name == "" {
+		return nil
+	}
+	_, v, err := DecisionVariantOf(name)
+	if err != nil {
+		return nil
+	}
+	return v.Answers
+}
+
+// Tokens is the most tokens the variant reads in one pass, questions and
+// all. (--max-tokens may lower it, and a GPU's memory may end sooner.)
+func (v DecisionVariant) Tokens() int {
+	switch v.Family {
+	case FamilyClef:
+		return 4096
+	case FamilyKev, FamilyJulia:
+		return 8192
+	case FamilyOmni:
+		return 16384
+	}
+	return 65536
+}
+
+// TokensOf is Tokens of the pinned model called name; 0 for a model that is
+// not in the lock, of which nothing is known.
+func TokensOf(name string) int {
+	if name == "" {
+		return 0
+	}
+	_, v, err := DecisionVariantOf(name)
+	if err != nil {
+		return 0
+	}
+	return v.Tokens()
+}
+
 // Size is the bytes the variant downloads for the CPU.
 func (v DecisionVariant) Size() int64 {
 	var n int64

@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"path"
 	"slices"
 	"strings"
 )
@@ -18,7 +19,8 @@ const textName = "text"
 // ReadBy reports whether a node whose inputs list is names reads in: every
 // input when it is empty, else those it names.
 func (in Input) ReadBy(names []string) bool {
-	return len(names) == 0 || containsFold(names, in.Label()) || in.Item && containsFold(names, ItemName)
+	name := in.Label() // a folder's file is named by its path, or its name
+	return len(names) == 0 || containsFold(names, name) || containsFold(names, path.Base(name)) || in.Item && containsFold(names, ItemName)
 }
 
 // Each is ins as one run's inputs for each file among them: the file,

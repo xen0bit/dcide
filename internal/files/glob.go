@@ -1,4 +1,5 @@
-package mcpserver
+// Package files finds the files that paths, globs and folders name.
+package files
 
 import (
 	"errors"
@@ -18,14 +19,15 @@ const maxMatches = 100000
 // errTooMany is a glob matching more than maxMatches files.
 var errTooMany = errors.New("matches too many files")
 
-// expandGlobs turns paths and glob patterns into the files they name,
+// Expand turns paths and glob patterns into the files they name,
 // sorted and without duplicates, each absolute. Relative patterns are
 // relative to base. A pattern takes *, ? and [...] within one path segment,
 // as filepath.Match does, and ** for any number of folders; ** does not go
 // into folders whose names start with a dot, unless the pattern names one.
-// A plain path must name a file; a pattern must match at least one, so a
+// A plain path must name a file, or a folder when folders says how one is
+// read; a pattern must match at least one, so a
 // typo is reported rather than quietly asking about nothing.
-func expandGlobs(patterns []string, base string) ([]string, error) {
+func Expand(patterns []string, base string, folders *Options) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range patterns {
@@ -33,7 +35,7 @@ func expandGlobs(patterns []string, base string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		files, err := expandOne(p, base)
+		files, err := expandOne(p, base, folders)
 		if err != nil {
 			return nil, err
 		}
@@ -48,8 +50,8 @@ func expandGlobs(patterns []string, base string) ([]string, error) {
 	return out, nil
 }
 
-func expandOne(pattern, base string) ([]string, error) {
-	pattern = expandHome(pattern)
+func expandOne(pattern, base string, folders *Options) ([]string, error) {
+	pattern = Home(pattern)
 	full := pattern
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(base, full)
@@ -58,6 +60,13 @@ func expandOne(pattern, base string) ([]string, error) {
 		st, err := os.Stat(full)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pattern, err)
+		}
+		if st.IsDir() && folders != nil {
+			found, err := Folder(full, *folders)
+			if err == nil && len(found.Files) == 0 {
+				err = found.none(pattern)
+			}
+			return found.Files, err
 		}
 		if st.IsDir() {
 			return nil, fmt.Errorf("%s is a folder: name its files, e.g. %s", pattern, filepath.ToSlash(filepath.Join(pattern, "**", "*")))
@@ -191,9 +200,9 @@ func matchSegs(pat, parts []string) bool {
 
 func hasMeta(s string) bool { return strings.ContainsAny(s, "*?[") }
 
-// expandHome turns a leading ~ into the home folder, as a shell would
+// Home turns a leading ~ into the home folder, as a shell would
 // before dcide saw the pattern.
-func expandHome(p string) string {
+func Home(p string) string {
 	if p != "~" && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, `~\`) {
 		return p
 	}
@@ -204,9 +213,9 @@ func expandHome(p string) string {
 	return filepath.Join(home, p[1:])
 }
 
-// shown is how a path is named back to the client: relative to base when
+// Shown is how a path is named back to the client: relative to base when
 // it is inside it, else as it is.
-func shown(p, base string) string {
+func Shown(p, base string) string {
 	if rel, err := filepath.Rel(base, p); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
 		return filepath.ToSlash(rel)
 	}

@@ -1,4 +1,4 @@
-package mcpserver
+package files
 
 import (
 	"os"
@@ -29,7 +29,7 @@ func TestMatchSegs(t *testing.T) {
 	}
 }
 
-func TestExpandGlobs(t *testing.T) {
+func TestExpand(t *testing.T) {
 	base := t.TempDir()
 	for _, name := range []string{"a.txt", "d/b.txt", "d/e/c.txt", "d/e/c.md", ".git/x.txt", "d/.cache/y.txt"} {
 		p := filepath.Join(base, filepath.FromSlash(name))
@@ -43,7 +43,7 @@ func TestExpandGlobs(t *testing.T) {
 	rel := func(ps []string) []string {
 		out := make([]string, len(ps))
 		for i, p := range ps {
-			out[i] = shown(p, base)
+			out[i] = Shown(p, base)
 		}
 		return out
 	}
@@ -58,7 +58,7 @@ func TestExpandGlobs(t *testing.T) {
 		{[]string{"d/.cache/**/*.txt"}, []string{"d/.cache/y.txt"}},
 		{[]string{filepath.Join(base, "d", "e", "*.md")}, []string{"d/e/c.md"}},
 	} {
-		got, err := expandGlobs(c.pats, base)
+		got, err := Expand(c.pats, base, nil)
 		if err != nil {
 			t.Errorf("%v: %v", c.pats, err)
 			continue
@@ -73,7 +73,7 @@ func TestExpandGlobs(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"missing.txt", "*.png", "**/*.png", "d", "nowhere/**/*.txt"} {
-		if _, err := expandGlobs([]string{bad}, base); err == nil {
+		if _, err := Expand([]string{bad}, base, nil); err == nil {
 			t.Errorf("%s: no error", bad)
 		}
 	}

@@ -47,7 +47,7 @@ const (
 )
 
 func newClef(tok *tokenizer.Tokenizer, decision []byte) (*clef, error) {
-	d := clefDecision{MaxTokens: 4096, Types: map[string]int64{prompt.Noul: 0, prompt.Choice: 1, prompt.Score: 2}}
+	d := clefDecision{MaxTokens: clefMaxTokens, Types: map[string]int64{prompt.Noul: 0, prompt.Choice: 1, prompt.Score: 2}}
 	d.Contract.Multiple = 64
 	if len(decision) > 0 {
 		if err := json.Unmarshal(decision, &d); err != nil {
@@ -155,12 +155,12 @@ func (c *clef) rowsWith(stateValue any, qs []prompt.Named, media qwenMedia, feat
 	fixed := len(prefix) + len(schema) + len(c.suff)
 	if fixed > c.maxTokens {
 		if media.markup != "" {
-			return nil, fmt.Errorf("the media and questions are %d tokens before the state; clef reads at most %d (send smaller pictures or shorter videos)", fixed, c.maxTokens)
+			return nil, tooLongf("the media and questions are %d tokens before the state; clef reads at most %d (send smaller pictures or shorter videos)", fixed, c.maxTokens)
 		}
-		return nil, fmt.Errorf("the questions are %d tokens before the state; clef reads at most %d", fixed, c.maxTokens)
+		return nil, tooLongf("the questions are %d tokens before the state; clef reads at most %d", fixed, c.maxTokens)
 	}
 	if len(stateIDs) > c.maxTokens-fixed {
-		return nil, fmt.Errorf("the state is %d tokens; with these questions clef reads at most %d", len(stateIDs), c.maxTokens-fixed)
+		return nil, tooLongf("the state is %d tokens; with these questions clef reads at most %d", len(stateIDs), c.maxTokens-fixed)
 	}
 	offset := int64(len(prefix) + len(stateIDs))
 	for i := range qspans {

@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildCond, defaultCond, exprLines, matchTest, parseExprLines, parseSetLines, setLines, testsFor } from "../js/flows/conds.js";
-import { branchLabel, clone, condLabel, forServer, parseFlow, ports, refs, subflowNames, varNames } from "../js/flows/model.js";
+import { branchLabel, clone, condLabel, forServer, itemName, parseFlow, ports, refs, subflowNames, varNames } from "../js/flows/model.js";
 import { stringify } from "../js/ojson.js";
+
+test("an item is named by its file, its lines, and its characters when a line is cut", () => {
+    expect(itemName({ item: { file: "a.c" } })).toBe("a.c");
+    expect(itemName({ item: { file: "a.c", window: [4, 7] } })).toBe("a.c:4-7");
+    expect(itemName({ item: { file: "m.js", window: [1, 1], chars: [1, 3000] } })).toBe("m.js:1-1 (characters 1-3000)");
+});
 
 const dir = new URL("../../../flow/examples/review-code/", import.meta.url).pathname;
 
@@ -12,6 +18,9 @@ describe("collections and expressions", () => {
             const text = readFileSync(`${dir}${name}.flow.json`, "utf8");
             expect(JSON.parse(stringify(forServer(clone(parseFlow(text)))))).toEqual(JSON.parse(text));
         }
+        const repo = readFileSync(`${dir}../review-repo/review-repo.flow.json`, "utf8");
+        expect(JSON.parse(stringify(forServer(clone(parseFlow(repo)))))).toEqual(JSON.parse(repo));
+        expect(varNames(parseFlow(repo))).toEqual(["raw", "suspects", "findings"]);
         const all = { id: "e", kind: "each", over: "inputs", as: "f", with: { a: "1" }, collect: "c", on_error: "skip", flow: "x.flow.json", let: { b: "2" }, branches: [{ when: [{ expr: "true", not: true }, { ref: "scan", answered: false }], to: "z" }] };
         expect(JSON.parse(stringify(forServer(parseFlow(JSON.stringify({ name: "n", start: "s", params: ["p"], result: "1", nodes: [all] }))))).nodes[0]).toEqual(all);
     });

@@ -5,33 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/prompt"
 	"github.com/xen0bit/dcide/internal/input"
 	"github.com/xen0bit/dcide/internal/progress"
 )
 
 // An each node's runs: what it runs over, which input each reads, and what
 // they add up to.
-
-// inputText is an input's text, by lines; missing says why there is none.
-type inputText struct {
-	lines   []string
-	missing error
-}
-
-// window is lines from to to, counted from 1, as far as there are any.
-func (t *inputText) window(w *[2]int) []string {
-	if w == nil {
-		return t.lines
-	}
-	from, to := max(1, w[0]), min(len(t.lines), w[1])
-	if from > to {
-		return nil
-	}
-	return t.lines[from-1 : to]
-}
 
 // fileNames are the inputs' names in expressions and findings: the name
 // given, else the path from base, so two files called util.c are told
@@ -78,8 +64,8 @@ func fileNames(ins []Input, base string) []string {
 
 // inputRecords are the inputs as expressions see them: {"file"} a file, or
 // a text when there are only texts.
-func (w *walker) inputRecords(ins []Input) []any {
-	names := fileNames(ins, w.r.Base)
+func inputRecords(ins []Input, base string) []any {
+	names := fileNames(ins, base)
 	files := false
 	for _, in := range ins {
 		files = files || in.isFile()
@@ -92,6 +78,9 @@ func (w *walker) inputRecords(ins []Input) []any {
 		r := map[string]any{"file": names[i]}
 		if in.Window != nil {
 			r["window"] = []any{float64(in.Window[0]), float64(in.Window[1])}
+		}
+		if in.Chars != nil {
+			r["chars"] = []any{float64(in.Chars[0]), float64(in.Chars[1])}
 		}
 		out = append(out, r)
 	}
@@ -129,8 +118,12 @@ func (w *walker) inputText(in Input) (*inputText, error) {
 	o := w.r.Input
 	o.Warn = nil
 	state, _, err := input.Load([]input.Source{src}, o)
+	laidOut := 0
 	if err == nil && state != nil {
 		if _, isText := state.(string); !isText {
+			if js, err := prompt.PythonJSON(state, 2); err == nil {
+				laidOut = len(js)
+			}
 			// JSON, which the model reads laid out anew: its own lines.
 			src.Kind = input.Text
 			state, _, err = input.Load([]input.Source{src}, o)
@@ -143,64 +136,10 @@ func (w *walker) inputText(in Input) (*inputText, error) {
 	case !isText:
 		t.missing = fmt.Errorf("%s has no text", in.Label())
 	default:
-		t.lines = strings.Split(s, "\n")
+		t.set(s)
+		t.size = max(len(s), laidOut)
 	}
 	return t, t.missing
-}
-
-// text is the lines of the input called name that fr reads, and which line
-// the first is.
-func (w *walker) text(fr *frame, name string) ([]string, int, error) {
-	in, err := w.find(fr, name)
-	if err != nil {
-		return nil, 0, err
-	}
-	t, err := w.inputText(in)
-	if err != nil {
-		return nil, 0, err
-	}
-	first := 1
-	if in.Window != nil {
-		first = max(1, in.Window[0])
-	}
-	return t.window(in.Window), first, nil
-}
-
-// windows is the expression function: files cut into pieces.
-func (e *evaluator) windows(a []any) (any, error) {
-	files, err := list(a[0])
-	if err != nil {
-		return nil, fmt.Errorf("windows: %w", err)
-	}
-	size, _ := number(a[1])
-	over := 0.0
-	if len(a) > 2 {
-		over, _ = number(a[2])
-	}
-	if size < 1 || over < 0 || over >= size {
-		return nil, errors.New("windows takes a size of 1 line or more, and an overlap less than that")
-	}
-	out := []any{}
-	for _, x := range files {
-		m, ok := x.(map[string]any)
-		name, _ := m["file"].(string)
-		if !ok || name == "" {
-			return nil, fmt.Errorf("windows: %s is not a file: give it inputs, or some of them", clipText(show(x), 40))
-		}
-		lines, first, err := e.text(name)
-		if err != nil || float64(len(lines)) <= size {
-			out = append(out, m) // whole: short, or a picture, or an error to come
-			continue
-		}
-		for from := 0; ; from += int(size - over) {
-			to := min(len(lines), from+int(size))
-			out = append(out, map[string]any{"file": name, "window": []any{float64(first + from), float64(first + to - 1)}})
-			if to == len(lines) {
-				break
-			}
-		}
-	}
-	return out, nil
 }
 
 // snippet is the expression function: some lines of a file.
@@ -214,12 +153,20 @@ func (e *evaluator) snippet(a []any) (any, error) {
 	if len(a) > 2 {
 		around, _ = number(a[2])
 	}
-	lines, first, err := e.text(name)
+	t, lo, hi, err := e.text(name)
 	if err != nil {
 		return nil, err
 	}
-	w := [2]int{int(from-around) - first + 1, int(to+around) - first + 1}
-	return strings.Join((&inputText{lines: lines}).window(&w), "\n"), nil
+	start, end := t.lines(int(from-around), int(to+around))
+	start, end = max(start, lo), min(end, hi)
+	if start >= end {
+		return "", nil
+	}
+	lines := strings.Split(string(t.text[start:end]), "\n")
+	for i, l := range lines {
+		lines[i] = clipText(l, snippetLine)
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 // itemInputs are the inputs that a run over item reads: its file (or its
@@ -243,6 +190,13 @@ func (w *walker) itemInputs(fr *frame, item any) ([]Input, error) {
 		}
 		in.Window = &[2]int{int(from), int(to)}
 	}
+	if v := m["chars"]; v != nil {
+		from, to, ok := linesOf(v)
+		if !ok || from < 1 || to < from {
+			return nil, fmt.Errorf("%s: chars are [from, to], characters counted from 1, not %s", name, show(v))
+		}
+		in.Chars = &[2]int{int(from), int(to)}
+	}
 	out := []Input{in}
 	if !shared {
 		for _, x := range fr.inputs {
@@ -257,7 +211,15 @@ func (w *walker) itemInputs(fr *frame, item any) ([]Input, error) {
 
 // each runs a node's flow over every item of its list.
 func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scripted *Step) error {
+	sf, path, err := w.load(fr, n)
+	if err != nil {
+		return err
+	}
+	room, whole := w.room(fr, sf, path)
+	w.e.pieces = func(item any, size, over int) ([]any, error) { return w.pieces(fr, item, size, over, room), nil }
+	w.e.sized, w.e.lineSized = 0, 0
 	v, err := w.e.eval(n.Over, fr.k, nil)
+	w.focus(fr)
 	if err != nil {
 		return fmt.Errorf("over: %w", err)
 	}
@@ -265,11 +227,18 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 	if err != nil {
 		return fmt.Errorf("over: %w", err)
 	}
-	if limit := w.r.MaxItems; limit > 0 && len(items) > limit {
-		return fmt.Errorf("it would run over %d items: this server takes at most %d", len(items), limit)
+	if size := w.e.lineSized; size != 0 {
+		w.warn(fmt.Sprintf("%s: windows are measured in characters, not lines: its size of %s was not used, and the pieces were fitted to the model. Write windows(inputs)", fr.at+n.ID, num(size)))
 	}
-	sf, path, err := w.load(fr, n)
-	if err != nil {
+	whole = min(room, max(whole, w.e.sized)) // a size the flow gives is its own
+	items = w.fit(fr, items, room, whole)
+	tooMany := func() error {
+		if limit := w.r.MaxItems; limit > 0 && len(items) > limit {
+			return fmt.Errorf("it would run over %d items: this server takes at most %d", len(items), limit)
+		}
+		return nil
+	}
+	if err := tooMany(); err != nil {
 		return err
 	}
 	with, err := w.with(fr, n)
@@ -286,9 +255,20 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 	}
 	collected, failures := []any{}, []any{}
 	endings := map[string]any{}
-	for i, item := range items {
+	held := 0                         // the bytes there is memory for, once that ran out
+	for i := 0; i < len(items); i++ { // which grow, when one is cut
+		item := items[i]
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if held > 0 {
+			if ps := w.over(fr, item, held); len(ps) > 0 {
+				items = slices.Replace(items, i, i+1, ps...)
+				if err := tooMany(); err != nil {
+					return err
+				}
+				item = items[i]
+			}
 		}
 		name := itemName(item)
 		progress.Count(ctx, "item", i, len(items), name)
@@ -303,11 +283,27 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 		vars[n.AsName()] = item
 		id := fmt.Sprintf("%s/%s/%d", fr.run.ID, n.ID, i+1)
 		var run *Run
+		asked := maps.Clone(w.asked)
 		ins, err := w.itemInputs(fr, item)
 		if err != nil {
 			run = &Run{ID: id, Kind: RunFlow, Name: sf.Name, Path: path, Error: err.Error()}
 		} else {
 			run, err = w.sub(progress.Inside(ctx), fr, n, sf, path, id, ins, vars, script, true)
+		}
+		if err != nil && ctx.Err() == nil && tooBig(err) {
+			if ps, most := w.smaller(fr, item, whole); len(ps) > 0 {
+				if errors.Is(err, d1.ErrOutOfMemory) {
+					held = most // running out again would cost more than shorter pieces
+				}
+				w.asked = asked
+				items = slices.Replace(items, i, i+1, ps...)
+				if err := tooMany(); err != nil {
+					return err
+				}
+				w.focus(fr)
+				i--
+				continue
+			}
 		}
 		run.Item = item
 		step.Runs = append(step.Runs, run)
@@ -342,6 +338,10 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 		w.checkpoint(fr, *step)
 	}
 	progress.Count(ctx, "item", len(items), len(items), "")
+	if n := len(failures); n > 0 && n == len(items) {
+		first, _ := failures[0].(map[string]any)
+		return fmt.Errorf("every item failed, %d of %d; the first, %s: %s", n, n, itemName(first["item"]), show(first["error"]))
+	}
 	if n.Collect != "" {
 		// A copy: what the runs hold is not the variable's to share.
 		v, err := jsonValue(collected)
@@ -372,7 +372,11 @@ func itemName(item any) string {
 		if s := show(m[f]); s != "" {
 			for _, l := range []string{"window", "lines"} {
 				if from, to, ok := linesOf(m[l]); ok {
-					return fmt.Sprintf("%s:%s-%s", s, num(from), num(to))
+					s = fmt.Sprintf("%s:%s-%s", s, num(from), num(to))
+					if from, to, ok := linesOf(m["chars"]); ok {
+						s += fmt.Sprintf(" (characters %s-%s)", num(from), num(to))
+					}
+					return s
 				}
 			}
 			return s

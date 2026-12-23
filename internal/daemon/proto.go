@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -155,9 +156,39 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Reason tells apart failures a caller can do something about.
+	Reason string `json:"reason,omitempty"`
 }
 
+// Reasons.
+const (
+	ReasonTooLong = "too_long" // the text is more than the model reads
+	ReasonMemory  = "memory"   // the device had no room for it
+)
+
 func (e *Error) Error() string { return e.Message }
+
+// Unwrap is the d1 error that the daemon met, when its reason says.
+func (e *Error) Unwrap() error {
+	switch e.Reason {
+	case ReasonTooLong:
+		return d1.ErrTooLong
+	case ReasonMemory:
+		return d1.ErrOutOfMemory
+	}
+	return nil
+}
+
+// because is e with the reason that err gives.
+func (e *Error) because(err error) *Error {
+	switch {
+	case errors.Is(err, d1.ErrTooLong):
+		e.Reason = ReasonTooLong
+	case errors.Is(err, d1.ErrOutOfMemory):
+		e.Reason = ReasonMemory
+	}
+	return e
+}
 
 type errorBody struct {
 	Error *Error `json:"error"`

@@ -471,6 +471,11 @@ dcide load --http 127.0.0.1:8080   # then open http://127.0.0.1:8080/ui/
   the daemon keeps them in a private temporary folder, never in its own,
   and removes them when it stops. The page cannot name a file on the
   server's disk.
+- **Add folder…** on the Flows tab, or dropping a folder there, adds the files
+  the flow wants, named by their paths (`src/a.c`), up to 1000. A browser
+  cannot ask git, so what `.gitignore` names is not left out; dot folders,
+  `node_modules`, `vendor` and binaries are. **Open folder…** reads a flow
+  with its sub-flows, samples and test set.
 - What the page makes stays in the browser: flows, test sets, saved asks,
   the history of runs, and the files they name. Settings shows how much,
   with a Clear button for each; **Download** and the **File** menu write
@@ -517,7 +522,8 @@ inputs; their **branches** test the answers ("topic is billing", "total is
 above 100", "where is not found") and go to the next node; **End** nodes say
 how the run ended. **Rule** nodes branch on answers already given, **Set**
 nodes keep counts and flags in variables, **Sub-flow** nodes run another
-flow file, and **Each** nodes run one over every file, or every finding. A
+flow file, **Each** nodes run one over every file, or every finding, and
+**jq** nodes reshape what the run has with a [jq](https://jqlang.org) program. A
 flow is a JSON file, `NAME.flow.json`; `dcide flow guide` says how to write one.
 
 ```bash
@@ -560,17 +566,25 @@ and `flow new` writes a starter. `dcide help flow` lists all of it.
 
 An **Each** node runs another flow once for each item of a list, and lists
 the results in a variable. The list is the run's files (`inputs`), long
-files in overlapping pieces (`windows(inputs, 150, 20)`), or anything an
+files in overlapping pieces (`windows(inputs)`), or anything an
 earlier step made, such as its findings:
 
 ```json
-{"id": "scan", "kind": "each", "over": "windows(inputs, 150, 20)",
+{"id": "scan", "kind": "each", "over": "windows(inputs)",
  "flow": "scan.flow.json", "collect": "raw", "on_error": "skip", "next": "merge"},
 {"id": "merge", "kind": "set",
  "let": {"unique": "dedupe(vars.raw, \"file\", \"kind\", \"lines\")"}, "next": "verify"},
 {"id": "verify", "kind": "each", "over": "vars.unique", "as": "finding",
  "flow": "verify.flow.json", "collect": "findings", "next": "route"}
 ```
+
+Pieces are measured in characters and sized to the model, so there is
+nothing to set: `windows(inputs)` reads closely, up to 3000 characters at a
+time, because models miss more in longer texts, and
+`windows(inputs, 8000, 500)` sets the size and the overlap yourself. A single
+huge line is cut too. Over plain `inputs` a file is read whole when it fits,
+and in pieces when it is very long, or the model or the GPU's memory
+refuses it.
 
 Each run reads its item's file alone, and gives the list its flow's
 `result`: here the file, the line and what is wrong. The `let`, `over`,
@@ -584,6 +598,37 @@ question can quote them: `"Can an attacker misuse this code:
 A flow's `outputs` are files it makes as it ends, a report or JSON, from
 the same expressions; `flow run --out DIR` writes them. dcide fills in what
 you wrote and never writes prose of its own.
+
+When every item of an Each node fails, the run fails: a review that read
+nothing is never `clean`. When some fail and `on_error` says to go on, the run
+keeps its ending with a warning ("scan: 3 of 4 items failed"), shown beside it
+everywhere. Trouble with the model itself, such as a GPU error, stops the run,
+and a model that cannot answer one of the flow's question types is refused
+before anything is asked.
+
+Give a flow a folder to review a repository:
+
+```bash
+dcide flow run review-repo.flow.json ./repo --out review
+dcide flow run review-repo.flow.json ./repo --include 'src/**/*.py' --exclude test
+```
+
+A flow says which of a folder's files it reads with `"files": ["*.c",
+"!test"]`; without it, every text file is read. `--include` and `--exclude`
+stand in for the flow's own. Dot folders, `node_modules`, `vendor` and
+binaries are left out, and in a git repository what git ignores. dcide says
+how many files it took, and how many it left out and why, before it runs.
+
+A **jq** node groups, joins and pairs what expressions are clumsy at:
+
+```json
+{"id": "gather", "kind": "jq", "into": "by_file", "next": "recheck",
+ "jq": "[.vars.raw | group_by(.file)[] | {file: .[0].file, places: length}]"}
+```
+
+It reads the run as `.vars`, `.answers`, `.inputs` and `.path`, and gives one
+value. It runs in dcide ([gojq](https://github.com/itchyny/gojq)), and
+reaches no file, network or environment, so it works over HTTP too.
 
 ```bash
 dcide flow run examples/review-code/review-code.flow.json src/*.c --out review
@@ -613,6 +658,10 @@ The examples run offline, and their tests pass with d1-2B:
 - **review-code** reviews source files: it scans each for security holes,
   merges what it finds, checks every finding again, and writes a report with
   the lines.
+- **review-repo** reviews a folder, such as a repository: it scans the code in
+  it, gathers what it finds by file with jq, checks each file again, and
+  writes a report. It asks only yes/no and choice questions, so every
+  decision model can run it.
 
 Over HTTP, `dcide serve --http ADDR` runs a flow sent in the request body:
 `POST /v1/flows/run` with `{"flow": {...}, "inputs": [{"text": "..."}]}`
@@ -649,8 +698,8 @@ with the skill alone.
 | tool | |
 |---|---|
 | `ask` | questions about `text`, `json`, `files` (paths or globs) or `data` (base64), read together in one pass |
-| `ask_each` | the same questions of many items, files by glob (`photos/**/*.jpg`) or texts, with brief answers; `yes_only` returns just the items that are yes, as `grep -l` does |
-| `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs, and return the path taken, the ending and the files it makes; go on with a run that stopped (`resume`); check one; outline one |
+| `ask_each` | the same questions of many items, files by glob (`photos/**/*.jpg`) or folder, or texts, with brief answers; `yes_only` returns just the items that are yes, as `grep -l` does |
+| `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs (`files` takes paths, globs and folders), and return the path taken, the ending and the files it makes; go on with a run that stopped (`resume`); check one; outline one |
 | `flow_test` | run test sets, by path or glob, and say what passes, what fails and what changed |
 | `guide` | how to write flows and test sets, a section at a time, with JSON Schemas |
 | `flow_examples` | the built-in flows: listed, read, or copied out |
@@ -796,7 +845,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
 | `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.30 (CPU, CUDA), 1.27 (WebGPU) |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
-| `--max-tokens` | `DCIDE_MAX_TOKENS` | 65536 |
+| `--max-tokens` | `DCIDE_MAX_TOKENS` | what the model reads: 65536; 16384 for d1-omni, 8192 for kev and Julia, 4096 for clef; 11500 for the d1 models on a GPU, whose attention overflows past that (`--device cpu` reads the rest, slowly, in memory that grows with the square of the length) |
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
 | `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |

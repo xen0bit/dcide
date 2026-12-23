@@ -1,0 +1,40 @@
+{
+  "flow": "review-repo.flow.json",
+  "cases": [
+    {
+      "name": "the small repository",
+      "inputs": [{"path": "repo"}],
+      "expect": "blocked",
+      "assert": [
+        "len(inputs) == 4",
+        "none(inputs, .file contains \"test\" or .file endsWith \".md\")",
+        "any(vars.findings, .file endsWith \"greet.c\")",
+        "any(vars.findings, .file endsWith \"ping.py\")",
+        "none(vars.findings, .file endsWith \"area.py\")"
+      ]
+    },
+    {
+      "name": "nothing wrong",
+      "inputs": [{"path": "repo/src/util/area.py"}],
+      "expect": "clean"
+    },
+    {
+      "name": "gathered by file",
+      "tags": ["logic"],
+      "inputs": [{"path": "repo/src/net"}, {"path": "repo/src/util/ping.py"}],
+      "answers": {
+        "scan/look": [
+          {"defect": 0.7, "kind": "overflow"},
+          {"defect": 0.9, "kind": "injection"}
+        ],
+        "recheck/check": [{"outsider": 0.2}, {"outsider": 0.4}]
+      },
+      "expect": "needs-review",
+      "assert": [
+        "map(vars.findings, .file) == [\"repo/src/util/ping.py\", \"repo/src/net/greet.c\"]",
+        "vars.suspects[0].kinds == [\"injection\"] and vars.suspects[0].places == 1",
+        "outputs[\"report.md\"] contains \"2 files read\""
+      ]
+    }
+  ]
+}

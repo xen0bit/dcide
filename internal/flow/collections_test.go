@@ -81,6 +81,9 @@ func TestExpressions(t *testing.T) {
 		`bogus + 1`:                  "unknown name bogus",
 		`now()`:                      "now",
 		`1 / 0`:                      "divided by 0",
+		`vars.fs.duplicates ?? []`:   "map(list, .duplicates)",
+		`map(vars.fs, .lines.x)`:     "a list has no field x",
+		`[][0]`:                      "len(list) > 0",
 		`map(vars.fs, {"f": .file})`: "braces of its own",
 		`count(1..900, count(1..900, count(1..900, true) > 0) > 0)`: "",
 	} {
@@ -142,14 +145,14 @@ func review(t *testing.T) (dir string, f *Flow, path string) {
 		},
 		Nodes: []Node{
 			{ID: "s", Kind: KindStart, Next: "scan"},
-			{ID: "scan", Kind: KindEach, Over: "windows(inputs, 4, 1)", Flow: "scan.flow.json", With: map[string]string{"strict": "true"}, Collect: "raw", OnError: OnErrorSkip, Next: "sum"},
-			{ID: "sum", Kind: KindSet, Let: map[string]string{"findings": `dedupe(vars.raw, "file", "lines")`, "n": "answers.scan.count"}, Next: "route"},
+			{ID: "scan", Kind: KindEach, Over: "windows(inputs, 1000, 250)", Flow: "scan.flow.json", With: map[string]string{"strict": "true"}, Collect: "raw", OnError: OnErrorSkip, Next: "sum"},
+			{ID: "sum", Kind: KindSet, Let: map[string]string{"findings": `dedupe(vars.raw, "file", "lines")`, "n": "answers.scan.count", "failed": "answers.scan.failed"}, Next: "route"},
 			{ID: "route", Kind: KindRule, Branches: []Branch{{When: []Cond{{Expr: "len(vars.findings) > 0"}}, To: "issues"}}, Next: "none"},
 			{ID: "issues", Kind: KindEnd}, {ID: "none", Kind: KindEnd},
 		}}
 	path = filepath.Join(dir, "review.flow.json")
 	for p, s := range map[string]string{
-		"src/a/util.c": "one\ntwo\nthree\nfour\nfive BAD\nsix\nseven",
+		"src/a/util.c": wide("one", "two", "three", "four", "five BAD", "six", "seven"),
 		"src/b/util.c": "BAD\nfine",
 		"src/ok.c":     "\n\nfine",
 	} {
@@ -175,6 +178,14 @@ func review(t *testing.T) (dir string, f *Flow, path string) {
 	return dir, f, path
 }
 
+// wide is lines of 239 characters each, four to a piece of 1000.
+func wide(lines ...string) string {
+	for i, l := range lines {
+		lines[i] = l + strings.Repeat(".", 239-len(l))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // badAsk answers yes to texts with BAD in them, and points at that line.
 func badAsk(t *testing.T, asked *[]string) AskFunc {
 	return func(_ context.Context, r Request) (*engine.Result, error) {
@@ -196,7 +207,7 @@ func badAsk(t *testing.T, asked *[]string) AskFunc {
 	}
 }
 
-func files(dir string) []Input {
+func srcFiles(dir string) []Input {
 	return []Input{{Path: filepath.Join(dir, "src/a/util.c")}, {Path: filepath.Join(dir, "src/b/util.c")}, {Path: filepath.Join(dir, "src/ok.c")}}
 }
 
@@ -204,15 +215,15 @@ func TestEachReviewsFiles(t *testing.T) {
 	dir, f, path := review(t)
 	var asked []string
 	r := Runner{Ask: badAsk(t, &asked), Base: dir}
-	run := r.Run(context.Background(), f, path, files(dir))
+	run := r.Run(context.Background(), f, path, srcFiles(dir))
 	if run.Error != "" || run.Ending != "issues" {
 		t.Fatalf("%s %s", run.Ending, run.Error)
 	}
 	// a/util.c in two windows, the line they share in both; the others whole.
-	if len(asked) != 4 || asked[0] != "Is src/a/util.c bad?|one\ntwo\nthree\nfour" || asked[1] != "Is src/a/util.c bad?|four\nfive BAD\nsix\nseven" {
+	if len(asked) != 4 || asked[0] != "Is src/a/util.c bad?|"+wide("one", "two", "three", "four") || asked[1] != "Is src/a/util.c bad?|"+wide("four", "five BAD", "six", "seven") {
 		t.Fatalf("asked %q", asked)
 	}
-	want := "# 2\n- src/a/util.c:5\nfive BAD\n- src/b/util.c:1\nBAD\n"
+	want := "# 2\n- src/a/util.c:5\n" + wide("five BAD") + "\n- src/b/util.c:1\nBAD\n"
 	if run.Outputs["report.md"] != want {
 		t.Errorf("report %q\nwant %q", run.Outputs["report.md"], want)
 	}
@@ -238,7 +249,7 @@ func TestEachReviewsFiles(t *testing.T) {
 	}
 	asked = nil
 	r.Script = back.Steps
-	again := r.Run(context.Background(), f, path, files(dir))
+	again := r.Run(context.Background(), f, path, srcFiles(dir))
 	if len(asked) != 0 || again.Ending != "issues" || !reflect.DeepEqual(again.Outputs, run.Outputs) {
 		t.Errorf("replay asked %q and ended %s %s", asked, again.Ending, again.Error)
 	}
@@ -256,14 +267,14 @@ func TestEachGoesOnWhereItStopped(t *testing.T) {
 		}
 		return ask(c, q)
 	}}
-	run := r.Run(ctx, f, path, files(dir))
+	run := r.Run(ctx, f, path, srcFiles(dir))
 	if !run.Stopped || run.Steps[1].Error == "" || len(run.Steps[1].Runs) != 3 {
 		t.Fatalf("stopped %v, steps %+v", run.Stopped, run.Steps)
 	}
 	asked = nil
 	r.Ask, r.Script = ask, run.Steps
 	// The files in another order: what was answered goes with its item.
-	in := files(dir)
+	in := srcFiles(dir)
 	in[0], in[2] = in[2], in[0]
 	run = r.Run(context.Background(), f, path, in)
 	if run.Ending != "issues" || len(asked) != 2 || len(run.Steps[1].Runs) != 4 {
@@ -277,27 +288,69 @@ func TestEachOnError(t *testing.T) {
 	ask := badAsk(t, &asked)
 	r := Runner{Base: dir, Ask: func(c context.Context, q Request) (*engine.Result, error) {
 		if strings.Contains(q.Questions[0].Question.Instructions, "/b/") {
-			return nil, errors.New("too long")
+			return nil, &engine.InputError{Err: errors.New("too long")}
 		}
 		return ask(c, q)
 	}}
-	run := r.Run(context.Background(), f, path, files(dir))
+	run := r.Run(context.Background(), f, path, srcFiles(dir))
 	if a := run.Steps[1].AnswerMap(); run.Error != "" || a["failed"] != 1.0 || a["collected"] != 1.0 || a["count"] != 4.0 {
 		t.Errorf("skip: %v %s", a, run.Error)
 	}
+	if want := "scan: 1 of 4 items failed (src/b/util.c: look: too long)"; run.Ending != "issues" || len(run.Warnings) != 1 || run.Warnings[0] != want {
+		t.Errorf("ended %s, warning %q, want %q", run.Ending, run.Warnings, want)
+	}
+	if s := SummaryOf(run); s.Ended() != "issues ⚠" {
+		t.Errorf("listed as %s", s.Ended())
+	}
+	// Nothing was read: not clean, whatever on_error says.
+	for _, on := range []string{OnErrorSkip, OnErrorCollect} {
+		f.Node("scan").OnError = on
+		if run = r.Run(context.Background(), f, path, srcFiles(dir)[1:2]); run.Ending != "" || !strings.Contains(run.Error, "every item failed, 1 of 1") {
+			t.Errorf("%s, all failed: ended %q: %s", on, run.Ending, run.Error)
+		}
+	}
+	// The model's own trouble stops the run, to go on from there.
+	broken := r
+	broken.Ask = func(c context.Context, q Request) (*engine.Result, error) {
+		if strings.Contains(q.Questions[0].Question.Instructions, "/b/") {
+			return nil, errors.New("CUDA failure")
+		}
+		return ask(c, q)
+	}
+	run = broken.Run(context.Background(), f, path, srcFiles(dir))
+	if !strings.Contains(run.Error, "item 3 of 4") || len(run.Steps[1].Runs) != 3 {
+		t.Errorf("a broken model: %s", run.Error)
+	}
+	asked = nil
+	broken.Ask, broken.Script = ask, run.Steps
+	if run = broken.Run(context.Background(), f, path, srcFiles(dir)); run.Ending != "issues" || len(asked) != 2 {
+		t.Errorf("resumed: %s %s after asking %q", run.Ending, run.Error, asked)
+	}
+	// A model that does not answer a sub-flow's question asks nothing.
+	asked = nil
+	choosy := r
+	choosy.Model, choosy.Answers = "clef", func(typ string) bool { return typ != prompt.Text }
+	run = choosy.Run(context.Background(), f, path, srcFiles(dir))
+	if len(asked) != 0 || len(run.Steps) != 0 || !strings.Contains(run.Error, "clef does not answer text questions, and scan/look asks one (line)") {
+		t.Errorf("a model without text questions: %s, asked %q", run.Error, asked)
+	}
+	choosy.Fixed = map[string]any{"scan/look": map[string]any{"bad": false, "line": nil}}
+	if run = choosy.Run(context.Background(), f, path, srcFiles(dir)); run.Error != "" {
+		t.Errorf("its answers fixed: %s", run.Error)
+	}
 	f.Node("scan").OnError = OnErrorFail
-	run = r.Run(context.Background(), f, path, files(dir))
+	run = r.Run(context.Background(), f, path, srcFiles(dir))
 	if !strings.Contains(run.Error, "scan: item 3 of 4, src/b/util.c: look: too long") {
 		t.Errorf("fail: %s", run.Error)
 	}
 	f.Node("scan").OnError = OnErrorCollect
 	f.Node("sum").Let["findings"] = "filter(vars.raw, .error == nil)"
-	run = r.Run(context.Background(), f, path, files(dir))
+	run = r.Run(context.Background(), f, path, srcFiles(dir))
 	if len(run.Vars["raw"].([]any)) != 2 || len(run.Vars["findings"].([]any)) != 1 {
 		t.Errorf("collect: %v %s", run.Vars["raw"], run.Error)
 	}
 	r.MaxItems = 2
-	if run = r.Run(context.Background(), f, path, files(dir)); !strings.Contains(run.Error, "at most 2") {
+	if run = r.Run(context.Background(), f, path, srcFiles(dir)); !strings.Contains(run.Error, "at most 2") {
 		t.Errorf("limit: %s", run.Error)
 	}
 }

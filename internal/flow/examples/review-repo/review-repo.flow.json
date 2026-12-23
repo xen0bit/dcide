@@ -1,0 +1,124 @@
+{
+  "name": "review-repo",
+  "summary": "Reviews a repository: scans the code in a folder for security holes, gathers them by file, checks each file again, and writes a report.",
+  "start": "start",
+  "files": ["*.c", "*.h", "*.cc", "*.cpp", "*.cs", "*.go", "*.java", "*.js", "*.kt", "*.php", "*.py", "*.rb", "*.rs", "*.sh", "*.swift", "*.ts", "!test", "!tests", "!*_test.*", "!*.min.js"],
+  "outputs": {
+    "findings.json": {"value": "vars.findings"},
+    "report.md": {
+      "template": [
+        "# Repository review: {{ending}}",
+        "",
+        "{{len(inputs)}} files read, in {{answers.scan.count}} pieces; {{len(vars.findings)}} files with something to look at.",
+        "{{if answers.scan.failed > 0}}",
+        "",
+        "**{{answers.scan.failed}} pieces could not be read**, so this review is not complete:",
+        "{{for e in answers.scan.errors}}",
+        "- {{e}}",
+        "{{end}}",
+        "{{end}}",
+        "{{for f in vars.findings}}",
+        "",
+        "## {{f.file}} ({{f.verdict}})",
+        "",
+        "{{join(f.kinds, \", \")}}; {{f.places}} flagged, at most {{fixed(f.confidence, 2)}} sure.",
+        "{{for w in f.windows}}",
+        "- lines {{w[0]}} to {{w[1]}}",
+        "{{end}}",
+        "{{end}}",
+        ""
+      ]
+    }
+  },
+  "inputs": [{"path": "repo"}],
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 160,
+      "next": "scan"
+    },
+    {
+      "id": "scan",
+      "kind": "each",
+      "title": "Scan the code",
+      "x": 270,
+      "y": 150,
+      "flow": "scan.flow.json",
+      "over": "windows(inputs)",
+      "collect": "raw",
+      "on_error": "skip",
+      "next": "gather"
+    },
+    {
+      "id": "gather",
+      "kind": "jq",
+      "title": "Gather by file",
+      "x": 510,
+      "y": 150,
+      "jq": [
+        "# One entry a file, the surest first; the second look is at its worst piece.",
+        "[ .vars.raw | group_by(.file)[]",
+        "  | { file: .[0].file,",
+        "      places: length,",
+        "      kinds: (map(.kind) | unique),",
+        "      windows: map(.window | values),",
+        "      confidence: (map(.confidence) | max) }",
+        "    + (max_by(.confidence) | {window, chars} | map_values(values)) ]",
+        "| sort_by(-.confidence)"
+      ],
+      "into": "suspects",
+      "next": "recheck"
+    },
+    {
+      "id": "recheck",
+      "kind": "each",
+      "title": "Check each file",
+      "x": 750,
+      "y": 150,
+      "flow": "recheck.flow.json",
+      "over": "vars.suspects",
+      "as": "suspect",
+      "collect": "findings",
+      "next": "route"
+    },
+    {
+      "id": "route",
+      "kind": "rule",
+      "title": "How did it go?",
+      "x": 990,
+      "y": 140,
+      "branches": [
+        {"when": [{"expr": "any(vars.findings, .verdict == \"confirmed\")"}], "to": "blocked"},
+        {"when": [{"expr": "len(vars.findings) > 0"}], "to": "needs-review"},
+        {"when": [{"ref": "scan.failed", "above": 0}], "to": "incomplete"}
+      ],
+      "next": "clean"
+    },
+    {
+      "id": "blocked",
+      "kind": "end",
+      "x": 1230,
+      "y": 20
+    },
+    {
+      "id": "needs-review",
+      "kind": "end",
+      "x": 1230,
+      "y": 120
+    },
+    {
+      "id": "incomplete",
+      "kind": "end",
+      "x": 1230,
+      "y": 220
+    },
+    {
+      "id": "clean",
+      "kind": "end",
+      "x": 1230,
+      "y": 320
+    }
+  ]
+}

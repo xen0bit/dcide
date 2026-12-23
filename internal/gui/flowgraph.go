@@ -116,6 +116,8 @@ func subtitle(n flow.Node) string {
 			parts = append(parts, k)
 		}
 		return "set · " + strings.Join(sortedStrings(parts), ", ")
+	case flow.KindJQ:
+		return "jq ⇒ " + n.Into
 	case flow.KindFlow:
 		return "runs " + filepath.Base(n.Flow)
 	case flow.KindEach:

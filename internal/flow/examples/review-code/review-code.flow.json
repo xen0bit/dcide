@@ -46,7 +46,7 @@
       "x": 270,
       "y": 150,
       "flow": "scan.flow.json",
-      "over": "windows(inputs, 150, 20)",
+      "over": "windows(inputs)",
       "collect": "raw",
       "on_error": "skip",
       "next": "merge"

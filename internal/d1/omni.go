@@ -41,7 +41,7 @@ type omniConfig struct {
 }
 
 func newOmni(tok *tokenizer.Tokenizer, config []byte) (*omni, error) {
-	c := omniConfig{MaxLength: 16384, ImageLength: 896, AudioLength: 15360}
+	c := omniConfig{MaxLength: omniMaxLength, ImageLength: 896, AudioLength: 15360}
 	if len(config) > 0 {
 		if err := json.Unmarshal(config, &c); err != nil {
 			return nil, fmt.Errorf("config.json: %w", err)
@@ -134,6 +134,12 @@ var omniTypes = map[string]int64{prompt.Choice: 0, prompt.Score: 1, prompt.Noul:
 // positions. The options get max(96, min(24k + 32, maxLen / 2)) tokens,
 // shared evenly; the state is cut on the right to the room left.
 func (o *omni) encode(state string, q prompt.Question, maxLen, media int) ([]int64, []int64, error) {
+	ids, markers, _, err := o.encodeCut(state, q, maxLen, media)
+	return ids, markers, err
+}
+
+// encodeCut is encode, saying how many of the state's tokens it left out.
+func (o *omni) encodeCut(state string, q prompt.Question, maxLen, media int) (all, at []int64, cut int, err error) {
 	opts := o.options(q, media)
 	budget := max(96, min(len(opts)*24+32, maxLen/2))
 	per := max(2, (budget-3*len(opts))/len(opts))
@@ -156,6 +162,7 @@ func (o *omni) encode(state string, q prompt.Question, maxLen, media int) ([]int
 	room := max(0, maxLen-len(question)-2)
 	stateIDs := o.enc(state)
 	if len(stateIDs) > room {
+		cut = len(stateIDs) - room
 		stateIDs = stateIDs[:room]
 	}
 	ids := append([]int64{o.bos, o.state}, stateIDs...)
@@ -168,9 +175,9 @@ func (o *omni) encode(state string, q prompt.Question, maxLen, media int) ([]int
 		markers[i] += shift
 	}
 	if markers[len(markers)-1] >= int64(maxLen) {
-		return nil, nil, fmt.Errorf("the options do not fit in the %d tokens d1-omni reads", maxLen)
+		return nil, nil, 0, fmt.Errorf("the options do not fit in the %d tokens d1-omni reads", maxLen)
 	}
-	return ids, markers, nil
+	return ids, markers, cut, nil
 }
 
 // temperature is a text question's, by its type and option count.
@@ -302,9 +309,12 @@ func (m *Model) askOmni(ctx context.Context, req Request, start time.Time) (*Res
 	progress.Stage(ctx, progress.Thinking)
 	for _, nq := range req.Questions {
 		q := nq.Question
-		ids, markers, err := o.encode(state, q, maxLen, media)
+		ids, markers, cut, err := o.encodeCut(state, q, maxLen, media)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", nq.Name, err)
+		}
+		if cut > 0 && media == omniText {
+			return nil, tooLongf("the state is %d tokens too long; with this question %s reads at most %d (trim the state)", cut, m.info.Model, maxLen)
 		}
 		tokens += p + len(ids)
 		emb, err := m.embed.Run(ctx, map[string]ort.Tensor{"input_ids": ort.I64Tensor(ids, 1, int64(len(ids)))}, []string{"inputs_embeds"})
@@ -318,16 +328,16 @@ func (m *Model) askOmni(ctx context.Context, req Request, start time.Time) (*Res
 			ones[i] = 1
 		}
 		k := int64(len(markers))
-		out, err := m.dec.Run(ctx, map[string]ort.Tensor{
+		out, err := m.runDecoder(ctx, map[string]ort.Tensor{
 			"inputs_embeds":  ort.F32Tensor(embeds, 1, n, width),
 			"attention_mask": ort.I64Tensor(ones, 1, n),
 			"prefix_len":     ort.I64Tensor([]int64{int64(p)}, 1),
 			"marker_pos":     ort.I64Tensor(markers, 1, k),
 			"marker_mask":    ort.I64Tensor(ones[:k], 1, k),
 			"qtype":          ort.I64Tensor([]int64{omniTypes[q.Type]}, 1),
-		}, []string{"logits"})
+		}, []string{"logits"}, int(n), "forward pass")
 		if err != nil {
-			return nil, m.outOfMemory(err, int(n), "forward pass")
+			return nil, err
 		}
 		z := out["logits"].F32
 		if len(z) < len(markers) {

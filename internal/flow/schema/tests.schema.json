@@ -22,7 +22,8 @@
             "data": {"type": "string", "description": "bytes, base64"},
             "kind": {"enum": ["", "auto", "text", "json", "image", "video", "audio"]},
             "item": {"type": "boolean"},
-            "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}
+            "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+            "chars": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}
           }
         }},
         "expect": {"type": "string", "description": "the ending"},

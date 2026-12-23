@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/flow"
 	"github.com/xen0bit/dcide/internal/input"
@@ -33,8 +34,9 @@ finding. A run ends at an end node, with its ending, and can make files:
 reports. dcide flow guide says how to write one.
 
 Usage:
-  dcide flow run FLOW [FILE...] [flags]   run a flow over files (or --state
-                           TEXT, or stdin); prints each step and the ending
+  dcide flow run FLOW [FILE|FOLDER...] [flags]   run a flow over files, or
+                           over those in a folder (or --state TEXT, or stdin);
+                           prints each step and the ending
   dcide flow run FLOW --each FILE... [flags]   run it once for each file, on
                            its own, and count the endings
   dcide flow test TESTS [flags]   run a test set (NAME.tests.json): each case's
@@ -64,6 +66,11 @@ Run and test flags:
       --each               a run for each file, with --state's text in every
                            one; ask nodes can call the file "item". Without
                            it, one run reads all the files
+      --include PATTERN    of a folder, only these files (repeat): "*.c",
+                           "src/**/*.py"; in place of the flow's own patterns.
+                           Without any, every text file, but those git ignores,
+                           and none in dot folders, node_modules and vendor
+      --exclude PATTERN    of a folder, not these files (repeat): "test"
       --var NAME=VALUE     a param the flow is given (repeat): JSON, or text
       --out DIR            write the files the flow makes into DIR
       --why                say why each branch that was not taken was not
@@ -127,6 +134,8 @@ type flowFlags struct {
 	why       bool
 	tags      []string
 	name      string
+	include   []string
+	exclude   []string
 	// replay
 	fork    int
 	answers string
@@ -148,6 +157,8 @@ func newFlowFlags(name string, f *flowFlags) *pflag.FlagSet {
 	fs.BoolVar(&f.why, "why", false, "say why branches were not taken")
 	fs.StringArrayVar(&f.tags, "tag", nil, "only test cases with this tag (repeat)")
 	fs.StringVar(&f.name, "name", "", "only test cases with this in their names")
+	fs.StringArrayVar(&f.include, "include", nil, "of a folder, only the files this pattern takes (repeat)")
+	fs.StringArrayVar(&f.exclude, "exclude", nil, "of a folder, not the files this pattern takes (repeat)")
 	fs.IntVarP(&f.jobs, "jobs", "j", 2, "test cases at once")
 	fs.IntVar(&f.fork, "fork", 0, "replay: ask from this step on")
 	fs.StringVar(&f.answers, "answers", "", "replay: step --fork's answers instead, JSON or @FILE")
@@ -188,7 +199,7 @@ func (f *flowFlags) runner(ctx context.Context, env Env, fs *pflag.FlagSet) (flo
 	if fs.Lookup("abstain-below").Changed {
 		opts.AbstainBelow = &f.o.abstainBelow
 	}
-	r := flow.Runner{Ask: session.FlowAsk(a, opts, input.Options{Warn: warnTo(env)}), Model: session.ModelName(s)}
+	r := flow.Runner{Ask: session.FlowAsk(a, opts, input.Options{Warn: warnTo(env)}), Model: session.AskerModel(a, s)}
 	f.finishRunner(&r)
 	return r, a.Close, nil
 }
@@ -196,6 +207,7 @@ func (f *flowFlags) runner(ctx context.Context, env Env, fs *pflag.FlagSet) (flo
 // finishRunner gives a runner what does not depend on who answers.
 func (f *flowFlags) finishRunner(r *flow.Runner) {
 	r.Base, _ = os.Getwd()
+	r.Answers, r.Tokens = assets.AnswersOf(r.Model), assets.TokensOf(r.Model)
 	if !f.noHistory {
 		r.OnCheckpoint = func(run *flow.Run) { _ = flow.DefaultHistory().Save(run) }
 	}
@@ -228,7 +240,7 @@ func (f *flowFlags) lazyRunner(ctx context.Context, env Env, fs *pflag.FlagSet) 
 	var ask flow.AskFunc
 	var openErr error
 	closeFn := func() {}
-	r := flow.Runner{Model: session.ModelName(settings(env, &f.o, fs))}
+	r := flow.Runner{Model: session.WouldAsk(ctx, settings(env, &f.o, fs))}
 	f.finishRunner(&r)
 	r.Ask = func(c context.Context, q flow.Request) (*engine.Result, error) {
 		once.Do(func() {
@@ -296,6 +308,13 @@ func flowRun(ctx context.Context, args []string, env Env) (int, error) {
 		if !f.jsonOut {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: no inputs given; running on the flow's sample inputs\n")
 		}
+	}
+	ins, took, err := fl.TakeFolders(ins, f.include, f.exclude)
+	if err != nil {
+		return ExitError, err
+	}
+	for _, s := range took {
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: %s\n", s)
 	}
 	var each [][]flow.Input
 	if f.each {
@@ -380,6 +399,11 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: what it did is kept: dcide flow replay %s goes on from there\n", run.ID)
 		}
 	}
+	if run.Error == "" {
+		for _, w := range run.Warnings {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: warning: %s\n", w)
+		}
+	}
 	if f.out != "" && run.Error == "" {
 		written, err := flow.WriteOutputs(run, f.out)
 		if err != nil {
@@ -394,7 +418,11 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 			return ExitError, err
 		}
 	} else if run.Error == "" {
-		_, _ = fmt.Fprintf(env.Stdout, "ending: %s  (%d steps, %.1f s, run %s)\n", run.Ending, len(run.Steps), run.Seconds, run.ID)
+		ending := run.Ending
+		if len(run.Warnings) > 0 {
+			ending += " ⚠"
+		}
+		_, _ = fmt.Fprintf(env.Stdout, "ending: %s  (%d steps, %.1f s, run %s)\n", ending, len(run.Steps), run.Seconds, run.ID)
 		if len(run.Outputs) > 0 && f.out == "" {
 			_, _ = fmt.Fprintf(env.Stdout, "outputs: %s  (--out DIR writes them)\n", strings.Join(slices.Sorted(maps.Keys(run.Outputs)), ", "))
 		}
@@ -551,6 +579,9 @@ func flowTest(ctx context.Context, args []string, env Env) (int, error) {
 		for _, res := range rep.Results {
 			for _, why := range res.Failures {
 				_, _ = fmt.Fprintf(env.Stdout, "  %s: %s\n", res.Case, why)
+			}
+			for _, w := range res.Warnings {
+				_, _ = fmt.Fprintf(env.Stdout, "  %s: warning: %s\n", res.Case, w)
 			}
 		}
 		_, _ = fmt.Fprintf(env.Stdout, "%d passed, %d failed\n", rep.Passed, rep.Failed)
@@ -789,6 +820,9 @@ func flowHistory(args []string, env Env) (int, error) {
 			_, _ = fmt.Fprintf(env.Stdout, ": %s", run.Error)
 		}
 		_, _ = fmt.Fprintln(env.Stdout)
+		for _, w := range run.Warnings {
+			_, _ = fmt.Fprintf(env.Stdout, "warning: %s\n", w)
+		}
 		return ExitOK, nil
 	}
 	if len(args) > 0 && args[0] == "list" {
@@ -824,7 +858,7 @@ func flowHistory(args []string, env Env) (int, error) {
 		if s.Kind == flow.RunAsk {
 			name = "(ask) " + name
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", s.ID, name, clipText(s.Inputs, 40), s.Outcome, s.Steps, s.Started.Local().Format(time.DateTime))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", s.ID, name, clipText(s.Inputs, 40), s.Ended(), s.Steps, s.Started.Local().Format(time.DateTime))
 	}
 	return ExitOK, tw.Flush()
 }

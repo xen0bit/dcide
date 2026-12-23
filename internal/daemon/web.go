@@ -56,10 +56,7 @@ func (s *server) webModel() WebModel {
 		Ask: func(ctx context.Context, job engine.Job) (*engine.Result, error) {
 			res, _, e := s.run(ctx, job)
 			if e != nil {
-				if e.Code == CodeInput {
-					return nil, &engine.InputError{Err: errors.New(e.Message)}
-				}
-				return nil, e
+				return nil, asInput(e)
 			}
 			return res, nil
 		},

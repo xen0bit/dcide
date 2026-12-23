@@ -13,7 +13,8 @@
     "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}, "description": "sample inputs, relative to this file"},
     "params": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "variables a run is given as it begins"},
     "result": {"$ref": "#/$defs/expression", "description": "worked out as a run ends: what an each node collects"},
-    "outputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/output"}, "description": "files a run makes as it ends, by name"}
+    "outputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/output"}, "description": "files a run makes as it ends, by name"},
+    "files": {"type": "array", "items": {"type": "string"}, "description": "of a folder given as input, the files read: patterns, *.c or src/**/*.py, and !test for those that are not (every text file when absent)"}
   },
   "$defs": {
     "expression": {"type": "string", "description": "see the guide's expressions section"},
@@ -37,7 +38,8 @@
         "data": {"type": "string", "description": "bytes, base64"},
         "kind": {"enum": ["", "auto", "text", "json", "image", "video", "audio"]},
         "item": {"type": "boolean"},
-        "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the lines read, first and last"}
+        "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the lines read, first and last"},
+        "chars": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the characters read, first and last, when a long line is cut"}
       }
     },
     "condition": {
@@ -69,7 +71,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {"type": "string", "pattern": "^[^./\\\\ ]+$"},
-        "kind": {"enum": ["start", "ask", "rule", "set", "flow", "each", "end"]},
+        "kind": {"enum": ["start", "ask", "rule", "set", "flow", "each", "jq", "end"]},
         "title": {"type": "string"},
         "x": {"type": "number"},
         "y": {"type": "number"},
@@ -85,7 +87,9 @@
         "over": {"$ref": "#/$defs/expression", "description": "each: a list; inputs is the run's files"},
         "as": {"$ref": "#/$defs/name", "description": "each: the param the item is given as (item)"},
         "collect": {"$ref": "#/$defs/name", "description": "each: the variable the results are listed in"},
-        "on_error": {"enum": ["", "fail", "skip", "collect"], "description": "each: what a run that fails does"},
+        "on_error": {"enum": ["", "fail", "skip", "collect"], "description": "each: what a run that fails does; when every one fails, so does this run"},
+        "jq": {"type": ["string", "array"], "items": {"type": "string"}, "description": "jq: the program, as a text or its lines"},
+        "into": {"$ref": "#/$defs/name", "description": "jq: the variable its value goes to"},
         "ending": {"type": "string", "description": "end: how the run ended (its id when absent)"}
       }
     }
