@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/xen0bit/dcide/internal/d1"
 	"github.com/xen0bit/dcide/internal/d1/prompt"
@@ -135,7 +136,44 @@ func Ask(ctx context.Context, m Model, req Request) (*Result, error) {
 	for _, q := range req.Questions {
 		r.Names = append(r.Names, q.Name)
 	}
+	if text, ok := req.State.(string); ok {
+		addLines(r.Answers, text)
+	}
 	return r, nil
+}
+
+// addLines says which lines of a text each read's span is on, first and
+// last, counted from 1: "lines" beside "span". JSON is laid out anew before
+// it is read, so its lines are nobody's; its reads have a "path".
+func addLines(answers map[string]any, text string) {
+	var breaks []int // where each line ends, in characters as spans count
+	for _, a := range answers {
+		m, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		span, ok := m["span"].([]any)
+		if !ok || len(span) != 2 {
+			continue
+		}
+		from, okFrom := span[0].(int)
+		to, okTo := span[1].(int)
+		if !okFrom || !okTo {
+			continue
+		}
+		if breaks == nil {
+			breaks = []int{}
+			i := 0
+			for _, c := range text {
+				if c == '\n' {
+					breaks = append(breaks, i)
+				}
+				i++
+			}
+		}
+		line := func(at int) int { return 1 + sort.SearchInts(breaks, at) }
+		m["lines"] = []any{line(from), line(max(from, to-1))}
+	}
 }
 
 // Run is Prepare then Ask.
