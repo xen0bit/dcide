@@ -38,7 +38,7 @@ Flows: a flow file (NAME.flow.json) is {"name", "summary", "start": "<node id>",
 - {"id": "check", "kind": "rule", "branches": [...], "next": "..."}: branches on answers so far and variables, without the model
 - {"id": "count", "kind": "set", "set": {"flag": true}, "add": {"missing": 1}, "let": {"risk": "<expression>"}, "next": "..."}: variables
 - {"id": "sub", "kind": "flow", "flow": "other.flow.json", "branches": [{"when": [{"ref": "ending", "is": "ok"}], "to": "..."}], "next": "..."}
-- {"id": "scan", "kind": "each", "over": "windows(inputs, 200, 20)", "flow": "scan.flow.json", "collect": "findings", "next": "..."}: runs a flow over every file, window or finding, and lists the results
+- {"id": "scan", "kind": "each", "over": "windows(inputs)", "flow": "scan.flow.json", "collect": "findings", "next": "..."}: runs a flow over every file, window or finding, and lists the results
 - {"id": "group", "kind": "jq", "jq": ".vars.findings | group_by(.file)", "into": "by_file", "next": "..."}: reshapes what the run has with a jq program
 - {"id": "refund", "kind": "end", "ending": "refund"}
 A condition is {"ref": "<question>" | "<node>.<question>" | "vars.<name>" | "ending", and any of: "is": "yes" | "no" | an option | a level | a value, "above": n, "below": n, "found": bool, "answered": bool, "not": true}; or {"expr": "<expression>"}. "above"/"below" test P(yes), an option's probability (with "is"), a score's level index, a number, or a count of boxes. Branches are tried in order; the first whose conditions all hold is taken. "is" picks the likeliest option however unlikely: add "above" to ask for more.

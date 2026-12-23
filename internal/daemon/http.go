@@ -351,7 +351,7 @@ func (s *server) mcpModel() MCPModel {
 // is wrong rather than the model.
 func asInput(e *Error) error {
 	if e.Code == CodeInput {
-		return &engine.InputError{Err: errors.New(e.Message)}
+		return &engine.InputError{Err: e}
 	}
 	return e
 }

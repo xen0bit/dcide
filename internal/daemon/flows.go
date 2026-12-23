@@ -74,6 +74,7 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 	runner := flow.Runner{
 		Model:    s.modelID(),
 		Answers:  assets.AnswersOf(s.modelID()),
+		Tokens:   assets.TokensOf(s.modelID()),
 		Vars:     req.Vars,
 		Script:   req.Script,
 		MaxItems: maxFlowItems,
@@ -90,6 +91,9 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 					return nil, asInput(e)
 				}
 				failure.code, failure.e = code, e
+				if e.Reason == ReasonMemory {
+					return nil, e // an each node goes on with shorter pieces
+				}
 				return nil, stopRun{e}
 			}
 			return res, nil
@@ -99,6 +103,9 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		runner.Input.NoConverters = "the server's --http-allow-converters"
 	}
 	run := runner.Run(r.Context(), req.Flow, "", req.Inputs)
+	if run.Error == "" {
+		failure.e = nil // the run got over it
+	}
 	if failure.e != nil && failure.code == 0 {
 		return // the client went away
 	}

@@ -214,7 +214,7 @@ func (t *tools) flowAsk(opts engine.Options, progress Progress, warn func(string
 // a caller do.
 func (t *tools) flowRunner(opts engine.Options, progress Progress, warn func(string, ...any)) flow.Runner {
 	r := flow.Runner{Ask: t.flowAsk(opts, progress, warn), Model: t.opts.Backend.Model(), Input: input.Options{NoConverters: t.opts.NoConverters}}
-	r.Answers = assets.AnswersOf(r.Model)
+	r.Answers, r.Tokens = assets.AnswersOf(r.Model), assets.TokensOf(r.Model)
 	if t.opts.Local {
 		r.Base = t.opts.Base
 	} else {

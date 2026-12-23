@@ -602,9 +602,9 @@ func (s *server) run(ctx context.Context, job engine.Job) (*engine.Result, int, 
 		case ctx.Err() != nil:
 			return nil, 0, errorf(CodeCanceled, "canceled") // the client is gone
 		case errors.As(err, &ie), errors.Is(err, d1.ErrUnsupported), errors.Is(err, d1.ErrTooLong):
-			return nil, http.StatusUnprocessableEntity, errorf(CodeInput, "%v", err)
+			return nil, http.StatusUnprocessableEntity, errorf(CodeInput, "%v", err).because(err)
 		default:
-			return nil, http.StatusInternalServerError, errorf(CodeModel, "%v", err)
+			return nil, http.StatusInternalServerError, errorf(CodeModel, "%v", err).because(err)
 		}
 	}
 	return res, 0, nil

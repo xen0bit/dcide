@@ -222,3 +222,16 @@ export function subflowNames(f) {
 
 export const EXT = ".flow.json";
 export const TESTS_EXT = ".tests.json";
+
+/* itemName is what an each node ran over, in a few words, as
+ * flow.Run.ItemName says it. */
+export function itemName(run) {
+    const m = run.item;
+    if (!m || typeof m !== "object") return String(m ?? "");
+    const name = m.file || m.name || m.title || m.id;
+    if (!name) return JSON.stringify(m).slice(0, 60);
+    const l = [m.window, m.lines].find((x) => Array.isArray(x) && x.length === 2);
+    if (!l) return String(name);
+    const c = Array.isArray(m.chars) && m.chars.length === 2 ? ` (characters ${m.chars[0]}-${m.chars[1]})` : "";
+    return `${name}:${l[0]}-${l[1]}${c}`;
+}

@@ -207,7 +207,7 @@ func (f *flowFlags) runner(ctx context.Context, env Env, fs *pflag.FlagSet) (flo
 // finishRunner gives a runner what does not depend on who answers.
 func (f *flowFlags) finishRunner(r *flow.Runner) {
 	r.Base, _ = os.Getwd()
-	r.Answers = assets.AnswersOf(r.Model)
+	r.Answers, r.Tokens = assets.AnswersOf(r.Model), assets.TokensOf(r.Model)
 	if !f.noHistory {
 		r.OnCheckpoint = func(run *flow.Run) { _ = flow.DefaultHistory().Save(run) }
 	}

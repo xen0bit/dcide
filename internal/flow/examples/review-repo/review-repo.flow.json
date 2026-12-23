@@ -46,7 +46,7 @@
       "x": 270,
       "y": 150,
       "flow": "scan.flow.json",
-      "over": "windows(inputs, 80, 10)",
+      "over": "windows(inputs)",
       "collect": "raw",
       "on_error": "skip",
       "next": "gather"
@@ -65,7 +65,7 @@
         "      kinds: (map(.kind) | unique),",
         "      windows: map(.window | values),",
         "      confidence: (map(.confidence) | max) }",
-        "    + (max_by(.confidence).window | if . then {window: .} else {} end) ]",
+        "    + (max_by(.confidence) | {window, chars} | map_values(values)) ]",
         "| sort_by(-.confidence)"
       ],
       "into": "suspects",

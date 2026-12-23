@@ -3,7 +3,7 @@
   "summary": "Looks for a security hole in a file, or in a window of one.",
   "start": "start",
   "params": ["item"],
-  "result": "ending == \"found\" ? {\"file\": vars.item.file, \"window\": vars.item.window ?? nil, \"kind\": answers.look.kind.choice, \"confidence\": answers.look.defect.noul} : nil",
+  "result": "ending == \"found\" ? {\"file\": vars.item.file, \"window\": vars.item.window ?? nil, \"chars\": vars.item.chars ?? nil, \"kind\": answers.look.kind.choice, \"confidence\": answers.look.defect.noul} : nil",
   "nodes": [
     {
       "id": "start",

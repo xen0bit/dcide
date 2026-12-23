@@ -40,7 +40,7 @@ func (v *flowsView) flowRunner(ctx context.Context, load func(string) (*flow.Flo
 		s := fmt.Sprintf(f, args...)
 		post(func() { w.warnf("%s", s) })
 	}}
-	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Answers: answers, Load: load, Input: input.Options{MinFrameSide: in.MinFrameSide}}, nil
+	return flow.Runner{Ask: session.FlowAsk(asker, engine.Options{}, in), Model: model, Answers: answers, Tokens: assets.TokensOf(model), Load: load, Input: input.Options{MinFrameSide: in.MinFrameSide}}, nil
 }
 
 // run runs the flow over the inputs tab's inputs, lighting the path as it

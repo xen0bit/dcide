@@ -38,7 +38,8 @@
         "data": {"type": "string", "description": "bytes, base64"},
         "kind": {"enum": ["", "auto", "text", "json", "image", "video", "audio"]},
         "item": {"type": "boolean"},
-        "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the lines read, first and last"}
+        "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the lines read, first and last"},
+        "chars": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the characters read, first and last, when a long line is cut"}
       }
     },
     "condition": {

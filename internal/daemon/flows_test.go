@@ -63,7 +63,7 @@ func TestFlowRun(t *testing.T) {
 
 const eachFlow = `{"name": "e", "start": "s", "params": ["who"], "outputs": {"r.md": {"template": "{{len(vars.got)}} of {{answers.scan.count}}: {{vars.got[0].file}}:{{vars.got[0].line}} {{vars.who}}"}}, "nodes": [
  {"id": "s", "kind": "start", "next": "scan"},
- {"id": "scan", "kind": "each", "over": "windows(inputs, 2, 0)", "flow": "one.flow.json", "collect": "got", "next": "end"},
+ {"id": "scan", "kind": "each", "over": "windows(inputs, 1000, 0)", "flow": "one.flow.json", "collect": "got", "next": "end"},
  {"id": "end", "kind": "end"}]}`
 
 const oneFlow = `{"name": "one", "start": "s", "params": ["item"], "result": "ending == \"hit\" ? {\"file\": vars.item.file, \"line\": vars.item.window[0]} : nil", "nodes": [
@@ -73,13 +73,15 @@ const oneFlow = `{"name": "one", "start": "s", "params": ["item"], "result": "en
 
 func TestFlowRunEachNode(t *testing.T) {
 	_, base := startHTTP(t, HTTPConfig{})
-	body := fmt.Sprintf(`{"flow": %s, "subflows": {"one.flow.json": %s}, "vars": {"who": "me"}, "inputs": [{"name": "a.txt", "data": "bm8Kbm8KeWVzCm5v", "kind": "text"}]}`, eachFlow, oneFlow)
+	pad := strings.Repeat(" ", 480) + "\n" // two lines to a piece
+	data := base64.StdEncoding.EncodeToString([]byte("no" + pad + "no" + pad + "yes" + pad + "no"))
+	body := fmt.Sprintf(`{"flow": %s, "subflows": {"one.flow.json": %s}, "vars": {"who": "me"}, "inputs": [{"name": "a.txt", "data": %q, "kind": "text"}]}`, eachFlow, oneFlow, data)
 	r := call(t, "POST", base+"/v1/flows/run", []byte(body), nil)
 	outs, _ := r.body["outputs"].(map[string]any)
 	if r.code != 200 || outs["r.md"] != "1 of 2: a.txt:3 me" {
 		t.Fatalf("%d %s", r.code, r.raw)
 	}
-	if strings.Contains(r.raw, "bm8K") {
+	if strings.Contains(r.raw, data[:40]) {
 		t.Errorf("the input's bytes came back: %s", r.raw)
 	}
 	// Its steps, sent back, are not asked again.
@@ -103,6 +105,8 @@ func TestFlowRunFailures(t *testing.T) {
 			switch s := fmt.Sprint(state); {
 			case strings.Contains(s, "long"):
 				return fmt.Errorf("the text: %w", d1.ErrTooLong)
+			case len(s) > 2000, strings.Contains(s, "nothing fits"):
+				return fmt.Errorf("%w on the gpu", d1.ErrOutOfMemory)
 			case strings.Contains(s, "crash"):
 				return errors.New("CUDA failure 2")
 			}
@@ -120,6 +124,15 @@ func TestFlowRunFailures(t *testing.T) {
 	vars, _ := json.Marshal(r.body["vars"])
 	if r.code != 200 || r.body["ending"] != "end" || !strings.Contains(fmt.Sprint(r.body["warnings"]), "scan: 1 of 2 items failed") || !strings.Contains(string(vars), `"sum":{"failed":1,"files":["0.txt","1.txt"]}`) {
 		t.Errorf("one too long: %d %s", r.code, r.raw)
+	}
+	// The GPU has no memory for a long text: it is read in pieces, and that
+	// is not the request's failure. A text it has none for at all is.
+	r = run("yes " + strings.Repeat("some more to read\n", 200))
+	if steps, _ := json.Marshal(r.body["steps"]); r.code != 200 || r.body["ending"] != "end" || r.body["warnings"] != nil || strings.Count(string(steps), `"window"`) < 2 {
+		t.Errorf("no memory for it whole: %d %s", r.code, r.raw)
+	}
+	if r = run("nothing fits"); r.code != 500 || !strings.Contains(r.raw, "out of memory") {
+		t.Errorf("no memory at all: %d %s", r.code, r.raw)
 	}
 	if r = run("long", "long"); !strings.Contains(fmt.Sprint(r.body["error"]), "every item failed, 2 of 2") {
 		t.Errorf("all too long: %d %s", r.code, r.raw)

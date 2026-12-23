@@ -41,6 +41,9 @@ type Input struct {
 	// Window is the lines of a text that are read, from and to, counted
 	// from 1: an each node's run over part of a file.
 	Window *[2]int `json:"window,omitempty"`
+	// Chars is the characters that are read, from and to, counted from 1:
+	// said beside Window when a line too long for the model is cut.
+	Chars *[2]int `json:"chars,omitempty"`
 }
 
 // Label is the input's name.
@@ -289,6 +292,9 @@ type Runner struct {
 	// Answers reports whether who answers does so for a type of question
 	// (nil: any). A flow that asks one it does not is refused before it runs.
 	Answers func(typ string) bool
+	// Tokens is the most tokens who answers reads at once, questions and
+	// all, which long files are cut to fit (0: not known).
+	Tokens int
 }
 
 // NewID is a run id: the time, and a few random letters.
@@ -333,7 +339,7 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 		}
 		run.Error = err.Error()
 	}
-	run.Warnings = run.itemsFailed()
+	run.Warnings = append(run.itemsFailed(), w.warnings...)
 	if len(run.Vars) == 0 {
 		run.Vars = nil
 	}
@@ -471,10 +477,12 @@ type walker struct {
 	ctx   context.Context
 	e     *evaluator
 	texts map[string]*inputText
-	flows map[string]*Flow // read, checked, by path
-	asked map[string]int   // asks answered with fixed answers, by place
-	top   *Run
-	saved time.Time
+	// warnings are what the run did other than its flow says.
+	warnings []string
+	flows    map[string]*Flow // read, checked, by path
+	asked    map[string]int   // asks answered with fixed answers, by place
+	top      *Run
+	saved    time.Time
 }
 
 // frame is a flow being walked: the run's, or a sub-flow's within it.
@@ -655,7 +663,25 @@ func (w *walker) walk(ctx context.Context, fr *frame) error {
 
 // focus has the evaluator read the texts of fr's inputs.
 func (w *walker) focus(fr *frame) {
-	w.e.text = func(name string) ([]string, int, error) { return w.text(fr, name) }
+	w.e.text = func(name string) (*inputText, int, int, error) {
+		in, err := w.find(fr, name)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		t, err := w.inputText(in)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		from, to := t.span(in)
+		return t, from, to, nil
+	}
+	w.e.pieces = func(item any, size, over int) ([]any, error) {
+		most := w.r.Tokens
+		if most <= 0 {
+			most = unknownTokens
+		}
+		return w.pieces(fr, item, size, over, most), nil
+	}
 }
 
 // let works out a node's variables: each from what was known before any.
@@ -841,14 +867,15 @@ func (w *walker) ask(ctx context.Context, fr *frame, n Node, step *Step) error {
 			continue
 		}
 		src := in.Source()
-		if in.Window != nil {
+		if in.Window != nil || in.Chars != nil {
 			t, err := w.inputText(in)
 			if err != nil {
 				return err
 			}
 			src.Path, src.Kind = "", input.Text
-			src.Data = []byte(strings.Join(t.window(in.Window), "\n"))
-			shift = in.Window[0] - 1
+			from, to := t.span(in)
+			src.Data = []byte(string(t.text[from:to]))
+			shift = t.line(from) - 1
 		}
 		req.Sources = append(req.Sources, src)
 	}
@@ -866,7 +893,7 @@ func (w *walker) ask(ctx context.Context, fr *frame, n Node, step *Step) error {
 	}
 	res, err := w.r.Ask(ctx, req)
 	if err != nil {
-		return askError(err)
+		return askError(longHint(err, fr.each))
 	}
 	if shift > 0 {
 		shiftLines(res.Answers, shift)

@@ -1070,7 +1070,7 @@ func (v *flowsView) eachFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 		text, help string
 		of         *string
 	}{
-		{"for each of", "a list, as an expression: inputs is the run's files; windows(inputs, 200, 20) cuts long ones into pieces of 200 lines that share 20; vars.findings is one made earlier", &n.Over},
+		{"for each of", "a list, as an expression: inputs is the run's files; windows(inputs) cuts long ones into pieces that fit the model; vars.findings is one made earlier", &n.Over},
 		{"called", "the param the flow gets the item as (item when empty): vars.item", &n.As},
 		{"collect in", "the variable the runs' results are listed in", &n.Collect},
 	} {

@@ -48,8 +48,16 @@ type evaluator struct {
 	jqs      map[string]*gojq.Code
 	k        facts
 	ticks    int
-	// text is the text of the input called name, and the line its first is.
-	text func(name string) (lines []string, first int, err error)
+	// text is the text of the input called name, and which part of it, in
+	// characters, is read.
+	text func(name string) (t *inputText, from, to int, err error)
+	// pieces cuts what an item reads into items of up to size characters
+	// that fit the model; none when it is no longer than that.
+	pieces func(item any, size, over int) ([]any, error)
+	// sized is the largest size an expression gave windows.
+	sized int
+	// lineSized is a size too small to be of characters, when one was given.
+	lineSized float64
 	// runs are an each node's runs, for a test's assertions.
 	runs func(node string) []any
 }
@@ -246,7 +254,7 @@ func init() {
 				}
 				return out, nil
 			}},
-		{name: "windows", use: "windows(inputs, size, overlap)", help: "each file as pieces of size lines, each starting overlap lines before the last one's end: {\"file\", \"window\": [from, to]}, for an each node to run over", typ: new(func(any, int, ...int) []any),
+		{name: "windows", use: "windows(inputs)", help: "each file as pieces that fit the model, for an each node to run over: {\"file\", \"window\": [first line, last line]}, and \"chars\": [from, to] too when a long line is cut. Pieces are up to 3000 characters and overlap by a tenth; windows(inputs, size, overlap) sets both, in characters", typ: new(func(any, ...int) []any),
 			call: func(e *evaluator, a []any) (any, error) { return e.windows(a) }},
 		{name: "snippet", use: "snippet(file, lines) or snippet(file, lines, around)", help: "lines [from, to] of an input's text, with around more on each side", typ: new(func(any, any, ...int) string),
 			call: func(e *evaluator, a []any) (any, error) { return e.snippet(a) }},

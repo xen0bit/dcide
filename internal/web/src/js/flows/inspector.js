@@ -412,7 +412,7 @@ export class Inspector {
             this.v.edited();
         } });
         return h("div", this.subflowFields(n),
-            field("For each of", over, "a list: inputs is the run's files; windows(inputs, 200, 20) cuts long ones into pieces of 200 lines that share 20; vars.findings is one made earlier"),
+            field("For each of", over, "a list: inputs is the run's files; windows(inputs) cuts long ones into pieces that fit the model; vars.findings is one made earlier"),
             field("Called", text("as", "item"), "the param the flow gets the item as: vars.item"),
             field("Collect in", text("collect", "results"), "the variable the runs' results are listed in"),
             field("One that fails", onError));

@@ -226,6 +226,7 @@ func (h *Handler) runner(req flowRequest) (flow.Runner, error) {
 		Ask:      session.FlowAsk(asker{h.o.Model.Ask}, req.Options, io),
 		Model:    h.o.Model.Model(),
 		Answers:  assets.AnswersOf(h.o.Model.Model()),
+		Tokens:   assets.TokensOf(h.o.Model.Model()),
 		Vars:     req.Vars,
 		Input:    text,
 		MaxItems: h.o.MaxItems,

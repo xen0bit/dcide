@@ -145,14 +145,14 @@ func review(t *testing.T) (dir string, f *Flow, path string) {
 		},
 		Nodes: []Node{
 			{ID: "s", Kind: KindStart, Next: "scan"},
-			{ID: "scan", Kind: KindEach, Over: "windows(inputs, 4, 1)", Flow: "scan.flow.json", With: map[string]string{"strict": "true"}, Collect: "raw", OnError: OnErrorSkip, Next: "sum"},
+			{ID: "scan", Kind: KindEach, Over: "windows(inputs, 1000, 250)", Flow: "scan.flow.json", With: map[string]string{"strict": "true"}, Collect: "raw", OnError: OnErrorSkip, Next: "sum"},
 			{ID: "sum", Kind: KindSet, Let: map[string]string{"findings": `dedupe(vars.raw, "file", "lines")`, "n": "answers.scan.count", "failed": "answers.scan.failed"}, Next: "route"},
 			{ID: "route", Kind: KindRule, Branches: []Branch{{When: []Cond{{Expr: "len(vars.findings) > 0"}}, To: "issues"}}, Next: "none"},
 			{ID: "issues", Kind: KindEnd}, {ID: "none", Kind: KindEnd},
 		}}
 	path = filepath.Join(dir, "review.flow.json")
 	for p, s := range map[string]string{
-		"src/a/util.c": "one\ntwo\nthree\nfour\nfive BAD\nsix\nseven",
+		"src/a/util.c": wide("one", "two", "three", "four", "five BAD", "six", "seven"),
 		"src/b/util.c": "BAD\nfine",
 		"src/ok.c":     "\n\nfine",
 	} {
@@ -176,6 +176,14 @@ func review(t *testing.T) (dir string, f *Flow, path string) {
 		t.Errorf("check: %s", i)
 	}
 	return dir, f, path
+}
+
+// wide is lines of 239 characters each, four to a piece of 1000.
+func wide(lines ...string) string {
+	for i, l := range lines {
+		lines[i] = l + strings.Repeat(".", 239-len(l))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // badAsk answers yes to texts with BAD in them, and points at that line.
@@ -212,10 +220,10 @@ func TestEachReviewsFiles(t *testing.T) {
 		t.Fatalf("%s %s", run.Ending, run.Error)
 	}
 	// a/util.c in two windows, the line they share in both; the others whole.
-	if len(asked) != 4 || asked[0] != "Is src/a/util.c bad?|one\ntwo\nthree\nfour" || asked[1] != "Is src/a/util.c bad?|four\nfive BAD\nsix\nseven" {
+	if len(asked) != 4 || asked[0] != "Is src/a/util.c bad?|"+wide("one", "two", "three", "four") || asked[1] != "Is src/a/util.c bad?|"+wide("four", "five BAD", "six", "seven") {
 		t.Fatalf("asked %q", asked)
 	}
-	want := "# 2\n- src/a/util.c:5\nfive BAD\n- src/b/util.c:1\nBAD\n"
+	want := "# 2\n- src/a/util.c:5\n" + wide("five BAD") + "\n- src/b/util.c:1\nBAD\n"
 	if run.Outputs["report.md"] != want {
 		t.Errorf("report %q\nwant %q", run.Outputs["report.md"], want)
 	}

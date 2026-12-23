@@ -115,7 +115,7 @@ func TestGuide(t *testing.T) {
 	for _, src := range []string{
 		`filter(vars.findings, .severity == "high" and .confidence > 0.6)`, `map(vars.findings, { {"file": .file} })`,
 		`ending == "found" ? {"file": vars.item.file, "lines": answers.look.line.lines, "kind": value(answers.look.kind)} : nil`,
-		`dedupe(vars.raw, "file", "kind", "lines")`, `merge(vars.item, {"verdict": 1})`, `windows(inputs, 200, 20)`, `filter(vars.findings, .severity != "low")`,
+		`dedupe(vars.raw, "file", "kind", "lines")`, `merge(vars.item, {"verdict": 1})`, `windows(inputs)`, `windows(inputs, 8000, 500)`, `filter(vars.findings, .severity != "low")`,
 	} {
 		if _, err := e.compile(src); err != nil {
 			t.Error(err)

@@ -11,7 +11,7 @@ import { namedInputs, namesOf, pickedItems } from "../files.js";
 import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
 import { readBy } from "./each.js";
-import { normFlow } from "./model.js";
+import { itemName, normFlow } from "./model.js";
 
 /* stepThen and answersLine say what a step did, as session.StepThen and
  * session.AnswersLine do. */
@@ -87,17 +87,6 @@ function stepWords(s) {
 /* missedWords say why each branch before the one taken was not. */
 function missedWords(s) {
     return (s.missed || []).map((m) => `Not ${m.to}: ${m.when} (${m.got}).`).join("\n");
-}
-
-/* itemName is what an each node ran over, in a few words, as
- * flow.Run.ItemName says it. */
-export function itemName(run) {
-    const m = run.item;
-    if (!m || typeof m !== "object") return String(m ?? "");
-    const name = m.file || m.name || m.title || m.id;
-    if (!name) return JSON.stringify(m).slice(0, 60);
-    const l = [m.window, m.lines].find((x) => Array.isArray(x) && x.length === 2);
-    return l ? `${name}:${l[0]}-${l[1]}` : String(name);
 }
 
 export function outcome(run) {

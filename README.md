@@ -566,17 +566,25 @@ and `flow new` writes a starter. `dcide help flow` lists all of it.
 
 An **Each** node runs another flow once for each item of a list, and lists
 the results in a variable. The list is the run's files (`inputs`), long
-files in overlapping pieces (`windows(inputs, 150, 20)`), or anything an
+files in overlapping pieces (`windows(inputs)`), or anything an
 earlier step made, such as its findings:
 
 ```json
-{"id": "scan", "kind": "each", "over": "windows(inputs, 150, 20)",
+{"id": "scan", "kind": "each", "over": "windows(inputs)",
  "flow": "scan.flow.json", "collect": "raw", "on_error": "skip", "next": "merge"},
 {"id": "merge", "kind": "set",
  "let": {"unique": "dedupe(vars.raw, \"file\", \"kind\", \"lines\")"}, "next": "verify"},
 {"id": "verify", "kind": "each", "over": "vars.unique", "as": "finding",
  "flow": "verify.flow.json", "collect": "findings", "next": "route"}
 ```
+
+Pieces are measured in characters and sized to the model, so there is
+nothing to set: `windows(inputs)` reads closely, up to 3000 characters at a
+time, because models miss more in longer texts, and
+`windows(inputs, 8000, 500)` sets the size and the overlap yourself. A single
+huge line is cut too. Over plain `inputs` a file is read whole when it fits,
+and in pieces when it is very long, or the model or the GPU's memory
+refuses it.
 
 Each run reads its item's file alone, and gives the list its flow's
 `result`: here the file, the line and what is wrong. The `let`, `over`,
@@ -837,7 +845,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
 | `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.30 (CPU, CUDA), 1.27 (WebGPU) |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
-| `--max-tokens` | `DCIDE_MAX_TOKENS` | 65536 |
+| `--max-tokens` | `DCIDE_MAX_TOKENS` | what the model reads: 65536; 16384 for d1-omni, 8192 for kev and Julia, 4096 for clef; 11500 for the d1 models on a GPU, whose attention overflows past that (`--device cpu` reads the rest, slowly, in memory that grows with the square of the length) |
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
 | `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |
