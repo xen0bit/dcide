@@ -259,7 +259,7 @@ export class Results {
 
     message(text, error = false) {
         this.res = null;
-        fill(this.visual, h(error ? "div.empty.error" : "div.empty.muted", text));
+        fill(this.visual, h(error ? "div.empty.error" : "div.empty.muted", { style: { whiteSpace: "pre-line" } }, text));
     }
 
     /* show draws res (the API's answer) for the questions schema (a Map);

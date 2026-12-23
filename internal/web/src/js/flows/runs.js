@@ -7,7 +7,7 @@ import { Results } from "../answers.js";
 import { app, error, info, status, warn } from "../app.js";
 import { button, copy, download, field, fill, h, modal, pickFiles, prompt, when } from "../dom.js";
 import { answerDialog } from "../human.js";
-import { parse, stringify, toPlain } from "../ojson.js";
+import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
 import { readBy } from "./each.js";
 import { normFlow } from "./model.js";
@@ -15,16 +15,19 @@ import { normFlow } from "./model.js";
 /* stepThen and answersLine say what a step did, as session.StepThen and
  * session.AnswersLine do. */
 export function answersLine(s) {
-    if (s.set && Object.keys(s.set).length) return Object.keys(s.set).sort().map((k) => `${k}=${fmtVal(s.set[k])}`).join(" ");
     if (s.kind === "end") return s.ending || "";
-    const a = s.answers;
-    if (!a || typeof a !== "object") return "";
     const parts = [];
-    for (const [k, v] of Object.entries(a)) parts.push(`${k}=${scalarOf(v)}`);
+    for (const [k, v] of Object.entries(s.answers || {})) parts.push(`${k}=${scalarOf(v)}`);
+    for (const k of Object.keys(s.set || {}).sort()) parts.push(`${k}=${fmtVal(s.set[k])}`);
     return parts.join(" ");
 }
 
 function fmtVal(v) {
+    if (Array.isArray(v)) return `[${v.length} ${v.length === 1 ? "item" : "items"}]`;
+    if (v && typeof v === "object") {
+        const t = JSON.stringify(v);
+        return t.length > 120 ? `${t.slice(0, 119)}…` : t;
+    }
     return typeof v === "number" ? String(Number(v.toPrecision(4))) : typeof v === "string" ? v : JSON.stringify(v);
 }
 
@@ -51,6 +54,7 @@ function scalarOf(v) {
 
 export function stepThen(s) {
     if (s.kind === "end") return `ended ${s.ending}`;
+    if (s.error) return `stopped: ${s.error}`;
     if (!s.next) return "";
     let t = s.took && s.took !== "next" && s.took !== "otherwise" ? `${s.took} → ${s.next}` : `→ ${s.next}`;
     if (s.prob != null) t += ` (${Math.round(100 * s.prob)}%)`;
@@ -69,9 +73,29 @@ function stepWords(s) {
             return `Set ${answersLine(s)}.`;
         case "flow":
             return `Ran a sub-flow, which ended ${answersLine(s) || s.answers?.ending || ""}; its steps are listed under this one.`;
+        case "each": {
+            const failed = (s.runs || []).filter((r) => r.error).length;
+            return `Ran a flow over ${(s.runs || []).length} items${failed ? `, ${failed} of which failed` : ""}; each is listed under this one.`;
+        }
     }
     if (s.took === "otherwise" || s.took === "next") return `No branch held: went on to ${s.next}.`;
     return `Went on to ${s.next}: ${s.took}.`;
+}
+
+/* missedWords say why each branch before the one taken was not. */
+function missedWords(s) {
+    return (s.missed || []).map((m) => `Not ${m.to}: ${m.when} (${m.got}).`).join("\n");
+}
+
+/* itemName is what an each node ran over, in a few words, as
+ * flow.Run.ItemName says it. */
+export function itemName(run) {
+    const m = run.item;
+    if (!m || typeof m !== "object") return String(m ?? "");
+    const name = m.file || m.name || m.title || m.id;
+    if (!name) return JSON.stringify(m).slice(0, 60);
+    const l = [m.window, m.lines].find((x) => Array.isArray(x) && x.length === 2);
+    return l ? `${name}:${l[0]}-${l[1]}` : String(name);
 }
 
 export function outcome(run) {
@@ -82,7 +106,7 @@ export function outcome(run) {
 
 function tokens(run) {
     let n = 0;
-    for (const s of run.steps || []) n += (s.tokens || 0) + (s.sub ? tokens(s.sub) : 0);
+    for (const s of run.steps || []) n += (s.tokens || 0) + (s.sub ? tokens(s.sub) : 0) + (s.runs || []).reduce((a, r) => a + tokens(r), 0);
     return n;
 }
 
@@ -97,6 +121,7 @@ export class RunPane {
         this.v = view;
         this.idle = watch ? "Each step it takes shows here, with its answers." : "Run the flow (▶ Run, Ctrl+Enter): each step it takes shows here, with its answers.";
         this.head = h("div.note", this.idle);
+        this.outs = h("div.row.wrap");
         this.list = h("table.rows.steps");
         this.btns = watch ? [] : [
             button("Fork here", () => this.fork(false), { title: "run again from the selected step: the steps before it as they were, the model asked again from it on" }),
@@ -105,7 +130,7 @@ export class RunPane {
             button("Copy JSON", () => this.copyJSON(), { title: "the whole run as JSON, as dcide flow run --json prints it" }),
         ];
         this.ans = new Results({ empty: "Select a step to see its answers." });
-        this.el = h("div.runpane", this.head, h("div.split", h("div.steps", h("div.tablewrap", this.list), h("div.row", this.btns)), this.ans.el));
+        this.el = h("div.runpane", this.head, this.outs, h("div.split", h("div.steps", h("div.tablewrap", this.list), h("div.row", this.btns)), this.ans.el));
         this.clear();
     }
 
@@ -114,6 +139,7 @@ export class RunPane {
         this.steps = [];
         this.sel = -1;
         fill(this.list, h("tbody"));
+        fill(this.outs);
         this.ans.clear("Select a step to see its answers.");
         this.head.textContent = this.idle;
         this.head.className = "note";
@@ -136,6 +162,11 @@ export class RunPane {
         const tr = h("tr", { onclick: () => this.showStep(i) }, h("td.num", String(i + 1)), h("td", s.node), h("td", answersLine(s)), h("td", stepThen(s)));
         tb.append(tr);
         if (s.sub) for (const ss of s.sub.steps || []) tb.append(h("tr.dim", { onclick: () => this.showStep(i, ss) }, h("td"), h("td", `↳ ${ss.node}`), h("td", answersLine(ss)), h("td", stepThen(ss))));
+        (s.runs || []).forEach((r, j) => {
+            const asked = (r.steps || []).findLast((x) => x.kind === "ask");
+            tb.append(h("tr.dim", { onclick: () => this.showStep(i, asked || { node: itemName(r), kind: "", missed: [], next: "", words: r.error ? `Failed: ${r.error}` : `Ended ${outcome(r)}.` }) },
+                h("td"), h("td", `↳ ${j + 1}. ${itemName(r)}`), h("td", asked ? answersLine(asked) : ""), h("td", r.error ? `failed: ${r.error}` : `ended ${outcome(r)}`)));
+        });
         tr.scrollIntoView({ block: "nearest" });
     }
 
@@ -150,6 +181,8 @@ export class RunPane {
         if (run.parent) text += ` · forked from ${run.parent} at step ${run.fork_step}`;
         this.head.textContent = text;
         this.head.className = cls;
+        const outs = Object.entries(run.outputs || {});
+        if (outs.length) fill(this.outs, h("span.muted", "It made"), outs.map(([name, body]) => button(`⭳ ${name}`, () => download(name.split("/").pop(), body, "text/plain"), { class: "small", title: `download ${name}` })));
         this.enable(true);
         let sel = run.steps.length - 1;
         for (let i = run.steps.length - 1; i >= 0; i--) if (run.steps[i].kind === "ask") {
@@ -174,7 +207,7 @@ export class RunPane {
         if (this.run) this.v.light(this.run, i + 1);
         if (s.kind !== "ask") {
             this.ans.clear();
-            this.ans.message(`${s.node}: ${stepWords(s)}`);
+            this.ans.message([`${s.node}: ${s.words || stepWords(s)}`, missedWords(s)].filter(Boolean).join("\n"));
             return;
         }
         const f = sub ? null : this.run?.flow ? normFlow(this.run.flow) : this.v.flow;
@@ -189,7 +222,7 @@ export class RunPane {
             if (b) picture = this.v.resultPicture.show(b);
             if (this.sel !== i) return;
         }
-        this.ans.show(res, node?.questions, { title: s.node, picture });
+        this.ans.show(res, s.questions ? fromPlain(s.questions) : node?.questions, { title: s.node, picture });
     }
 
     async fork(edit) {
@@ -207,7 +240,7 @@ export class RunPane {
         }
         try {
             const r = await call("flows/fork", { body: { run: toWire(run), step: i + 1, answers } });
-            await this.v.runScript(r.script, run.inputs, run.id);
+            await this.v.runScript(r.script, run.inputs, run.id, run.given);
         } catch (e) {
             warn(e.message);
         }
@@ -244,6 +277,14 @@ export class RunPane {
  * hashes the page keeps files under. */
 export function toWire(run) {
     return { ...run, inputs: (run.inputs || []).map(({ blob, ...rest }) => rest) };
+}
+
+/* wants is what a test case expects, in a few words. */
+function wants(c) {
+    const n = c.assert?.length || 0;
+    const parts = [c.expect || (c.expect_error ? `an error: ${c.expect_error}` : "")];
+    if (n) parts.push(`${n} ${n === 1 ? "assertion" : "assertions"}`);
+    return parts.filter(Boolean).join(", ");
 }
 
 /* TestsPane is the Tests tab: the flow's test set, kept in this browser
@@ -315,7 +356,7 @@ export class TestsPane {
                     this.sel = i;
                     this.render();
                 }, ondblclick: () => this.showRun() },
-                h("td", (r ? (r.pass ? "✓ " : "✗ ") : "") + c.name), h("td", inputNames(c.inputs)), h("td", c.expect), h("td", r ? r.error || r.got : ""), h("td.small", (r?.path || []).join(" → ")));
+                h("td", (r ? (r.pass ? "✓ " : "✗ ") : "") + c.name), h("td", inputNames(c.inputs)), h("td", wants(c)), h("td", { title: (r?.failures || []).join("\n") }, r ? r.error || r.got : "", r && !r.pass ? (r.failures || []).map((x) => h("div.small", x)) : null), h("td.small", (r?.path || []).join(" → ")));
             })),
         );
         const passed = [...this.last.values()].filter((r) => r.pass).length;
@@ -358,7 +399,7 @@ export class TestsPane {
     async expect() {
         const c = this.selected();
         if (!c) return;
-        const e = await prompt("Expect", `The ending ${c.name} should reach`, c.expect);
+        const e = await prompt("Expect", `The ending ${c.name} should reach`, c.expect || "");
         if (!e?.trim()) return;
         c.expect = e.trim();
         await this.keep();
@@ -389,7 +430,7 @@ export class TestsPane {
         try {
             await withMedia(async (id) => {
                 const cases = [];
-                for (const c of this.cases) cases.push({ name: c.name, expect: c.expect, inputs: await this.v.apiInputs(c.inputs, id) });
+                for (const c of this.cases) cases.push({ ...c, inputs: await this.v.apiInputs(c.inputs, id) });
                 await stream("flows/test", { ...(await this.v.flowRequest()), cases, prev: prev || undefined, jobs: app.prefs.jobs }, async (m) => {
                     if (m.result) {
                         done++;
@@ -431,7 +472,7 @@ export class TestsPane {
 
     exportSet() {
         if (!this.cases.length) return status("The test set is empty");
-        const suite = { flow: `${this.key()}.flow.json`, cases: this.cases.map((c) => ({ name: c.name, inputs: c.inputs.map(({ blob, ...rest }) => rest), expect: c.expect })) };
+        const suite = { flow: `${this.key()}.flow.json`, cases: this.cases.map((c) => ({ ...c, inputs: (c.inputs || []).map(({ blob, ...rest }) => rest) })) };
         download(`${this.key()}.tests.json`, stringify(suite, 2) + "\n", "application/json");
     }
 
@@ -454,7 +495,7 @@ export class TestsPane {
                         else missing.push(base);
                     } else inputs.push({ name: i.name || "text", text: i.text, kind: i.kind });
                 }
-                cases.push({ name: c.name, inputs, expect: c.expect });
+                cases.push({ ...c, inputs });
             }
             this.cases = cases;
             await this.keep();
@@ -550,7 +591,7 @@ export class HistoryPane {
             await app.views.ask.showRun(run);
             return app.views.ask.run();
         }
-        await this.v.runScript(fresh ? null : run.steps, run.inputs, run.id);
+        await this.v.runScript(fresh ? null : run.steps, run.inputs, run.id, run.given);
     }
 
     async compare() {

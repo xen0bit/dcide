@@ -14,6 +14,9 @@ function plainOf(v) {
     return v instanceof Map || Array.isArray(v) ? toPlain(v) : v;
 }
 
+/* some is an object with something in it, or undefined. */
+const some = (o) => (o && Object.keys(o).length ? o : undefined);
+
 export function normInput(i) {
     i = plainOf(i) || {};
     const out = {};
@@ -35,12 +38,20 @@ export function normNode(n) {
         next: get(n, "next") || undefined,
         set: plainOf(get(n, "set")) || undefined,
         add: plainOf(get(n, "add")) || undefined,
+        let: some(plainOf(get(n, "let"))),
         flow: get(n, "flow") || undefined,
+        with: some(plainOf(get(n, "with"))),
+        over: get(n, "over") || undefined,
+        as: get(n, "as") || undefined,
+        collect: get(n, "collect") || undefined,
+        on_error: get(n, "on_error") || undefined,
         ending: get(n, "ending") || undefined,
     };
     if (!node.branches.length) node.branches = undefined;
     return node;
 }
+
+const list = (a) => (a?.length ? a : undefined);
 
 /* normFlow is a parsed flow (Maps, or a plain object) as the page holds it. */
 export function normFlow(v) {
@@ -49,6 +60,9 @@ export function normFlow(v) {
         summary: get(v, "summary") || undefined,
         start: get(v, "start") || "",
         max_steps: Number(get(v, "max_steps")) || undefined,
+        params: list(plainOf(get(v, "params"))),
+        result: get(v, "result") || undefined,
+        outputs: some(plainOf(get(v, "outputs"))),
         nodes: (get(v, "nodes") || []).map(normNode),
         inputs: (get(v, "inputs") || []).map(normInput),
     };
@@ -72,7 +86,13 @@ export function forServer(f, { keepBlobs = false } = {}) {
         next: n.next || undefined,
         set: n.set && Object.keys(n.set).length ? n.set : undefined,
         add: n.add && Object.keys(n.add).length ? n.add : undefined,
+        let: some(n.let),
         flow: n.flow || undefined,
+        with: some(n.with),
+        over: n.over || undefined,
+        as: n.as || undefined,
+        collect: n.collect || undefined,
+        on_error: n.on_error || undefined,
         ending: n.ending || undefined,
     }));
     const inputs = (f.inputs || []).map((i) => {
@@ -80,7 +100,7 @@ export function forServer(f, { keepBlobs = false } = {}) {
         if (keepBlobs) o.blob = i.blob;
         return o;
     });
-    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, nodes, inputs: inputs.length ? inputs : undefined };
+    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, params: list(f.params), result: f.result || undefined, outputs: some(f.outputs), nodes, inputs: inputs.length ? inputs : undefined };
 }
 
 /* fileText is NAME.flow.json, as dcide flow run reads it. */
@@ -104,11 +124,13 @@ export async function callFlow(path, body, key = "flow") {
 
 /* condLabel is a condition as words, as flow.Cond.String writes it. */
 export function condLabel(c) {
+    if (c.expr) return c.not ? `not (${c.expr})` : c.expr;
     const parts = [];
     if (c.is) parts.push(`is ${c.is}`);
     if (c.above != null) parts.push(`above ${c.above}`);
     if (c.below != null) parts.push(`below ${c.below}`);
     if (c.found != null) parts.push(c.found ? "found" : "not found");
+    if (c.answered != null) parts.push(c.answered ? "answered" : "not answered");
     let s = c.ref + (parts.length ? ` ${parts.join(", ")}` : "");
     if (c.not) s = `not (${s})`;
     return s;
@@ -118,7 +140,10 @@ export function branchLabel(b) {
     return b.when?.length ? b.when.map(condLabel).join(" and ") : "always";
 }
 
-export const takesBranches = (kind) => kind === "ask" || kind === "rule" || kind === "flow";
+export const takesBranches = (kind) => kind === "ask" || kind === "rule" || runsFlow(kind);
+
+/* runsFlow says whether a kind of node runs another flow. */
+export const runsFlow = (kind) => kind === "flow" || kind === "each";
 
 /* ports are a node's ways out: its branches, then next ("otherwise"
  * after branches). An end node has none. */
@@ -151,26 +176,42 @@ export function questionTypes(n) {
 
 /* refs are what a node's conditions can test: its own questions, earlier
  * ask nodes' (node.name), sub-flow endings, and the variables set nodes
- * set (vars.name). */
+ * set (vars.name); whether a node was passed; and an expression. */
 export function refs(f, n) {
     const out = [];
     const add = (ref, type, values, label) => out.push({ ref, type, values: values || [], label: label || ref });
     if (n.kind === "ask") for (const q of questionTypes(n)) add(q.name, q.type, q.values, `${q.name} (${q.type})`);
     if (n.kind === "flow") add("ending", "ending", [], "ending (of the sub-flow)");
+    if (n.kind === "each") for (const [k, l] of EACH) add(k, "count", [], `${k} (${l})`);
     for (const m of f.nodes) {
         if (m.id === n.id) continue;
         if (m.kind === "ask") for (const q of questionTypes(m)) add(`${m.id}.${q.name}`, q.type, q.values, `${m.id}.${q.name} (${q.type})`);
         if (m.kind === "flow") add(`${m.id}.ending`, "ending", [], `${m.id}.ending`);
+        if (m.kind === "each") for (const [k] of EACH) add(`${m.id}.${k}`, "count", [], `${m.id}.${k}`);
     }
-    const vars = new Set();
-    for (const m of f.nodes) for (const k of [...Object.keys(m.set || {}), ...Object.keys(m.add || {})]) vars.add(k);
-    for (const v of vars) add(`vars.${v}`, "var", [], `vars.${v}`);
+    for (const v of varNames(f)) add(`vars.${v}`, "var", [], `vars.${v}`);
+    if (!out.length) return out;
+    for (const m of f.nodes) if (m.id !== n.id && m.kind !== "start" && m.kind !== "end") add(m.id, "ran", [], `${m.id} (the node)`);
+    add("", "expr", [], "an expression…");
     return out;
+}
+
+/* EACH is what conditions can test of an each node. */
+const EACH = [["count", "how many it ran over"], ["failed", "how many runs failed"], ["collected", "how many results"]];
+
+/* varNames are the variables a flow can have. */
+export function varNames(f) {
+    const vars = new Set(f.params || []);
+    for (const m of f.nodes) {
+        for (const k of [...Object.keys(m.set || {}), ...Object.keys(m.add || {}), ...Object.keys(m.let || {})]) vars.add(k);
+        if (m.collect) vars.add(m.collect);
+    }
+    return [...vars];
 }
 
 /* subflowNames are the flow files a flow's sub-flow nodes run. */
 export function subflowNames(f) {
-    return [...new Set(f.nodes.filter((n) => n.kind === "flow" && n.flow).map((n) => n.flow.split("/").pop()))];
+    return [...new Set(f.nodes.filter((n) => runsFlow(n.kind) && n.flow).map((n) => n.flow.split("/").pop()))];
 }
 
 export const EXT = ".flow.json";

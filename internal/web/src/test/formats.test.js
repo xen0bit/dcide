@@ -164,9 +164,9 @@ describe("flows", () => {
     test("what conditions can test", () => {
         const f = parseFlow(triage);
         const r = refs(f, f.nodes[1]).map((x) => x.ref);
-        expect(r).toEqual(["spam", "topic", "sub.ending", "vars.n"]);
+        expect(r).toEqual(["spam", "topic", "sub.ending", "vars.n", "count", "sub", ""]);
         const rule = refs(f, { id: "x", kind: "rule" }).map((x) => x.ref);
-        expect(rule).toEqual(["read.spam", "read.topic", "sub.ending", "vars.n"]);
+        expect(rule).toEqual(["read.spam", "read.topic", "sub.ending", "vars.n", "read", "count", "sub", ""]);
         expect(refs(f, f.nodes[1])[1].values).toEqual(["2", "1"]);
     });
 

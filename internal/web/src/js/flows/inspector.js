@@ -6,13 +6,13 @@
 import { app } from "../app.js";
 import { button, field, fill, h, select } from "../dom.js";
 import { Builder } from "../questions.js";
-import { buildCond, defaultCond, matchTest, parseSetLines, setLines, testsFor } from "./conds.js";
-import { condLabel, ports, refs, setTarget, takesBranches } from "./model.js";
+import { buildCond, defaultCond, exprLines, matchTest, parseExprLines, parseSetLines, setLines, testsFor } from "./conds.js";
+import { condLabel, ports, refs, runsFlow, setTarget, takesBranches } from "./model.js";
 
-const KIND_LABEL = { start: "Start", ask: "Ask", rule: "Rule", set: "Set", flow: "Sub-flow", end: "End" };
+const KIND_LABEL = { start: "Start", ask: "Ask", rule: "Rule", set: "Set", flow: "Sub-flow", each: "Each", end: "End" };
 export const kindLabel = (k) => KIND_LABEL[k] || k;
 
-const FLOW_GUIDE = `A flow asks questions in steps and branches on the answers. A run starts at Start and follows the wires: an Ask node asks the model about the inputs; its branches test the answers, the first that holds is taken, else "otherwise". A Rule branches on answers already given and variables, a Set changes variables, a Sub-flow runs another flow, and an End ends the run with an ending. Add nodes with the buttons above the graph, then drag from a node's dot to the node it goes to.`;
+const FLOW_GUIDE = `A flow asks questions in steps and branches on the answers. A run starts at Start and follows the wires: an Ask node asks the model about the inputs; its branches test the answers, the first that holds is taken, else "otherwise". A Rule branches on answers already given and variables, a Set changes variables, a Sub-flow runs another flow, an Each runs one over every file or finding, and an End ends the run with an ending. Add nodes with the buttons above the graph, then drag from a node's dot to the node it goes to.`;
 
 export class Inspector {
     constructor(view) {
@@ -57,13 +57,16 @@ export class Inspector {
                 break;
             case "rule":
                 body.append(h("p.muted", "Branches on answers already given, and on variables. The first branch whose conditions all hold is taken."));
-                body.append(this.branches(n));
+                body.append(this.letField(n), this.branches(n));
                 break;
             case "set":
                 body.append(this.setFields(n), this.targetRow(n, -1, "Next →"));
                 break;
             case "flow":
-                body.append(this.subflowFields(n), this.branches(n));
+                body.append(this.subflowFields(n), this.letField(n), this.branches(n));
+                break;
+            case "each":
+                body.append(this.eachFields(n), this.letField(n), this.branches(n));
                 break;
             case "end":
                 body.append(this.endFields(n));
@@ -96,6 +99,12 @@ export class Inspector {
             f.max_steps = Number(steps.value) || undefined;
             this.v.edited();
         } });
+        const params = h("input", { type: "text", value: (f.params || []).join(", "), placeholder: "item", oninput: () => {
+            const names = params.value.split(",").map((s) => s.trim()).filter(Boolean);
+            f.params = names.length ? names : undefined;
+            this.v.edited();
+        } });
+        const result = this.expr(f, "result", 'ending == "found" ? answers.look : nil');
         const issues = this.v.check?.issues || [];
         fill(
             this.el,
@@ -103,6 +112,9 @@ export class Inspector {
             field("Name", name),
             field("What it is for", summary),
             field("Most steps", steps),
+            field("Params", params, "variables a run is given: what an Each or a Sub-flow of another flow passes this one, comma-separated"),
+            field("Result", result, "an expression: what a run of this flow gives the Each that runs it"),
+            this.outputs(),
             h("h4", "Checks"),
             issues.length ? issues.map((i) => button(`${i.warning ? "" : "✗ "}${i.node ? `${i.node}: ` : ""}${i.message}`, () => i.node && this.v.select(i.node), { class: `issue ${i.warning ? "warn" : "error"}` })) : h("div.ok", "✓ The flow runs."),
             h("h4", "Sample inputs"),
@@ -130,7 +142,82 @@ export class Inspector {
             this.v.edited();
         } });
         const branchBox = h("div", this.branches(n));
-        body.append(b.el, field("Reads", reads), branchBox);
+        body.append(b.el, field("Reads", reads), this.letField(n), branchBox);
+    }
+
+    /* expr is a box for the expression o[key]. */
+    expr(o, key, placeholder = "") {
+        const e = h("input.code", { type: "text", value: o[key] || "", placeholder, spellcheck: false, oninput: () => {
+            o[key] = e.value.trim() || undefined;
+            this.v.edited();
+        } });
+        return e;
+    }
+
+    /* exprs is a box for the named expressions o[key], a line each. */
+    exprs(o, key, placeholder) {
+        const err = h("div.error");
+        const ta = h("textarea.code", { rows: Math.max(2, Object.keys(o[key] || {}).length), value: exprLines(o[key]), placeholder, spellcheck: false, oninput: () => {
+            try {
+                o[key] = parseExprLines(ta.value);
+                err.textContent = "";
+                this.v.edited();
+            } catch (e) {
+                err.textContent = e.message;
+            }
+        } });
+        return h("div", ta, err);
+    }
+
+    letField(n) {
+        return field("Work out", this.exprs(n, "let", "severity = yes(answers.read.bad) ? \"high\" : \"low\""), "variables worked out from the answers so far, before the branches are tried: name = expression, one a line. dcide flow guide expressions says what one can be.");
+    }
+
+    /* outputs edits the files the flow makes as it ends. */
+    outputs() {
+        const box = h("div");
+        const draw = () => {
+            const outs = this.f.outputs || {};
+            fill(box, h("h4", "Outputs"), h("p.muted.small", "Files a run makes as it ends, such as a report: text with {{expression}}, {{for x in list}} … {{end}} and {{if test}} … {{end}}; or an expression, written as JSON."),
+                Object.keys(outs).sort().map((name) => {
+                    const o = outs[name];
+                    const nameE = h("input.grow", { type: "text", value: name, onchange: () => {
+                        const to = nameE.value.trim();
+                        if (!to || to === name || outs[to]) return void (nameE.value = name);
+                        delete outs[name];
+                        outs[to] = o;
+                        this.v.edited();
+                        draw();
+                    } });
+                    const isValue = o.value != null;
+                    const text = Array.isArray(o.template) ? o.template.join("\n") : o.template || "";
+                    const ta = h("textarea.code", { rows: isValue ? 1 : 6, value: isValue ? o.value : text, spellcheck: false, oninput: () => {
+                        outs[name] = isValue ? { value: ta.value } : { template: ta.value.includes("\n") ? ta.value.split("\n") : ta.value };
+                        this.v.edited();
+                    } });
+                    const kind = select([["template", "text"], ["value", "JSON of"]], isValue ? "value" : "template", { onchange: () => {
+                        outs[name] = kind.value === "value" ? { value: "vars" } : { template: "" };
+                        this.v.edited();
+                        draw();
+                    } });
+                    return h("div.branch", h("div.row", nameE, kind, h("span.grow"), button("✕", () => {
+                        delete outs[name];
+                        if (!Object.keys(outs).length) this.f.outputs = undefined;
+                        this.v.edited();
+                        draw();
+                    }, { class: "icon", title: "remove this output" })), ta);
+                }),
+                button("+ Output", () => {
+                    this.f.outputs = this.f.outputs || {};
+                    let name = "report.md";
+                    for (let i = 2; this.f.outputs[name]; i++) name = `report-${i}.md`;
+                    this.f.outputs[name] = { template: "# {{ending}}\n" };
+                    this.v.edited();
+                    draw();
+                }, { class: "small" }));
+        };
+        draw();
+        return box;
     }
 
     targetRow(n, port, text) {
@@ -204,7 +291,8 @@ export class Inspector {
     condRow(n, br, ci, rs, again) {
         const c = br.when[ci];
         const r = rs.find((x) => x.ref === c.ref);
-        const refSel = select(rs.map((x) => [x.ref, x.label]), c.ref, { onchange: () => {
+        const isExpr = c.expr != null;
+        const refSel = select(rs.map((x) => [x.ref, x.label]), isExpr ? "" : c.ref, { onchange: () => {
             br.when[ci] = defaultCond(rs.find((x) => x.ref === refSel.value));
             again();
         } });
@@ -216,7 +304,17 @@ export class Inspector {
             }
             again();
         }, { class: "icon", title: "remove this condition" });
-        if (!r) return h("div.row.cond", h("span.error", `${condLabel(c)} — not in this flow`), rm);
+        if (isExpr) {
+            const e = h("input.code.grow", { type: "text", value: c.expr, spellcheck: false, title: "holds when this expression is true", oninput: () => {
+                c.expr = e.value.trim() || "true";
+                this.v.edited();
+                this.v.draw();
+            } });
+            return h("div.row.cond", refSel, c.not ? h("span.muted", "not") : null, e, rm);
+        }
+        // What a sub-flow gives - its variables, its result - is not listed.
+        const ofSub = runsFlow(n.kind) || this.f.nodes.some((m) => runsFlow(m.kind) && c.ref?.startsWith(`${m.id}.`));
+        if (!r) return h("div.row.cond", ofSub ? h("span.muted", condLabel(c)) : h("span.error", `${condLabel(c)} — not in this flow`), rm);
         const m = matchTest(c, r.type, r.values);
         if (!m) return h("div.row.cond", refSel, h("span.muted", condLabel(c).slice(c.ref.length + 1)), rm);
         const tests = testsFor(r.type);
@@ -246,16 +344,17 @@ export class Inspector {
         const err = h("div.error");
         const ta = h("textarea.code", { rows: 5, value: setLines(n), oninput: () => {
             try {
-                const { set, add } = parseSetLines(ta.value);
+                const { set, add, let: lets } = parseSetLines(ta.value);
                 n.set = set;
                 n.add = add;
+                n.let = lets;
                 err.textContent = "";
                 this.v.edited();
             } catch (e) {
                 err.textContent = e.message;
             }
         } });
-        return h("div", h("p.muted.small", "One variable a line: name = value sets it (a number, true, false or text); name += 1 adds to it. Branches test variables as vars.name."), ta, err);
+        return h("div", h("p.muted.small", "One variable a line: name = value sets it (a number, true, false or text); name += 1 adds to it; name := expression works it out from the answers and variables so far. Branches test variables as vars.name."), ta, err);
     }
 
     subflowFields(n) {
@@ -267,7 +366,30 @@ export class Inspector {
             this.show(n.id);
         } });
         if (n.flow && ![...sel.options].some((o) => o.value === n.flow.split("/").pop())) sel.append(h("option", { value: n.flow, selected: true }, `${n.flow} (not in this browser)`));
-        return h("div", h("p.muted.small", "Runs another flow, from this browser's flows, on the same inputs; its ending (and variables) are this node's answers, for the branches below."), field("Runs", sel));
+        const what = n.kind === "each" ? "Runs another flow, from this browser's flows, once for each item of a list; each run reads the item's file alone, with any text." : "Runs another flow, from this browser's flows, on the same inputs; its ending (and variables) are this node's answers, for the branches below.";
+        return h("div", h("p.muted.small", what), field("Runs", sel), field("Gives it", this.exprs(n, "with", "strict = true"), "the flow's params: name = expression, one a line"));
+    }
+
+    eachFields(n) {
+        const text = (key, placeholder) => {
+            const e = h("input", { type: "text", value: n[key] || "", placeholder, oninput: () => {
+                n[key] = e.value.trim() || undefined;
+                this.v.edited();
+                this.v.draw();
+            } });
+            return e;
+        };
+        const over = this.expr(n, "over", "inputs");
+        over.addEventListener("input", () => this.v.draw());
+        const onError = select([["", "stops the run"], ["skip", "is skipped"], ["collect", "is listed with its error"]], n.on_error === "fail" ? "" : n.on_error || "", { onchange: () => {
+            n.on_error = onError.value || undefined;
+            this.v.edited();
+        } });
+        return h("div", this.subflowFields(n),
+            field("For each of", over, "a list: inputs is the run's files; windows(inputs, 200, 20) cuts long ones into pieces of 200 lines that share 20; vars.findings is one made earlier"),
+            field("Called", text("as", "item"), "the param the flow gets the item as: vars.item"),
+            field("Collect in", text("collect", "results"), "the variable the runs' results are listed in"),
+            field("One that fails", onError));
     }
 
     endFields(n) {

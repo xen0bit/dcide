@@ -23,9 +23,10 @@ export function eachRecords(records) {
 }
 
 /* namesFiles says whether an ask node names a file it reads: such a flow
- * reads its files together unless told otherwise. */
+ * reads its files together unless told otherwise, as does one that goes
+ * over them itself, with an each node. */
 export function namesFiles(flow) {
-    return (flow?.nodes || []).some((n) => n.kind === "ask" && (n.inputs || []).some((s) => !same(s, ITEM) && !same(s, "text")));
+    return (flow?.nodes || []).some((n) => n.kind === "each" || n.kind === "ask" && (n.inputs || []).some((s) => !same(s, ITEM) && !same(s, "text")));
 }
 
 /* textClash is the first ask node that would read two of texts at once,

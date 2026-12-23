@@ -46,6 +46,10 @@ function foundTest(label, found) {
     };
 }
 
+function answeredTest(label, answered) {
+    return { label, value: "", build: () => ({ answered }), match: (c) => (c.answered === answered && !c.not ? "" : null) };
+}
+
 function levelTest(label, atLeast) {
     return {
         label, value: "pick",
@@ -89,6 +93,7 @@ export function testsFor(type) {
             return [isTest("is", false, "pick"), levelTest("is at least", true), levelTest("is at most", false)];
         case "number":
             return [numTest("is above", true), numTest("is below", false), foundTest("is found", true), foundTest("is not found", false)];
+        case "count":
         case "estimate":
             return [numTest("is above", true), numTest("is below", false)];
         case "text":
@@ -100,6 +105,8 @@ export function testsFor(type) {
             return [numTest("count above", true), numTest("count below", false), foundTest("are found", true), foundTest("none found", false)];
         case "var":
             return [isTest("is", false, "text"), isTest("is not", true, "text"), numTest("is above", true), numTest("is below", false), truthyTest("is set"), foundTest("is not set", false)];
+        case "ran":
+            return [answeredTest("was reached", true), answeredTest("was not reached", false)];
     }
     return [];
 }
@@ -107,6 +114,7 @@ export function testsFor(type) {
 /* matchTest is the test (its index) and value a condition reads as, or
  * null when it was written in a way the form has no words for. */
 export function matchTest(c, type, values = []) {
+    if (c.expr || (c.answered != null && type !== "ran")) return null;
     const ts = testsFor(type);
     for (let i = 0; i < ts.length; i++) {
         const v = ts[i].match(c, values);
@@ -129,6 +137,7 @@ export function buildCond(ref, type, t, val, values = []) {
 /* defaultCond is a first condition on ref r: its type's first test. */
 export function defaultCond(r) {
     if (!r) return { ref: "" };
+    if (r.type === "expr") return { expr: "true" };
     const ts = testsFor(r.type);
     if (!ts.length) return { ref: r.ref };
     let val = r.values?.[0] ?? "";
@@ -137,7 +146,8 @@ export function defaultCond(r) {
 }
 
 /* setLines are a set node's variables, a line each, as the window shows
- * them: name = value sets one, name += number adds to one. */
+ * them: name = value sets one, name += number adds to one, name :=
+ * expression works one out. */
 export function setLines(n) {
     const lines = [];
     for (const k of Object.keys(n.set || {}).sort()) {
@@ -145,15 +155,22 @@ export function setLines(n) {
         lines.push(`${k} = ${typeof v === "string" && !/["\n]/.test(v) ? v : JSON.stringify(v)}`);
     }
     for (const k of Object.keys(n.add || {}).sort()) lines.push(`${k} += ${n.add[k]}`);
+    for (const k of Object.keys(n.let || {}).sort()) lines.push(`${k} := ${n.let[k]}`);
     return lines.join("\n");
 }
 
 export function parseSetLines(text) {
-    const set = {}, add = {};
+    const set = {}, add = {}, lets = {};
     text.split("\n").forEach((line, i) => {
         line = line.trim();
         if (!line) return;
-        const p = line.indexOf("+=");
+        const l = line.match(/^(\w*)\s*:=\s*(.*)$/);
+        if (l) {
+            if (!l[1] || !l[2]) throw new Error(`line ${i + 1}: write name := expression`);
+            lets[l[1]] = l[2];
+            return;
+        }
+        const p = /^\w*\s*\+=/.test(line) ? line.indexOf("+=") : -1;
         if (p >= 0) {
             const v = line.slice(p + 2).trim();
             const f = Number(v);
@@ -172,5 +189,19 @@ export function parseSetLines(text) {
         }
         set[line.slice(0, e).trim()] = x;
     });
-    return { set: Object.keys(set).length ? set : undefined, add: Object.keys(add).length ? add : undefined };
+    return { set: Object.keys(set).length ? set : undefined, add: Object.keys(add).length ? add : undefined, let: Object.keys(lets).length ? lets : undefined };
+}
+
+/* exprLines are named expressions, a line each: name = expression. */
+export const exprLines = (o) => Object.keys(o || {}).sort().map((k) => `${k} = ${o[k]}`).join("\n");
+
+export function parseExprLines(text) {
+    const out = {};
+    text.split("\n").forEach((line, i) => {
+        if (!line.trim()) return;
+        const m = line.trim().match(/^(\w+)\s*:?=(?!=)\s*(.+)$/);
+        if (!m) throw new Error(`line ${i + 1}: write name = expression`);
+        out[m[1]] = m[2];
+    });
+    return Object.keys(out).length ? out : undefined;
 }
