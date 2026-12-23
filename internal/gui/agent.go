@@ -562,7 +562,7 @@ func (v *agentView) openFlow(c *activity.Call, i, it int, then string) {
 			case then == "run" && len(gone) > 0:
 				fv.askInputs("Some of the agent's inputs are gone: add others")
 			case then == "run":
-				fv.runScript(nil, ins, "")
+				fv.runScript(nil, ins, nil)
 			case then == "inputs":
 				fv.askInputs("Swap the inputs, then ▶ Run")
 			default:

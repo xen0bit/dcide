@@ -25,7 +25,14 @@ import (
 const humanDevice = "you"
 
 // errNotAnswered is a question dialog closed without answering.
-var errNotAnswered = errors.New("not answered: the question dialog was closed")
+var errNotAnswered error = notAnswered{}
+
+// notAnswered ends a run, an each node's too, rather than go on to the next
+// item with another dialog.
+type notAnswered struct{}
+
+func (notAnswered) Error() string { return "not answered: the question dialog was closed" }
+func (notAnswered) StopsRun()     {}
 
 // humanAsker answers each request with a dialog: the person at the window
 // is the model, to try a flow's branches, or to answer what no model can.

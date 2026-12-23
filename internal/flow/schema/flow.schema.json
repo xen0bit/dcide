@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A dcide flow, NAME.flow.json",
+  "type": "object",
+  "required": ["name", "start", "nodes"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string"},
+    "summary": {"type": "string"},
+    "start": {"type": "string", "description": "the start node's id"},
+    "max_steps": {"type": "integer", "minimum": 0, "description": "stops a run that loops (0: 100)"},
+    "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}, "description": "sample inputs, relative to this file"},
+    "params": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "variables a run is given as it begins"},
+    "result": {"$ref": "#/$defs/expression", "description": "worked out as a run ends: what an each node collects"},
+    "outputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/output"}, "description": "files a run makes as it ends, by name"}
+  },
+  "$defs": {
+    "expression": {"type": "string", "description": "see the guide's expressions section"},
+    "expressions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/expression"}},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "template": {"type": ["string", "array"], "items": {"type": "string"}, "description": "text with {{expression}}, {{for x in list}}, {{if test}}, {{else}}, {{end}}"},
+        "value": {"$ref": "#/$defs/expression", "description": "written as JSON"}
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "path": {"type": "string"},
+        "text": {"type": "string"},
+        "data": {"type": "string", "description": "bytes, base64"},
+        "kind": {"enum": ["", "auto", "text", "json", "image", "video", "audio"]},
+        "item": {"type": "boolean"},
+        "window": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2, "description": "the lines read, first and last"}
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "description": "question, node.question, vars.name, ending; a node's id with answered"},
+        "is": {"type": "string"},
+        "above": {"type": "number"},
+        "below": {"type": "number"},
+        "found": {"type": "boolean"},
+        "answered": {"type": "boolean"},
+        "not": {"type": "boolean"},
+        "expr": {"$ref": "#/$defs/expression", "description": "in place of ref and its tests"}
+      }
+    },
+    "branch": {
+      "type": "object",
+      "required": ["when", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "when": {"type": ["array", "null"], "items": {"$ref": "#/$defs/condition"}, "description": "all must hold"},
+        "to": {"type": "string"}
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[^./\\\\ ]+$"},
+        "kind": {"enum": ["start", "ask", "rule", "set", "flow", "each", "end"]},
+        "title": {"type": "string"},
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "questions": {"type": "object", "description": "ask: name to question; see the guide's questions section"},
+        "inputs": {"type": "array", "items": {"type": "string"}, "description": "ask: the inputs it reads, by name (all when absent)"},
+        "branches": {"type": "array", "items": {"$ref": "#/$defs/branch"}, "description": "ask, rule, flow, each: the first that holds is taken"},
+        "next": {"type": "string"},
+        "let": {"$ref": "#/$defs/expressions", "description": "variables worked out, on any node but start and end"},
+        "set": {"type": "object", "description": "set: variables' values"},
+        "add": {"type": "object", "additionalProperties": {"type": "number"}, "description": "set: numbers added to variables"},
+        "flow": {"type": "string", "description": "flow, each: the flow file, relative to this one"},
+        "with": {"$ref": "#/$defs/expressions", "description": "flow, each: that flow's params"},
+        "over": {"$ref": "#/$defs/expression", "description": "each: a list; inputs is the run's files"},
+        "as": {"$ref": "#/$defs/name", "description": "each: the param the item is given as (item)"},
+        "collect": {"$ref": "#/$defs/name", "description": "each: the variable the results are listed in"},
+        "on_error": {"enum": ["", "fail", "skip", "collect"], "description": "each: what a run that fails does"},
+        "ending": {"type": "string", "description": "end: how the run ended (its id when absent)"}
+      }
+    }
+  }
+}

@@ -12,8 +12,8 @@ github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
-github.com/expr-lang/expr v1.17.2 h1:o0A99O/Px+/DTjEnQiodAgOIK9PPxL8DtXhBRKC+Iso=
-github.com/expr-lang/expr v1.17.2/go.mod h1:8/vRC7+7HBzESEqt5kKpYXxrxkr31SaO8r40VO/1IT4=
+github.com/expr-lang/expr v1.18.2 h1:GKxKdrmk6zPdYUPR4jgQgkKSuoKcZRv0RWd9njNFbrc=
+github.com/expr-lang/expr v1.18.2/go.mod h1:8/vRC7+7HBzESEqt5kKpYXxrxkr31SaO8r40VO/1IT4=
 github.com/gen2brain/aac v0.2.1 h1:78tHHVZUbwgMuLkaq3CgGvTaLIVDpqt9IJGQ8vEka30=
 github.com/gen2brain/aac v0.2.1/go.mod h1:Q5tQ+5Y6Cly+OjwCEumjLqV7WHcV0b0Y95RPK9L1bfc=
 github.com/gen2brain/gav1d v0.2.10 h1:27Qhi4hgaaoh4Nkv3ZbG6WG9aT+QQUuiWnh+UiBb2PQ=

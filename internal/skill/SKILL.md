@@ -45,12 +45,14 @@ If your client lists only tool names (Claude Code shows `mcp__dcide__*` as defer
 
 ## Flows
 
-A flow is a series of questions in which each answer picks the next node, and the run finishes at an ending. Read `dcide://guide` for the file format, and use `flow_examples` with `name` for a worked example. Then:
+A flow is a series of questions in which each answer picks the next node, and the run finishes at an ending. Read the `guide` tool for the file format (sections: flows, questions, conditions, expressions, collections, tests, outputs, schema), and use `flow_examples` with `name` for a worked example. Then:
 
 1. Write `NAME.flow.json` and run `flow_check` until it reports `ok`.
 2. Run `flow_run` on a few inputs. The result shows the path the run took and each step's answers.
-3. Write `NAME.tests.json`: inputs, each with the ending it should reach. Run `flow_test` after every change to the flow. It reports which cases broke and which got fixed since the last run.
+3. Write `NAME.tests.json`: inputs, each with the ending it should reach, and `assert` expressions for what it should have found. Give a node's `answers` to test the logic without the model. Run `flow_test` after every change to the flow. It reports which cases broke and which got fixed since the last run.
 4. Keep what is worth keeping. A flow given as `flow_json` is gone once the model is unloaded, so save it as `NAME.flow.json`, with its tests beside it, and run it by path from then on.
+
+To ask the same of every file in a folder, or of every part of a long file, and then merge, check and report what was found, use one flow with `each` nodes rather than many runs: read `guide` with `{"section": "collections"}`, and start from the `review-code` example. `flow_run` with `out_dir` writes its report; with `resume` it goes on from a run that failed or was stopped.
 
 ## The user can watch
 

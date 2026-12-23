@@ -135,7 +135,7 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 func TestTools(t *testing.T) {
 	isolate(t)
 	local := connect(t, &fakemodel.Model{}, t.TempDir(), true)
-	want := []string{"ask", "ask_each", "dcide_status", "flow_check", "flow_examples", "flow_run", "flow_show", "flow_test"}
+	want := []string{"ask", "ask_each", "dcide_status", "flow_check", "flow_examples", "flow_run", "flow_show", "flow_test", "guide"}
 	if got := toolNames(t, local); !slices.Equal(got, want) {
 		t.Errorf("local tools %v, want %v", got, want)
 	}
@@ -595,5 +595,69 @@ func TestFlowRunThatFailsIsAToolError(t *testing.T) {
 	out := call(t, cs, "flow_run", map[string]any{"flow": copyExample(t, "support-triage"), "text": "hello"}, true)
 	if !strings.Contains(out, "stopped at node") {
 		t.Errorf("%s", out)
+	}
+}
+
+// TestFlowsOverFiles runs a flow with each nodes, resumes it, writes what
+// it makes, and tests it with fixed answers.
+func TestFlowsOverFiles(t *testing.T) {
+	d := isolate(t)
+	base := t.TempDir()
+	cs := connect(t, &fakemodel.Model{}, base, true)
+	call(t, cs, "flow_examples", map[string]any{"copy_to": "ex"}, false)
+	fp := "ex/review-code/review-code.flow.json"
+	if out := call(t, cs, "flow_check", map[string]any{"paths": []string{"ex/review-code/*.flow.json"}}, false); strings.Contains(out, "issues") {
+		t.Errorf("flow_check: %s", out)
+	}
+
+	out := call(t, cs, "flow_run", map[string]any{"flow": fp, "files": []string{"ex/review-code/src/**/*.c"}, "out_dir": "report"}, false)
+	var run briefRunOut
+	if err := json.Unmarshal([]byte(out), &run); err != nil {
+		t.Fatal(err, out)
+	}
+	if len(run.Steps) < 2 || len(run.Steps[1].Runs) != 1 || run.Steps[1].Runs[0].Item != "ex/review-code/src/net/greet.c" || len(run.Wrote) != 2 || run.Outputs != nil {
+		t.Fatalf("flow_run: %s", out)
+	}
+	if b, err := os.ReadFile(filepath.Join(base, "report", "report.md")); err != nil || !strings.HasPrefix(string(b), "# Code review: "+run.Outcome) {
+		t.Errorf("the report: %s %v", b, err)
+	}
+	if out := call(t, cs, "flow_run", map[string]any{"resume": run.ID}, false); !strings.Contains(out, `"outcome":"`+run.Outcome+`"`) || !strings.Contains(out, "report.md") || strings.Contains(out, `"wrote"`) {
+		t.Errorf("resume: %s", out)
+	}
+	h := flow.History{Dir: filepath.Join(d, "history")}
+	if old, err := h.Load(run.ID); err != nil || old.Base != base {
+		t.Errorf("the run kept: %v", err)
+	}
+	call(t, cs, "flow_run", map[string]any{"resume": run.ID, "text": "x"}, true)
+	call(t, cs, "flow_run", map[string]any{"resume": "nope"}, true)
+
+	out = call(t, cs, "flow_test", map[string]any{"paths": []string{"ex/**/*.tests.json"}, "tags": []string{"logic"}}, false)
+	if !strings.Contains(out, `"passed":1,"failed":0}`) || strings.Contains(out, "support-triage") {
+		t.Errorf("flow_test by tag: %s", out)
+	}
+	call(t, cs, "flow_test", map[string]any{"paths": []string{"ex/**/*.tests.json"}, "tags": []string{"nope"}}, true)
+	if out := call(t, cs, "flow_examples", map[string]any{"name": "review-code"}, false); !strings.Contains(out, "// verify.flow.json") {
+		t.Errorf("an example's sub-flows: %s", out)
+	}
+
+	remote := connect(t, &fakemodel.Model{}, base, false)
+	call(t, remote, "flow_run", map[string]any{"resume": run.ID}, true)
+	call(t, remote, "flow_run", map[string]any{"flow_json": map[string]any{}, "text": "x", "out_dir": base}, true)
+}
+
+func TestGuideTool(t *testing.T) {
+	isolate(t)
+	cs := connect(t, &fakemodel.Model{}, t.TempDir(), false)
+	if out := call(t, cs, "guide", nil, false); !strings.Contains(out, "collections") || !strings.Contains(out, "# Flows") {
+		t.Errorf("guide: %s", out)
+	}
+	if out := call(t, cs, "guide", map[string]any{"section": "expressions"}, false); !strings.Contains(out, "dedupe(") {
+		t.Errorf("guide expressions: %s", out)
+	}
+	if out := call(t, cs, "guide", map[string]any{"section": "all"}, false); !strings.Contains(out, "# Test sets") {
+		t.Errorf("guide all: %s", out)
+	}
+	if out := call(t, cs, "guide", map[string]any{"section": "nope"}, true); !strings.Contains(out, "schema") {
+		t.Errorf("a missing section: %s", out)
 	}
 }

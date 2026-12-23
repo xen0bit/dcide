@@ -20,6 +20,7 @@ var KindColor = map[string]string{
 	KindRule:  "#c98a1b",
 	KindSet:   "#5f7480",
 	KindFlow:  "#2f8f9d",
+	KindEach:  "#7a5bb5",
 	KindEnd:   "#b3473e",
 }
 
@@ -157,6 +158,18 @@ func (f *Flow) Text() string {
 		fmt.Fprintf(&b, ": %s", f.Summary)
 	}
 	b.WriteString("\n")
+	if len(f.Params) > 0 {
+		fmt.Fprintf(&b, "params: %s\n", strings.Join(f.Params, ", "))
+	}
+	if vars := f.VarNames(); len(vars) > 0 {
+		fmt.Fprintf(&b, "variables: %s\n", strings.Join(vars, ", "))
+	}
+	if f.Result != "" {
+		fmt.Fprintf(&b, "result: %s\n", f.Result)
+	}
+	if len(f.Outputs) > 0 {
+		fmt.Fprintf(&b, "outputs: %s\n", strings.Join(sortedKeys(f.Outputs), ", "))
+	}
 	for _, n := range f.Nodes {
 		fmt.Fprintf(&b, "\n[%s] %s", n.Kind, n.ID)
 		if n.Title != "" {
@@ -176,7 +189,23 @@ func (f *Flow) Text() string {
 			fmt.Fprintf(&b, "  add %v to %s\n", n.Add[k], k)
 		}
 		if n.Flow != "" {
-			fmt.Fprintf(&b, "  runs %s\n", n.Flow)
+			fmt.Fprintf(&b, "  runs %s", n.Flow)
+			if n.Kind == KindEach {
+				fmt.Fprintf(&b, " over each of %s, as %s", n.Over, n.AsName())
+				if n.Collect != "" {
+					fmt.Fprintf(&b, "; collects %s", n.Collect)
+				}
+				if n.OnError != "" {
+					fmt.Fprintf(&b, "; on error, %s", n.OnError)
+				}
+			}
+			b.WriteString("\n")
+		}
+		for _, k := range sortedKeys(n.With) {
+			fmt.Fprintf(&b, "  with %s = %s\n", k, n.With[k])
+		}
+		for _, k := range sortedKeys(n.Let) {
+			fmt.Fprintf(&b, "  let %s = %s\n", k, n.Let[k])
 		}
 		if n.Kind == KindEnd {
 			fmt.Fprintf(&b, "  ends: %s\n", n.EndingName())

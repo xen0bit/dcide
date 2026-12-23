@@ -840,3 +840,42 @@ func TestFlowRunItem(t *testing.T) {
 		t.Errorf("run: %s", body)
 	}
 }
+
+const eachFlow = `{"name": "outer", "start": "s", "outputs": {"n.json": {"value": "vars.got"}}, "nodes": [
+ {"id": "s", "kind": "start", "next": "scan"},
+ {"id": "scan", "kind": "each", "over": "inputs", "flow": "triage.flow.json", "collect": "got", "on_error": "skip", "branches": [{"when": [{"ref": "count", "above": 1}], "to": "many"}], "next": "few"},
+ {"id": "many", "kind": "end"}, {"id": "few", "kind": "end"}]}`
+
+func TestFlowEach(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	id := upload(t, srv, "a.txt", []byte("yes"))["id"]
+	req := map[string]any{
+		"flow": json.RawMessage(eachFlow), "subflows": map[string]json.RawMessage{"triage.flow.json": json.RawMessage(triage)},
+		"inputs": []map[string]any{{"media": id, "name": "a.txt"}, {"media": upload(t, srv, "b.txt", []byte("no"))["id"], "name": "b.txt"}},
+	}
+	_, body := post(t, srv, "flows/run", req)
+	ls := lines(t, body)
+	var run flow.Run
+	_ = json.Unmarshal(ls[len(ls)-1]["run"], &run)
+	if run.Ending != "many" || len(run.Steps) != 3 || len(run.Steps[1].Runs) != 2 || run.Steps[1].Runs[0].ItemName() != "a.txt" || run.Steps[1].Runs[0].Ending != "refund" || !strings.Contains(run.Outputs["n.json"], "refund") {
+		t.Fatalf("run: %s", body)
+	}
+	for _, r := range run.Steps[1].Runs {
+		if len(r.Inputs) != 1 || r.Inputs[0].Path != "" {
+			t.Errorf("an item's inputs say where they were uploaded: %+v", r.Inputs)
+		}
+	}
+	// A person is asked in the flow it runs, once: not again a file.
+	req["human"] = true
+	_, body = post(t, srv, "flows/run", req)
+	if n := strings.Count(string(body), `"pending"`); n != 1 || !strings.Contains(string(body), `"node":"scan/read"`) {
+		t.Errorf("pending %d times: %s", n, body)
+	}
+
+	_, body = post(t, srv, "flows/test", map[string]any{"flow": json.RawMessage(eachFlow), "subflows": req["subflows"], "cases": []map[string]any{
+		{"name": "fixed", "inputs": []map[string]any{{"text": "x"}}, "answers": map[string]any{"scan/read": map[string]any{"refund": 0.9}}, "expect": "few", "assert": []string{`runs("scan")[0].ending == "refund"`, "len(vars.got) == 2"}},
+	}})
+	if !strings.Contains(string(body), "not so: len(vars.got) == 2") || strings.Contains(string(body), `not so: runs`) {
+		t.Errorf("assertions: %s", body)
+	}
+}

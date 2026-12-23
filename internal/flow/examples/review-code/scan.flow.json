@@ -1,0 +1,58 @@
+{
+  "name": "scan",
+  "summary": "Looks for a security hole in a file, or in a window of one, and says where it is.",
+  "start": "start",
+  "params": ["item"],
+  "result": "ending == \"found\" ? {\"file\": vars.item.file, \"lines\": answers.look.line.lines, \"text\": trim(snippet(vars.item.file, answers.look.line.lines)), \"kind\": answers.look.kind.choice, \"confidence\": answers.look.defect.noul} : nil",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 120,
+      "next": "look"
+    },
+    {
+      "id": "look",
+      "kind": "ask",
+      "title": "Look for a defect",
+      "x": 280,
+      "y": 110,
+      "questions": {
+        "defect": {
+          "type": "noul",
+          "instructions": "Is there a security hole in this code, such as a buffer overflow or a command injection?"
+        },
+        "kind": {
+          "type": "choice",
+          "instructions": "Which security hole does this code have?",
+          "criteria": {
+            "overflow": "data is copied into a buffer that may be too small",
+            "injection": "input becomes part of a shell command or a query",
+            "none": "the code is safe"
+          }
+        },
+        "line": {
+          "type": "text",
+          "instructions": "The unsafe function call"
+        }
+      },
+      "branches": [
+        {"when": [{"ref": "defect", "is": "yes"}, {"ref": "kind", "is": "none", "not": true}, {"ref": "line", "found": true}], "to": "found"}
+      ],
+      "next": "clean"
+    },
+    {
+      "id": "found",
+      "kind": "end",
+      "x": 520,
+      "y": 60
+    },
+    {
+      "id": "clean",
+      "kind": "end",
+      "x": 520,
+      "y": 200
+    }
+  ]
+}

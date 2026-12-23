@@ -45,9 +45,13 @@ func Each(ins []Input) [][]Input {
 func (in Input) isFile() bool { return in.Path != "" || in.Data != nil }
 
 // NamesFiles reports whether an ask node of f names a file it reads, so
-// that its files are read together, by one run, unless told otherwise.
+// that its files are read together, by one run, unless told otherwise; or
+// goes over them itself, with an each node.
 func (f *Flow) NamesFiles() bool {
 	for _, n := range f.Nodes {
+		if n.Kind == KindEach {
+			return true
+		}
 		if n.Kind == KindAsk && slices.ContainsFunc(n.Inputs, func(s string) bool {
 			return !strings.EqualFold(s, ItemName) && !strings.EqualFold(s, textName)
 		}) {

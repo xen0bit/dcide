@@ -1,0 +1,68 @@
+{
+  "name": "verify",
+  "summary": "Takes a second look at one finding, in the file it is in, and rates it.",
+  "start": "start",
+  "params": ["finding"],
+  "result": "merge(vars.finding, {\"verdict\": ending, \"severity\": vars.severity, \"fix\": answers.check.fix.choice})",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 120,
+      "next": "check"
+    },
+    {
+      "id": "check",
+      "kind": "ask",
+      "title": "Check the finding",
+      "x": 280,
+      "y": 110,
+      "questions": {
+        "reachable": {
+          "type": "noul",
+          "instructions": "Could an attacker who controls the input misuse this code: {{vars.finding.text}}"
+        },
+        "guarded": {
+          "type": "noul",
+          "instructions": "Does the code check the input before using it?"
+        },
+        "fix": {
+          "type": "choice",
+          "instructions": "What would fix this code: {{vars.finding.text}}",
+          "criteria": {
+            "limit the length": "copy no more than fits",
+            "pass arguments as a list": "run the program without a shell",
+            "validate the input": "refuse input that is not as expected"
+          }
+        }
+      },
+      "let": {
+        "severity": "yes(answers.check.reachable) and vars.finding.kind in [\"overflow\", \"injection\"] ? \"high\" : \"low\""
+      },
+      "branches": [
+        {"when": [{"ref": "guarded", "above": 0.7}], "to": "dismissed"},
+        {"when": [{"expr": "answers.check.reachable.noul > 0.5 and answers.check.guarded.noul < 0.5"}], "to": "confirmed"}
+      ],
+      "next": "unsure"
+    },
+    {
+      "id": "confirmed",
+      "kind": "end",
+      "x": 520,
+      "y": 40
+    },
+    {
+      "id": "unsure",
+      "kind": "end",
+      "x": 520,
+      "y": 140
+    },
+    {
+      "id": "dismissed",
+      "kind": "end",
+      "x": 520,
+      "y": 240
+    }
+  ]
+}

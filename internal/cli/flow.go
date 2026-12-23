@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -25,7 +28,9 @@ const flowUsage = `Flows: questions that branch on their answers.
 A flow is a graph whose ask nodes are what dcide asks: typed questions of any
 kind about the run's inputs. Each node's branches test its answers, earlier
 ones, or variables, and pick the node that runs next; rule, set, sub-flow and
-end nodes run between them. A run ends at an end node, with its ending.
+end nodes run between them, and each nodes run a flow over every file or
+finding. A run ends at an end node, with its ending, and can make files:
+reports. dcide flow guide says how to write one.
 
 Usage:
   dcide flow run FLOW [FILE...] [flags]   run a flow over files (or --state
@@ -45,7 +50,10 @@ Usage:
                            run a past run again: its answers replayed up to
                            step N, asked from there (all replayed without
                            --fork); --answers changes step N's answers first;
-                           --flow runs them through another version of the flow
+                           --flow runs them through another version of the flow.
+                           A run that stopped or failed goes on from there
+  dcide flow guide [SECTION]   how to write flows: flows, questions, conditions,
+                           expressions, collections, tests, outputs, schema
   dcide flow examples [DIR]   copy the built-in example flows, their inputs
                            and test sets into DIR (default ./dcide-examples)
 
@@ -56,11 +64,16 @@ Run and test flags:
       --each               a run for each file, with --state's text in every
                            one; ask nodes can call the file "item". Without
                            it, one run reads all the files
+      --var NAME=VALUE     a param the flow is given (repeat): JSON, or text
+      --out DIR            write the files the flow makes into DIR
+      --why                say why each branch that was not taken was not
       --expect ENDING      exit 1 unless the run ends so
       --json               print the run (or the test report) as JSON; with
                            --each, a run a line
       --no-history         keep no record in the history
   -j, --jobs N             test cases at once (2)
+      --tag TAG            only the test cases with this tag (repeat)
+      --name TEXT          only the test cases with TEXT in their names
   Model flags are those of an ask: -m, --device, --daemon, --set-size, ...
 
 Runs are kept in the history (DCIDE_HISTORY, else history/ in dcide's config
@@ -92,8 +105,10 @@ func runFlow(ctx context.Context, args []string, env Env) (int, error) {
 		return flowHistory(rest, env)
 	case "examples":
 		return ExitOK, flowExamples(rest, env)
+	case "guide":
+		return ExitOK, flowGuide(rest, env)
 	}
-	return ExitError, usagef("dcide flow has no %q; dcide flow --help lists run, test, check, show, new, export, history, replay, examples", sub)
+	return ExitError, usagef("dcide flow has no %q; dcide flow --help lists run, test, check, show, new, export, history, replay, guide, examples", sub)
 }
 
 // flowFlags are a flow run's: an ask's model and knobs, inputs, output.
@@ -107,6 +122,11 @@ type flowFlags struct {
 	expect    string
 	jobs      int
 	each      bool
+	vars      []string
+	out       string
+	why       bool
+	tags      []string
+	name      string
 	// replay
 	fork    int
 	answers string
@@ -123,6 +143,11 @@ func newFlowFlags(name string, f *flowFlags) *pflag.FlagSet {
 	fs.BoolVar(&f.noHistory, "no-history", false, "keep no record")
 	fs.StringVar(&f.expect, "expect", "", "exit 1 unless the run ends so")
 	fs.BoolVar(&f.each, "each", false, "a run for each file")
+	fs.StringArrayVar(&f.vars, "var", nil, "NAME=VALUE: a param the flow is given (repeat)")
+	fs.StringVar(&f.out, "out", "", "write the files the flow makes into this folder")
+	fs.BoolVar(&f.why, "why", false, "say why branches were not taken")
+	fs.StringArrayVar(&f.tags, "tag", nil, "only test cases with this tag (repeat)")
+	fs.StringVar(&f.name, "name", "", "only test cases with this in their names")
 	fs.IntVarP(&f.jobs, "jobs", "j", 2, "test cases at once")
 	fs.IntVar(&f.fork, "fork", 0, "replay: ask from this step on")
 	fs.StringVar(&f.answers, "answers", "", "replay: step --fork's answers instead, JSON or @FILE")
@@ -163,7 +188,62 @@ func (f *flowFlags) runner(ctx context.Context, env Env, fs *pflag.FlagSet) (flo
 	if fs.Lookup("abstain-below").Changed {
 		opts.AbstainBelow = &f.o.abstainBelow
 	}
-	return flow.Runner{Ask: session.FlowAsk(a, opts, input.Options{Warn: warnTo(env)}), Model: session.ModelName(s)}, a.Close, nil
+	r := flow.Runner{Ask: session.FlowAsk(a, opts, input.Options{Warn: warnTo(env)}), Model: session.ModelName(s)}
+	f.finishRunner(&r)
+	return r, a.Close, nil
+}
+
+// finishRunner gives a runner what does not depend on who answers.
+func (f *flowFlags) finishRunner(r *flow.Runner) {
+	r.Base, _ = os.Getwd()
+	if !f.noHistory {
+		r.OnCheckpoint = func(run *flow.Run) { _ = flow.DefaultHistory().Save(run) }
+	}
+}
+
+// params are the variables --var gives.
+func (f *flowFlags) params() (map[string]any, error) {
+	if len(f.vars) == 0 {
+		return nil, nil
+	}
+	out := map[string]any{}
+	for _, s := range f.vars {
+		name, val, ok := strings.Cut(s, "=")
+		if !ok || name == "" {
+			return nil, usagef("--var takes NAME=VALUE, not %q", s)
+		}
+		var v any
+		if json.Unmarshal([]byte(val), &v) != nil {
+			v = val
+		}
+		out[name] = v
+	}
+	return out, nil
+}
+
+// lazyRunner is runner, with the model opened when it is first asked: a
+// test set whose answers are all fixed needs none.
+func (f *flowFlags) lazyRunner(ctx context.Context, env Env, fs *pflag.FlagSet) (flow.Runner, func()) {
+	var once sync.Once
+	var ask flow.AskFunc
+	var openErr error
+	closeFn := func() {}
+	r := flow.Runner{Model: session.ModelName(settings(env, &f.o, fs))}
+	f.finishRunner(&r)
+	r.Ask = func(c context.Context, q flow.Request) (*engine.Result, error) {
+		once.Do(func() {
+			var opened flow.Runner
+			var cl func()
+			if opened, cl, openErr = f.runner(ctx, env, fs); openErr == nil {
+				ask, closeFn = opened.Ask, cl
+			}
+		})
+		if openErr != nil {
+			return nil, openErr
+		}
+		return ask(c, q)
+	}
+	return r, func() { closeFn() }
 }
 
 // inputs are the run's inputs: the files, --state, positional files, else
@@ -228,8 +308,14 @@ func flowRun(ctx context.Context, args []string, env Env) (int, error) {
 		return ExitError, err
 	}
 	defer closeFn()
+	if r.Vars, err = f.params(); err != nil {
+		return ExitError, err
+	}
 	if !f.jsonOut {
-		r.OnStep = func(s flow.Step) { printStep(env.Stdout, s, "") }
+		r.OnStep = func(s flow.Step) { printStep(env.Stdout, s, "", f.why) }
+	}
+	if f.each && f.out != "" {
+		return ExitError, usagef("--out takes one run's files; --each makes a run a file (an each node in the flow makes one report of them all)")
 	}
 	if f.each {
 		return flowRunEach(ctx, env, f, r, fl, path, each)
@@ -290,6 +376,17 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 	if !f.noHistory {
 		if err := flow.DefaultHistory().Save(run); err != nil {
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: the run was not kept: %v\n", err)
+		} else if n := len(run.Steps); run.Error != "" && n > 0 && run.Steps[n-1].Error != "" {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: what it did is kept: dcide flow replay %s goes on from there\n", run.ID)
+		}
+	}
+	if f.out != "" && run.Error == "" {
+		written, err := flow.WriteOutputs(run, f.out)
+		if err != nil {
+			return ExitError, err
+		}
+		for _, p := range written {
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: wrote %s\n", p)
 		}
 	}
 	if f.jsonOut {
@@ -298,6 +395,9 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 		}
 	} else if run.Error == "" {
 		_, _ = fmt.Fprintf(env.Stdout, "ending: %s  (%d steps, %.1f s, run %s)\n", run.Ending, len(run.Steps), run.Seconds, run.ID)
+		if len(run.Outputs) > 0 && f.out == "" {
+			_, _ = fmt.Fprintf(env.Stdout, "outputs: %s  (--out DIR writes them)\n", strings.Join(slices.Sorted(maps.Keys(run.Outputs)), ", "))
+		}
 	}
 	if run.Error != "" {
 		return ExitError, errors.New(run.Error)
@@ -312,7 +412,7 @@ func finishRun(env Env, f *flowFlags, run *flow.Run) (int, error) {
 }
 
 // printStep prints a step as a line, and an ask's answers beneath it.
-func printStep(w io.Writer, s flow.Step, indent string) {
+func printStep(w io.Writer, s flow.Step, indent string, why bool) {
 	line := fmt.Sprintf("%s%-6s %s", indent, s.Kind, s.Node)
 	if s.Title != "" {
 		line += " (" + s.Title + ")"
@@ -336,6 +436,9 @@ func printStep(w io.Writer, s flow.Step, indent string) {
 	if s.Edited {
 		line += "  (edited)"
 	}
+	if s.Error != "" {
+		line += "  stopped"
+	}
 	_, _ = fmt.Fprintln(w, line)
 	if s.Kind == flow.KindAsk {
 		answers := s.AnswerMap()
@@ -347,12 +450,24 @@ func printStep(w io.Writer, s flow.Step, indent string) {
 			_, _ = fmt.Fprintf(w, "%s         %s: %s\n", indent, name, v)
 		}
 	}
+	for i, r := range s.Runs {
+		how := r.Outcome()
+		if r.Error != "" {
+			how += ": " + r.Error
+		}
+		_, _ = fmt.Fprintf(w, "%s         %d. %s ⇒ %s\n", indent, i+1, r.ItemName(), how)
+	}
 	for _, name := range sortedNames(s.Set) {
-		_, _ = fmt.Fprintf(w, "%s         %s = %v\n", indent, name, s.Set[name])
+		_, _ = fmt.Fprintf(w, "%s         %s = %s\n", indent, name, session.VarText(s.Set[name]))
+	}
+	if why {
+		for _, m := range s.Missed {
+			_, _ = fmt.Fprintf(w, "%s         not %s: %s (%s)\n", indent, m.To, m.Cond, m.Got)
+		}
 	}
 	if s.Sub != nil {
 		for _, ss := range s.Sub.Steps {
-			printStep(w, ss, indent+"    ")
+			printStep(w, ss, indent+"    ", why)
 		}
 	}
 }
@@ -388,10 +503,14 @@ func flowTest(ctx context.Context, args []string, env Env) (int, error) {
 	if err != nil {
 		return ExitError, err
 	}
-	r, closeFn, err := f.runner(ctx, env, fs)
-	if err != nil {
-		return ExitError, err
+	picked := len(f.tags) > 0 || f.name != ""
+	if picked {
+		if suite = suite.Pick(f.tags, f.name); len(suite.Cases) == 0 {
+			return ExitError, usagef("no case of %s has that tag or name", filepath.Base(sp))
+		}
 	}
+	r, closeFn := f.lazyRunner(ctx, env, fs)
+	r.Base = "" // files are named from the test set
 	defer closeFn()
 	h := flow.DefaultHistory()
 	prev, _ := h.LastReport(sp)
@@ -404,7 +523,7 @@ func flowTest(ctx context.Context, args []string, env Env) (int, error) {
 			_ = h.Save(run)
 		}
 	})
-	if !f.noHistory {
+	if !f.noHistory && !picked {
 		_ = h.SaveReport(sp, rep)
 	}
 	if f.jsonOut {
@@ -429,6 +548,11 @@ func flowTest(ctx context.Context, args []string, env Env) (int, error) {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mark, res.Case, res.Expect, got, strings.Join(res.Path, " → "))
 		}
 		_ = tw.Flush()
+		for _, res := range rep.Results {
+			for _, why := range res.Failures {
+				_, _ = fmt.Fprintf(env.Stdout, "  %s: %s\n", res.Case, why)
+			}
+		}
 		_, _ = fmt.Fprintf(env.Stdout, "%d passed, %d failed\n", rep.Passed, rep.Failed)
 		for _, c := range flow.Changes(prev, rep) {
 			switch {
@@ -497,23 +621,24 @@ func flowReplay(ctx context.Context, args []string, env Env) (int, error) {
 	default:
 		script = old.Steps
 	}
-	var r flow.Runner
-	closeFn := func() {}
-	// A replay that needs no model asks none: one that would gets one.
-	if needsModel(fl, script, old) {
-		if r, closeFn, err = f.runner(ctx, env, fs); err != nil {
+	// A replay that asks nothing loads no model: one that does gets one.
+	r, closeFn := f.lazyRunner(ctx, env, fs)
+	defer closeFn()
+	if replaysWhole(fl, script, old) {
+		r.Model = old.Model
+	}
+	r.Script = script
+	r.Vars = old.Given
+	if old.Base != "" {
+		r.Base = old.Base
+	}
+	if len(f.vars) > 0 {
+		if r.Vars, err = f.params(); err != nil {
 			return ExitError, err
 		}
-	} else {
-		r.Model = old.Model
-		r.Ask = func(context.Context, flow.Request) (*engine.Result, error) {
-			return nil, errors.New("the replay left the recorded run, and no model was loaded for it")
-		}
 	}
-	defer closeFn()
-	r.Script = script
 	if !f.jsonOut {
-		r.OnStep = func(s flow.Step) { printStep(env.Stdout, s, "") }
+		r.OnStep = func(s flow.Step) { printStep(env.Stdout, s, "", f.why) }
 	}
 	ins := old.Inputs
 	run := r.Run(ctx, fl, path, ins)
@@ -521,16 +646,15 @@ func flowReplay(ctx context.Context, args []string, env Env) (int, error) {
 	return finishRun(env, f, run)
 }
 
-// needsModel reports whether replaying script through fl would ask the
-// model: when it forks before the end, or the flow is another than the
-// one the run went through.
-func needsModel(fl *flow.Flow, script []flow.Step, old *flow.Run) bool {
-	if len(script) < len(old.Steps) {
-		return true
+// replaysWhole reports whether replaying script through fl gives old again,
+// asking nothing: the same flow, over a run that ended, not forked.
+func replaysWhole(fl *flow.Flow, script []flow.Step, old *flow.Run) bool {
+	if len(script) < len(old.Steps) || old.Error != "" {
+		return false
 	}
 	a, _ := json.Marshal(fl)
 	b, _ := json.Marshal(old.Flow)
-	return string(a) != string(b)
+	return string(a) == string(b)
 }
 
 func flowCheck(args []string, env Env) (int, error) {
@@ -545,7 +669,8 @@ func flowCheck(args []string, env Env) (int, error) {
 			code = ExitNo
 			continue
 		}
-		issues := fl.Check()
+		abs, _ := filepath.Abs(p)
+		issues := fl.CheckFiles(abs, nil)
 		bad := false
 		for _, is := range issues {
 			_, _ = fmt.Fprintf(env.Stdout, "%s: %s\n", p, is)
@@ -634,6 +759,7 @@ func flowHistory(args []string, env Env) (int, error) {
 		fs := pflag.NewFlagSet("dcide flow history", pflag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		js := fs.Bool("json", false, "print JSON")
+		why := fs.Bool("why", false, "say why branches were not taken")
 		if err := fs.Parse(args[1:]); err != nil {
 			return ExitError, usageError{Err: err}
 		}
@@ -656,7 +782,7 @@ func flowHistory(args []string, env Env) (int, error) {
 		}
 		_, _ = fmt.Fprintf(env.Stdout, "%s: %s over %s, %s, %s\n", run.ID, run.Name, strings.Join(names, ", "), run.Started.Format(time.DateTime), run.Model)
 		for _, s := range run.Steps {
-			printStep(env.Stdout, s, "")
+			printStep(env.Stdout, s, "", *why)
 		}
 		_, _ = fmt.Fprintf(env.Stdout, "outcome: %s", run.Outcome())
 		if run.Error != "" {
@@ -709,6 +835,22 @@ func clipText(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+func flowGuide(args []string, env Env) error {
+	if len(args) > 1 {
+		return usagef("dcide flow guide [SECTION]; the sections are %s", strings.Join(flow.GuideSections, ", "))
+	}
+	section := ""
+	if len(args) == 1 {
+		section = args[0]
+	}
+	text, err := flow.Guide(section)
+	if err != nil {
+		return usageError{Err: err}
+	}
+	_, err = io.WriteString(env.Stdout, text)
+	return err
 }
 
 func flowExamples(args []string, env Env) error {

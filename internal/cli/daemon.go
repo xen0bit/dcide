@@ -234,7 +234,7 @@ func runServe(ctx context.Context, args []string, env Env) error {
 		Version: env.Version, Logger: logger,
 	}
 	if f.mcp {
-		cfg.MCP = mcpHandler(env.Version, f.model.verbose)
+		cfg.MCP = mcpHandler(env.Version, hc, f.model.verbose)
 	}
 	if hc != nil && hc.Web {
 		cfg.Web = webHandler(env.Version, hc, f.maxMedia<<20, log)
@@ -325,14 +325,18 @@ func webHandler(version string, hc *daemon.HTTPConfig, maxMedia int64, log func(
 
 // mcpHandler serves the MCP tools at /mcp of the daemon's HTTP listener,
 // with the model the daemon holds.
-func mcpHandler(version string, verbose bool) func(daemon.MCPModel) http.Handler {
+func mcpHandler(version string, hc *daemon.HTTPConfig, verbose bool) func(daemon.MCPModel) http.Handler {
 	return func(m daemon.MCPModel) http.Handler {
 		level := slog.LevelWarn
 		if verbose {
 			level = slog.LevelInfo
 		}
+		convert := ""
+		if hc == nil || !hc.AllowConverters {
+			convert = "the server's --http-allow-converters"
+		}
 		return mcpserver.Handler(mcpserver.Options{
-			Version: version, Logger: mcpserver.NewLogger(level),
+			Version: version, Logger: mcpserver.NewLogger(level), NoConverters: convert,
 			Backend: mcpserver.FuncBackend{
 				AskFunc: m.Ask,
 				StatusFunc: func(context.Context) (any, error) {

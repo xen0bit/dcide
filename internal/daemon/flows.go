@@ -19,8 +19,21 @@ type FlowRunRequest struct {
 	Flow     *flow.Flow            `json:"flow"`
 	Subflows map[string]*flow.Flow `json:"subflows,omitempty"`
 	Inputs   []flow.Input          `json:"inputs"`
-	Options  engine.Options        `json:"options,omitzero"`
+	// Vars are the flow's params.
+	Vars map[string]any `json:"vars,omitempty"`
+	// Script are steps of an earlier run, whose answers are used again.
+	Script  []flow.Step    `json:"script,omitempty"`
+	Options engine.Options `json:"options,omitzero"`
 }
+
+// maxFlowItems bounds what an each node of a request's flow runs over.
+const maxFlowItems = 10000
+
+// stopRun is an error that ends a run whatever its each nodes do with the
+// items that fail: the server's, not the item's.
+type stopRun struct{ error }
+
+func (stopRun) StopsRun() {}
 
 // handleFlowRun runs a flow with the loaded model and answers with the
 // run: every step, its answers, the branch taken, and the ending.
@@ -58,7 +71,10 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		e    *Error
 	}
 	runner := flow.Runner{
-		Model: s.modelID(),
+		Model:    s.modelID(),
+		Vars:     req.Vars,
+		Script:   req.Script,
+		MaxItems: maxFlowItems,
 		Load: func(p string) (*flow.Flow, error) {
 			if f, ok := req.Subflows[path.Base(p)]; ok {
 				return f, nil
@@ -68,17 +84,23 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		Ask: func(ctx context.Context, q flow.Request) (*engine.Result, error) {
 			res, code, e := s.run(ctx, engine.Job{Questions: q.Questions, Sources: q.Sources, Options: req.Options})
 			if e != nil {
+				if code == http.StatusUnprocessableEntity {
+					return nil, e
+				}
 				failure.code, failure.e = code, e
-				return nil, e
+				return nil, stopRun{e}
 			}
 			return res, nil
 		},
+	}
+	if s.cfg.HTTP != nil && !s.cfg.HTTP.AllowConverters {
+		runner.Input.NoConverters = "the server's --http-allow-converters"
 	}
 	run := runner.Run(r.Context(), req.Flow, "", req.Inputs)
 	if failure.e != nil && failure.code == 0 {
 		return // the client went away
 	}
-	if failure.e != nil && failure.code != http.StatusUnprocessableEntity {
+	if failure.e != nil {
 		writeError(w, failure.code, failure.e)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,12 +22,38 @@ type Suite struct {
 	Cases []Case `json:"cases"`
 }
 
-// Case is one test: inputs (paths relative to the suite file) and the
-// ending expected.
+// Case is one test: inputs (paths relative to the suite file) and what is
+// expected of the run. All that is given must hold.
 type Case struct {
 	Name   string  `json:"name"`
 	Inputs []Input `json:"inputs"`
-	Expect string  `json:"expect"`
+	// Expect is the ending the run should reach.
+	Expect string `json:"expect,omitempty"`
+	// ExpectError is part of the error the run should stop with.
+	ExpectError string `json:"expect_error,omitempty"`
+	// Assert are expressions that should be true of the run, once it is
+	// over: over its vars, answers, path, ending, result, outputs, error,
+	// and runs("node") for what an each or sub-flow node's runs did.
+	Assert []string `json:"assert,omitempty"`
+	// Vars are the flow's params.
+	Vars map[string]any `json:"vars,omitempty"`
+	// Answers are used instead of asking the model: see Runner.Fixed.
+	Answers map[string]any `json:"answers,omitempty"`
+	// Tags pick cases to run.
+	Tags []string `json:"tags,omitempty"`
+}
+
+// Pick is the suite with only the cases that have one of tags and whose
+// name contains name (none, or "": any).
+func (s *Suite) Pick(tags []string, name string) *Suite {
+	out := &Suite{Flow: s.Flow}
+	for _, c := range s.Cases {
+		tagged := len(tags) == 0 || slices.ContainsFunc(tags, func(t string) bool { return containsFold(c.Tags, t) })
+		if tagged && strings.Contains(strings.ToLower(c.Name), strings.ToLower(name)) {
+			out.Cases = append(out.Cases, c)
+		}
+	}
+	return out
 }
 
 // LoadSuite reads a suite file.
@@ -54,8 +81,17 @@ func (s *Suite) check() error {
 			return fmt.Errorf("two cases are named %q", c.Name)
 		}
 		names[c.Name] = true
-		if len(c.Inputs) == 0 {
-			return fmt.Errorf("case %s has no inputs", c.Name)
+		if len(c.Inputs) == 0 && len(c.Answers) == 0 {
+			return fmt.Errorf("case %s has no inputs, nor answers to do without", c.Name)
+		}
+		if c.Expect != "" && c.ExpectError != "" {
+			return fmt.Errorf("case %s expects both an ending and an error", c.Name)
+		}
+		e := newEvaluator(context.Background())
+		for _, a := range c.Assert {
+			if _, err := e.compile(a, testNames...); err != nil {
+				return fmt.Errorf("case %s: assert %w", c.Name, err)
+			}
 		}
 	}
 	return nil
@@ -108,13 +144,16 @@ func (s *Suite) AddCase(suitePath string, c Case) {
 
 // Result is one case's.
 type Result struct {
-	Case   string   `json:"case"`
-	Expect string   `json:"expect"`
-	Got    string   `json:"got"`
-	Pass   bool     `json:"pass"`
-	Error  string   `json:"error,omitempty"`
-	RunID  string   `json:"run,omitempty"`
-	Path   []string `json:"path,omitempty"`
+	Case   string `json:"case"`
+	Expect string `json:"expect"`
+	Got    string `json:"got"`
+	Pass   bool   `json:"pass"`
+	Error  string `json:"error,omitempty"`
+	// Failures are what did not hold: the ending, each assertion, with
+	// what there was instead.
+	Failures []string `json:"failures,omitempty"`
+	RunID    string   `json:"run,omitempty"`
+	Path     []string `json:"path,omitempty"`
 }
 
 // Report is a suite's results.
@@ -152,11 +191,16 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			runner := r
-			runner.OnStep, runner.OnOwnStep, runner.Script = nil, nil, nil
+			runner.OnStep, runner.OnOwnStep, runner.OnCheckpoint, runner.Script = nil, nil, nil, nil
+			runner.Vars, runner.Fixed = c.Vars, c.Answers
+			if runner.Base == "" && suitePath != "" {
+				runner.Base, _ = filepath.Abs(dir)
+			}
 			var run *Run
 			res := Result{Case: c.Name, Expect: c.Expect}
 			if ctx.Err() != nil {
 				res.Got, res.Error = "stopped", ctx.Err().Error()
+				res.Failures = []string{"stopped before it ran"}
 			} else {
 				if jobs == 1 {
 					mu.Lock()
@@ -166,8 +210,9 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 				run = safeRun(caseCtx, runner, f, flowPath, absInputs(ResolveInputs(c.Inputs, dir)))
 				run.Test = c.Name
 				res.Got, res.Error, res.RunID, res.Path = run.Outcome(), run.Error, run.ID, run.PathIDs()
+				res.Failures = c.judge(ctx, run)
 			}
-			res.Pass = res.Error == "" && strings.EqualFold(res.Got, c.Expect)
+			res.Pass = len(res.Failures) == 0
 			mu.Lock()
 			defer mu.Unlock()
 			rep.Results[i] = res
@@ -187,6 +232,95 @@ func RunSuite(ctx context.Context, s *Suite, suitePath string, f *Flow, flowPath
 		}
 	}
 	return rep
+}
+
+// judge is what c expects of run that is not so.
+func (c Case) judge(ctx context.Context, run *Run) []string {
+	var out []string
+	got := run.Outcome()
+	switch {
+	case c.ExpectError != "":
+		if run.Error == "" {
+			out = append(out, fmt.Sprintf("expected an error with %q, got the ending %s", c.ExpectError, got))
+		} else if !strings.Contains(strings.ToLower(run.Error), strings.ToLower(c.ExpectError)) {
+			out = append(out, fmt.Sprintf("expected an error with %q, got: %s", c.ExpectError, run.Error))
+		}
+	case run.Error != "":
+		return []string{got + ": " + run.Error}
+	case c.Expect != "" || len(c.Assert) == 0:
+		if !strings.EqualFold(got, c.Expect) {
+			out = append(out, fmt.Sprintf("expected %s, got %s", orNone(c.Expect), got))
+		}
+	}
+	e := newEvaluator(ctx)
+	k := run.facts()
+	e.runs = func(node string) []any {
+		out := []any{}
+		for _, s := range run.Steps {
+			if s.Node != node {
+				continue
+			}
+			if s.Sub != nil {
+				out = append(out, s.Sub.record())
+			}
+			for _, r := range s.Runs {
+				out = append(out, r.record())
+			}
+		}
+		return out
+	}
+	for _, a := range c.Assert {
+		v, err := e.eval(a, k, k.more)
+		if err != nil {
+			out = append(out, "assert "+err.Error())
+			continue
+		}
+		if ok, isBool := v.(bool); isBool && ok {
+			continue
+		}
+		msg := "not so: " + a
+		if _, isBool := v.(bool); !isBool {
+			msg = "not true or false, but " + clipText(orNil(v), 80) + ": " + a
+		}
+		if vals := exprValues(e, a, k); vals != "" {
+			msg += " (" + vals + ")"
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "nothing (the case has no expect)"
+	}
+	return s
+}
+
+// facts are what a run that is over knew at its end, for assertions.
+func (r *Run) facts() facts {
+	k := facts{answers: map[string]map[string]any{}, vars: r.Vars, path: r.PathIDs(), ending: r.Ending}
+	for _, s := range r.Steps {
+		if m := s.AnswerMap(); m != nil {
+			k.answers[s.Node] = m
+		}
+	}
+	outputs := map[string]any{}
+	for n, s := range r.Outputs {
+		outputs[n] = s
+	}
+	k.more = map[string]any{"result": r.Result, "outputs": outputs, "error": r.Error}
+	return k
+}
+
+// record is a run as runs("node") gives it.
+func (r *Run) record() map[string]any {
+	k := r.facts()
+	env := k.env()
+	delete(env, "inputs")
+	delete(env, "outputs")
+	env["item"] = r.Item
+	return env
 }
 
 // safeRun is r.Run, with a panic in it this case's error rather than the

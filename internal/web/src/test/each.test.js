@@ -23,6 +23,7 @@ describe("which files a run reads", () => {
 
     test("a flow naming its files reads them together", () => {
         expect(namesFiles({ nodes: [ask("x", ["photo.png"])] })).toBe(true);
+        expect(namesFiles({ nodes: [{ kind: "each", over: "inputs" }] })).toBe(true);
         expect(namesFiles({ nodes: [ask("x", ["item"]), ask("y", ["text"]), ask("z")] })).toBe(false);
     });
 

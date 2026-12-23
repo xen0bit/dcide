@@ -57,6 +57,9 @@ type Options struct {
 	Base string
 	// History keeps flow runs (default: flow.DefaultHistory()).
 	History *flow.History
+	// NoConverters is input.Options' for the inputs a flow's expressions
+	// read; what the model reads is the Backend's to refuse.
+	NoConverters string
 	// Activity is told what agents ask as they do, for the window and the
 	// web page to show; nil tells nobody.
 	Activity activity.Sink

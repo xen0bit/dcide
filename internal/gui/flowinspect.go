@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -116,12 +117,19 @@ func (v *flowsView) showInspector() {
 			next(v.targetRow(f, n, flow.PortNext, "Next →"))
 		case flow.KindRule:
 			next(label(f, "Branches on answers already given, and on variables. The first branch whose conditions all hold is taken.", "Muted", tk.Wraplength("80m")))
+			next(v.letFields(f, n))
 			next(v.branches(f, n, area))
 		case flow.KindSet:
 			next(v.setFields(f, n))
 			next(v.targetRow(f, n, flow.PortNext, "Next →"))
 		case flow.KindFlow:
 			next(v.subflowFields(f, n))
+			next(v.letFields(f, n))
+			next(v.branches(f, n, area))
+		case flow.KindEach:
+			next(v.subflowFields(f, n))
+			next(v.eachFields(f, n))
+			next(v.letFields(f, n))
 			next(v.branches(f, n, area))
 		case flow.KindEnd:
 			next(v.endFields(f, n))
@@ -149,10 +157,14 @@ func (v *flowsView) flowPanel() {
 		steps.Configure(tk.Textvariable(strconv.Itoa(v.f.MaxSteps)))
 	}
 	tip(steps, fmt.Sprintf("a run that takes more steps stops with an error, in case it loops (0: %d)", flow.DefaultMaxSteps))
+	params := entry(f, strings.Join(v.f.Params, ", "), 24)
+	tip(params, "variables a run is given: what an Each or a Sub-flow of another flow passes this one, comma-separated")
+	result := entry(f, v.f.Result, 24)
+	tip(result, "an expression: what a run of this flow gives the Each that runs it")
 	rows := []struct {
 		text string
 		w    tk.Widget
-	}{{"name", name}, {"what it is for", summary.frame}, {"most steps", steps}}
+	}{{"name", name}, {"what it is for", summary.frame}, {"most steps", steps}, {"params", params}, {"result", result}}
 	for i, r := range rows {
 		tk.Grid(label(f, r.text, "Muted"), tk.Row(i+1), tk.Column(0), tk.Sticky("nw"), tk.Padx("0 1m"), tk.Pady("0.3m"))
 		tk.Grid(r.w, tk.Row(i+1), tk.Column(1), tk.Sticky("we"), tk.Pady("0.3m"))
@@ -161,7 +173,20 @@ func (v *flowsView) flowPanel() {
 	tk.Bind(summary.t, "<KeyRelease>", tk.Command(func() { v.f.Summary = summary.text(); v.edited() }))
 	tk.Bind(steps, "<KeyRelease>", tk.Command(func() { v.f.MaxSteps = atoi(steps.Textvariable()); v.edited() }))
 
+	tk.Bind(params, "<KeyRelease>", tk.Command(func() {
+		v.f.Params = nil
+		for _, s := range strings.Split(params.Textvariable(), ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				v.f.Params = append(v.f.Params, s)
+			}
+		}
+		v.edited()
+	}))
+	tk.Bind(result, "<KeyRelease>", tk.Command(func() { v.f.Result = strings.TrimSpace(result.Textvariable()); v.edited() }))
+
 	row := len(rows) + 1
+	tk.Grid(v.outputFields(f), tk.Row(row), tk.Column(0), tk.Columnspan(2), tk.Sticky("we"), tk.Pady("2m 0"))
+	row++
 	tk.Grid(label(f, "Checks", "Heading"), tk.Row(row), tk.Column(0), tk.Columnspan(2), tk.Sticky("w"), tk.Pady("2m 0"))
 	row++
 	issues := v.f.Check()
@@ -236,7 +261,8 @@ func (v *flowsView) askBody(f *tk.Window, n *flow.Node) {
 			v.edited()
 		}))
 		tk.Grid(reads, tk.Row(0), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
-		tk.Grid(v.branches(g, n, area), tk.Row(1), tk.Column(0), tk.Sticky("we"))
+		tk.Grid(v.letFields(g, n), tk.Row(1), tk.Column(0), tk.Sticky("we"))
+		tk.Grid(v.branches(g, n, area), tk.Row(2), tk.Column(0), tk.Sticky("we"))
 		area.refresh()
 	}
 	qp.onEdit = func() {
@@ -329,7 +355,18 @@ func (v *flowsView) refsFor(n *flow.Node) []refChoice {
 		}
 		out = append(out, refChoice{ref: "ending", label: "its ending", typ: "ending", values: endings})
 	}
+	eachRefs := func(at, of string) {
+		for _, k := range []struct{ name, what string }{{"count", "how many it ran over"}, {"failed", "how many failed"}, {"collected", "how many results"}} {
+			out = append(out, refChoice{ref: at + k.name, label: of + k.what, typ: "count"})
+		}
+	}
+	if n.Kind == flow.KindEach {
+		eachRefs("", "")
+	}
 	for _, o := range v.f.Nodes {
+		if o.ID != n.ID && o.Kind == flow.KindEach {
+			eachRefs(o.ID+".", o.ID+": ")
+		}
 		if o.ID == n.ID || o.Kind != flow.KindAsk {
 			continue
 		}
@@ -337,23 +374,18 @@ func (v *flowsView) refsFor(n *flow.Node) []refChoice {
 			out = append(out, refChoice{ref: o.ID + "." + q.Name, label: o.ID + "." + q.Name + " (" + typeWord(q.Type) + ")", typ: q.Type, values: q.Values})
 		}
 	}
-	seen := map[string]bool{}
-	for _, o := range v.f.Nodes {
-		for k := range o.Set {
-			seen[k] = true
-		}
-		for k := range o.Add {
-			seen[k] = true
-		}
-	}
-	var vars []string
-	for k := range seen {
-		vars = append(vars, k)
-	}
-	for _, k := range sortedStrings(vars) {
+	for _, k := range v.f.VarNames() {
 		out = append(out, refChoice{ref: "vars." + k, label: "variable " + k, typ: "var"})
 	}
-	return out
+	if len(out) == 0 {
+		return nil
+	}
+	for _, o := range v.f.Nodes {
+		if o.ID != n.ID && o.Kind != flow.KindStart && o.Kind != flow.KindEnd {
+			out = append(out, refChoice{ref: o.ID, label: "node " + o.ID, typ: "ran"})
+		}
+	}
+	return append(out, refChoice{label: "an expression…", typ: "expr"})
 }
 
 func typeWord(t string) string {
@@ -447,6 +479,28 @@ func foundTest(label string, found bool) condTest {
 		}}
 }
 
+func answeredTest(label string, answered bool) condTest {
+	return condTest{label: label,
+		build: func(string, []string) (flow.Cond, bool) { return flow.Cond{Answered: boolp(answered)}, true },
+		match: func(c flow.Cond, _ []string) (string, bool) {
+			return "", c.Answered != nil && *c.Answered == answered && !c.Not
+		}}
+}
+
+// matchCond is the test, by its place, and the value that c reads as; -1
+// when it was written in a way the form has no words for.
+func matchCond(c flow.Cond, typ string, values []string) (int, string) {
+	if c.Expr != "" || c.Answered != nil && typ != "ran" {
+		return -1, ""
+	}
+	for i, t := range testsFor(typ) {
+		if val, ok := t.match(c, values); ok {
+			return i, val
+		}
+	}
+	return -1, ""
+}
+
 // levelTest is a score at least (or at most) a level.
 func levelTest(label string, atLeast bool) condTest {
 	return condTest{label: label, value: "pick",
@@ -499,7 +553,9 @@ func testsFor(typ string) []condTest {
 		return []condTest{isTest("is", false, "pick"), isTest("is not", true, "pick")}
 	case prompt.Score:
 		return []condTest{isTest("is", false, "pick"), levelTest("is at least", true), levelTest("is at most", false)}
-	case prompt.Number, "estimate":
+	case "ran":
+		return []condTest{answeredTest("was reached", true), answeredTest("was not reached", false)}
+	case prompt.Number, "estimate", "count":
 		ts := []condTest{numTest("is above", true), numTest("is below", false)}
 		if typ == prompt.Number {
 			ts = append(ts, foundTest("is found", true), foundTest("is not found", false))
@@ -617,6 +673,9 @@ func defaultCond(refs []refChoice) flow.Cond {
 		return flow.Cond{}
 	}
 	r := refs[0]
+	if r.typ == "expr" {
+		return flow.Cond{Expr: "true"}
+	}
 	ts := testsFor(r.typ)
 	if len(ts) == 0 {
 		return flow.Cond{Ref: r.ref}
@@ -648,6 +707,9 @@ func (v *flowsView) condRow(g *tk.Window, row int, n *flow.Node, br *flow.Branch
 	if ref != nil {
 		refLabel = ref.label
 	}
+	if c.Expr != "" {
+		refLabel = "an expression…"
+	}
 	refCB := g.TCombobox(tk.Values(tclList(labels)), tk.Textvariable(refLabel), tk.State("readonly"), tk.Width(15))
 	tk.Grid(refCB, tk.Row(row), tk.Column(1), tk.Sticky("w"), tk.Padx("0.5m"))
 	tk.Bind(refCB, "<<ComboboxSelected>>", tk.Command(func() {
@@ -676,18 +738,30 @@ func (v *flowsView) condRow(g *tk.Window, row int, n *flow.Node, br *flow.Branch
 	}))
 	tip(rm, "remove this condition")
 	tk.Grid(rm, tk.Row(row), tk.Column(3), tk.Sticky("e"))
+	if c.Expr != "" {
+		e := entry(g, c.Expr, 24)
+		tip(e, "the branch needs this expression to be true")
+		tk.Grid(e, tk.Row(row), tk.Column(2), tk.Sticky("we"))
+		tk.Bind(e, "<KeyRelease>", tk.Command(func() {
+			if s := strings.TrimSpace(e.Textvariable()); s != "" {
+				br.When[ci].Expr = s
+				v.edited()
+				v.nodeIssues()
+			}
+		}))
+		return
+	}
+	if at, _, _ := strings.Cut(c.Ref, "."); ref == nil && (flow.RunsFlow(n.Kind) || v.f.Node(at) != nil && flow.RunsFlow(v.f.Node(at).Kind)) {
+		// What a sub-flow gives - its variables, its result - is not listed.
+		tk.Grid(label(g, c.String(), "Muted"), tk.Row(row), tk.Column(2), tk.Sticky("w"))
+		return
+	}
 	if ref == nil {
 		tk.Grid(label(g, c.String()+" — not in this flow", "Error"), tk.Row(row), tk.Column(2), tk.Sticky("w"))
 		return
 	}
 	tests := testsFor(ref.typ)
-	cur, curVal := -1, ""
-	for i, t := range tests {
-		if val, ok := t.match(*c, ref.values); ok {
-			cur, curVal = i, val
-			break
-		}
-	}
+	cur, curVal := matchCond(*c, ref.typ, ref.values)
 	cell := g.TFrame()
 	tk.Grid(cell, tk.Row(row), tk.Column(2), tk.Sticky("we"))
 	if cur < 0 {
@@ -775,7 +849,7 @@ func (v *flowsView) setCond(br *flow.Branch, ci int, ref string, t condTest, val
 func (v *flowsView) setFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	box := f.TFrame()
 	b := box.Window
-	tk.Grid(label(b, "One variable a line: name = value sets it (a number, true, false or text); name += 1 adds to it. Branches test variables as vars.name.", "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Sticky("we"))
+	tk.Grid(label(b, "One variable a line: name = value sets it (a number, true, false or text); name += 1 adds to it; name := expression works it out from the answers and variables so far. Branches test variables as vars.name.", "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Sticky("we"))
 	tb := newTextBox(b, 5, tk.Font("TkFixedFont"))
 	tb.set(setLines(*n))
 	tk.Grid(tb.frame, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
@@ -783,13 +857,13 @@ func (v *flowsView) setFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	tk.Grid(errL, tk.Row(2), tk.Column(0), tk.Sticky("we"))
 	tk.GridColumnConfigure(box, 0, tk.Weight(1))
 	tk.Bind(tb.t, "<KeyRelease>", tk.Command(func() {
-		set, add, err := parseSetLines(tb.text())
+		set, add, let, err := parseSetLines(tb.text())
 		if err != nil {
 			errL.Configure(tk.Txt(err.Error()))
 			return
 		}
 		errL.Configure(tk.Txt(""))
-		n.Set, n.Add = set, add
+		n.Set, n.Add, n.Let = set, add, let
 		v.edited()
 		v.nodeIssues()
 	}))
@@ -808,6 +882,9 @@ func setLines(n flow.Node) string {
 	}
 	for _, k := range sortedKeysF(n.Add) {
 		lines = append(lines, k+" += "+strconv.FormatFloat(n.Add[k], 'g', -1, 64))
+	}
+	for _, k := range sortedKeysS(n.Let) {
+		lines = append(lines, k+" := "+n.Let[k])
 	}
 	return strings.Join(lines, "\n")
 }
@@ -828,25 +905,46 @@ func sortedKeysF(m map[string]float64) []string {
 	return sortedStrings(out)
 }
 
+func sortedKeysS(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return sortedStrings(out)
+}
+
+var (
+	letLine  = regexp.MustCompile(`^(\w*)\s*:=\s*(.*)$`)
+	addLine  = regexp.MustCompile(`^\w*\s*\+=`)
+	exprLine = regexp.MustCompile(`^(\w+)\s*:?=\s*([^=\s].*)$`)
+)
+
 // parseSetLines reads a set node's lines.
-func parseSetLines(text string) (map[string]any, map[string]float64, error) {
-	set, add := map[string]any{}, map[string]float64{}
+func parseSetLines(text string) (map[string]any, map[string]float64, map[string]string, error) {
+	set, add, let := map[string]any{}, map[string]float64{}, map[string]string{}
 	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		if name, val, ok := strings.Cut(line, "+="); ok {
+		if m := letLine.FindStringSubmatch(line); m != nil {
+			if m[1] == "" || m[2] == "" {
+				return nil, nil, nil, fmt.Errorf("line %d: write name := expression", i+1)
+			}
+			let[m[1]] = m[2]
+			continue
+		}
+		if name, val, ok := strings.Cut(line, "+="); ok && addLine.MatchString(line) {
 			f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
 			if err != nil {
-				return nil, nil, fmt.Errorf("line %d: += adds a number, not %q", i+1, strings.TrimSpace(val))
+				return nil, nil, nil, fmt.Errorf("line %d: += adds a number, not %q", i+1, strings.TrimSpace(val))
 			}
 			add[strings.TrimSpace(name)] = f
 			continue
 		}
 		name, val, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, nil, fmt.Errorf("line %d: write name = value, or name += number", i+1)
+			return nil, nil, nil, fmt.Errorf("line %d: write name = value, or name += number", i+1)
 		}
 		val = strings.TrimSpace(val)
 		var x any
@@ -861,14 +959,211 @@ func parseSetLines(text string) (map[string]any, map[string]float64, error) {
 	if len(add) == 0 {
 		add = nil
 	}
-	return set, add, nil
+	if len(let) == 0 {
+		let = nil
+	}
+	return set, add, let, nil
+}
+
+// parseExprLines reads named expressions, a line each: name = expression.
+func parseExprLines(text string) (map[string]string, error) {
+	var out map[string]string
+	for i, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		m := exprLine.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("line %d: write name = expression", i+1)
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[m[1]] = m[2]
+	}
+	return out, nil
+}
+
+// exprFields edits named expressions, a line each.
+func (v *flowsView) exprFields(f *tk.Window, title, help string, of *map[string]string) *tk.TFrameWidget {
+	box := f.TFrame()
+	b := box.Window
+	tk.GridColumnConfigure(box, 0, tk.Weight(1))
+	tk.Grid(label(b, title, "Muted"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tb := newTextBox(b, max(2, len(*of)), tk.Font("TkFixedFont"))
+	var lines []string
+	for _, k := range sortedKeysS(*of) {
+		lines = append(lines, k+" = "+(*of)[k])
+	}
+	tb.set(strings.Join(lines, "\n"))
+	tip(tb.t, help)
+	tk.Grid(tb.frame, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
+	errL := label(b, "", "Error", tk.Wraplength("80m"))
+	tk.Bind(tb.t, "<KeyRelease>", tk.Command(func() {
+		m, err := parseExprLines(tb.text())
+		if err != nil {
+			errL.Configure(tk.Txt(err.Error()))
+			tk.Grid(errL, tk.Row(2), tk.Column(0), tk.Sticky("we"))
+			return
+		}
+		tk.GridRemove(errL.Window)
+		*of = m
+		v.edited()
+		v.nodeIssues()
+	}))
+	return box
+}
+
+// letFields edits the variables a node works out.
+func (v *flowsView) letFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
+	return v.exprFields(f, "Work out (name = expression, one a line)", "variables worked out from the answers so far, before the branches are tried: severity = yes(answers.read.bad) ? \"high\" : \"low\". dcide flow guide expressions says what one can be", &n.Let)
+}
+
+// eachFields edits what an each node runs over, and what it does with the
+// results.
+func (v *flowsView) eachFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
+	box := f.TFrame()
+	b := box.Window
+	tk.GridColumnConfigure(box, 1, tk.Weight(1))
+	for i, r := range []struct {
+		text, help string
+		of         *string
+	}{
+		{"for each of", "a list, as an expression: inputs is the run's files; windows(inputs, 200, 20) cuts long ones into pieces of 200 lines that share 20; vars.findings is one made earlier", &n.Over},
+		{"called", "the param the flow gets the item as (item when empty): vars.item", &n.As},
+		{"collect in", "the variable the runs' results are listed in", &n.Collect},
+	} {
+		tk.Grid(label(b, r.text, "Muted"), tk.Row(i), tk.Column(0), tk.Sticky("w"), tk.Padx("0 1m"))
+		e := entry(b, *r.of, 26)
+		tip(e, r.help)
+		tk.Grid(e, tk.Row(i), tk.Column(1), tk.Sticky("we"), tk.Pady("0.3m"))
+		tk.Bind(e, "<KeyRelease>", tk.Command(func() {
+			*r.of = strings.TrimSpace(e.Textvariable())
+			v.edited()
+			v.nodeIssues()
+		}))
+	}
+	cur := n.OnError
+	if cur == "" {
+		cur = flow.OnErrorFail
+	}
+	tk.Grid(label(b, "on error", "Muted"), tk.Row(3), tk.Column(0), tk.Sticky("w"))
+	cb := b.TCombobox(tk.Values(tclList([]string{flow.OnErrorFail, flow.OnErrorSkip, flow.OnErrorCollect})), tk.Textvariable(cur), tk.State("readonly"), tk.Width(10))
+	tip(cb, "a run that fails: fail stops the whole run, skip goes on, collect goes on and lists the error among the results")
+	tk.Grid(cb, tk.Row(3), tk.Column(1), tk.Sticky("w"), tk.Pady("0.3m"))
+	tk.Bind(cb, "<<ComboboxSelected>>", tk.Command(func() {
+		v.change()
+		if n.OnError = cb.Textvariable(); n.OnError == flow.OnErrorFail {
+			n.OnError = ""
+		}
+		v.edited()
+	}))
+	return box
+}
+
+// outputFields edits the files the flow makes as it ends.
+func (v *flowsView) outputFields(f *tk.Window) *tk.TFrameWidget {
+	box := f.TFrame()
+	b := box.Window
+	tk.GridColumnConfigure(box, 0, tk.Weight(1))
+	tk.Grid(label(b, "Outputs", "Heading"), tk.Row(0), tk.Column(0), tk.Sticky("w"))
+	tk.Grid(label(b, "Files a run makes as it ends, such as a report: text with {{expression}}, {{for x in list}} … {{end}} and {{if test}} … {{end}}; or an expression, written as JSON.", "Muted", tk.Wraplength("85m"), tk.Justify("left")), tk.Row(1), tk.Column(0), tk.Sticky("we"))
+	again := func() { v.showInspector() }
+	var names []string
+	for name := range v.f.Outputs {
+		names = append(names, name)
+	}
+	row := 2
+	for _, name := range sortedStrings(names) {
+		o := v.f.Outputs[name]
+		lf := b.TLabelframe(tk.Txt(" "+name+" "), tk.Padding("1m"))
+		tk.Grid(lf, tk.Row(row), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
+		row++
+		tk.GridColumnConfigure(lf, 0, tk.Weight(1))
+		g := lf.Window
+		nameE := entry(g, name, 18)
+		tk.Grid(nameE, tk.Row(0), tk.Column(0), tk.Sticky("we"))
+		tk.Bind(nameE, "<Return>", tk.Command(func() {
+			to := strings.TrimSpace(nameE.Textvariable())
+			if _, taken := v.f.Outputs[to]; to == "" || taken {
+				return
+			}
+			v.change()
+			v.f.Outputs[to] = v.f.Outputs[name]
+			delete(v.f.Outputs, name)
+			again()
+		}))
+		tip(nameE, "the file's name (Enter renames)")
+		kinds := []string{"text", "JSON of"}
+		kind := kinds[0]
+		if o.Value != "" {
+			kind = kinds[1]
+		}
+		cb := g.TCombobox(tk.Values(tclList(kinds)), tk.Textvariable(kind), tk.State("readonly"), tk.Width(8))
+		tk.Grid(cb, tk.Row(0), tk.Column(1), tk.Padx("0.5m"))
+		tk.Bind(cb, "<<ComboboxSelected>>", tk.Command(func() {
+			v.change()
+			if cb.Textvariable() == kinds[1] {
+				v.f.Outputs[name] = flow.Output{Value: "vars"}
+			} else {
+				v.f.Outputs[name] = flow.Output{Template: "# {{ending}}\n"}
+			}
+			again()
+		}))
+		rm := g.TButton(tk.Txt("✕"), tk.Width(2), tk.Style("Toolbutton"), tk.Command(func() {
+			v.change()
+			delete(v.f.Outputs, name)
+			if len(v.f.Outputs) == 0 {
+				v.f.Outputs = nil
+			}
+			again()
+		}))
+		tip(rm, "remove this output")
+		tk.Grid(rm, tk.Row(0), tk.Column(2))
+		lines := 6
+		if o.Value != "" {
+			lines = 2
+		}
+		tb := newTextBox(g, lines, tk.Font("TkFixedFont"))
+		tb.set(string(o.Template) + o.Value)
+		tk.Grid(tb.frame, tk.Row(1), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"), tk.Pady("0.5m"))
+		tk.Bind(tb.t, "<KeyRelease>", tk.Command(func() {
+			if o.Value != "" {
+				v.f.Outputs[name] = flow.Output{Value: tb.text()}
+			} else {
+				v.f.Outputs[name] = flow.Output{Template: flow.Lines(tb.text())}
+			}
+			v.edited()
+		}))
+	}
+	add := b.TButton(tk.Txt("+ Output"), tk.Command(func() {
+		v.change()
+		if v.f.Outputs == nil {
+			v.f.Outputs = map[string]flow.Output{}
+		}
+		name := "report.md"
+		for i := 2; ; i++ {
+			if _, taken := v.f.Outputs[name]; !taken {
+				break
+			}
+			name = fmt.Sprintf("report-%d.md", i)
+		}
+		v.f.Outputs[name] = flow.Output{Template: "# {{ending}}\n"}
+		again()
+	}))
+	tk.Grid(add, tk.Row(row), tk.Column(0), tk.Sticky("w"), tk.Pady("0.5m"))
+	return box
 }
 
 // subflowFields picks a sub-flow node's flow file.
 func (v *flowsView) subflowFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	box := f.TFrame()
 	b := box.Window
-	tk.Grid(label(b, "Runs another flow file on the same inputs; its ending (and variables) are this node's answers, for the branches below.", "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
+	what := "Runs another flow file on the same inputs; its ending (and variables) are this node's answers, for the branches below."
+	if n.Kind == flow.KindEach {
+		what = "Runs another flow file once for each item of a list; each run reads the item's file alone, with any text."
+	}
+	tk.Grid(label(b, what, "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
 	e := entry(b, n.Flow, 26)
 	tip(e, "the flow file, relative to this one")
 	tk.Grid(e, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
@@ -903,6 +1198,7 @@ func (v *flowsView) subflowFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	}))
 	tip(open, "open the sub-flow here")
 	tk.Grid(open, tk.Row(1), tk.Column(2))
+	tk.Grid(v.exprFields(b, "Gives it (param = expression, one a line)", "the flow's params: what it lists in its own, worked out here", &n.With), tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
 	tk.GridColumnConfigure(box, 0, tk.Weight(1))
 	return box
 }

@@ -26,7 +26,7 @@ func (t *tools) registerResources(s *mcp.Server) {
 		URITemplate: "dcide://flow-example/{name}",
 		Name:        "flow-example",
 		Title:       "dcide example flow",
-		Description: "A built-in example flow (support-triage, grade-memo, check-receipt) and its test set.",
+		Description: "A built-in example flow (support-triage, grade-memo, check-receipt, review-code) and its test set.",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		name := strings.TrimPrefix(req.Params.URI, "dcide://flow-example/")
@@ -34,13 +34,21 @@ func (t *tools) registerResources(s *mcp.Server) {
 			if ex.Name != name {
 				continue
 			}
-			fl, tests, err := exampleFiles(ex)
+			files, err := exampleFiles(ex)
 			if err != nil {
 				return nil, err
 			}
-			contents := []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: fl}}
-			if tests != "" {
-				contents = append(contents, &mcp.ResourceContents{URI: req.Params.URI + "/tests", MIMEType: "application/json", Text: tests})
+			var contents []*mcp.ResourceContents
+			for _, f := range files {
+				uri := req.Params.URI
+				switch f.name {
+				case ex.Flow:
+				case ex.Tests:
+					uri += "/tests"
+				default:
+					uri += "/" + f.name
+				}
+				contents = append(contents, &mcp.ResourceContents{URI: uri, MIMEType: "application/json", Text: f.text})
 			}
 			return &mcp.ReadResourceResult{Contents: contents}, nil
 		}

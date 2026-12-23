@@ -55,3 +55,33 @@ func TestFlowRun(t *testing.T) {
 		}
 	}
 }
+
+const eachFlow = `{"name": "e", "start": "s", "params": ["who"], "outputs": {"r.md": {"template": "{{len(vars.got)}} of {{answers.scan.count}}: {{vars.got[0].file}}:{{vars.got[0].line}} {{vars.who}}"}}, "nodes": [
+ {"id": "s", "kind": "start", "next": "scan"},
+ {"id": "scan", "kind": "each", "over": "windows(inputs, 2, 0)", "flow": "one.flow.json", "collect": "got", "next": "end"},
+ {"id": "end", "kind": "end"}]}`
+
+const oneFlow = `{"name": "one", "start": "s", "params": ["item"], "result": "ending == \"hit\" ? {\"file\": vars.item.file, \"line\": vars.item.window[0]} : nil", "nodes": [
+ {"id": "s", "kind": "start", "next": "a"},
+ {"id": "a", "kind": "ask", "questions": {"ok": {"type": "noul", "instructions": "Is {{vars.item.file}} ok?"}}, "branches": [{"when": [{"ref": "ok", "is": "yes"}], "to": "hit"}], "next": "miss"},
+ {"id": "hit", "kind": "end"}, {"id": "miss", "kind": "end"}]}`
+
+func TestFlowRunEachNode(t *testing.T) {
+	_, base := startHTTP(t, HTTPConfig{})
+	body := fmt.Sprintf(`{"flow": %s, "subflows": {"one.flow.json": %s}, "vars": {"who": "me"}, "inputs": [{"name": "a.txt", "data": "bm8Kbm8KeWVzCm5v", "kind": "text"}]}`, eachFlow, oneFlow)
+	r := call(t, "POST", base+"/v1/flows/run", []byte(body), nil)
+	outs, _ := r.body["outputs"].(map[string]any)
+	if r.code != 200 || outs["r.md"] != "1 of 2: a.txt:3 me" {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+	if strings.Contains(r.raw, "bm8K") {
+		t.Errorf("the input's bytes came back: %s", r.raw)
+	}
+	// Its steps, sent back, are not asked again.
+	steps, _ := json.Marshal(r.body["steps"])
+	body = strings.TrimSuffix(body, "}") + `, "script": ` + string(steps) + "}"
+	r = call(t, "POST", base+"/v1/flows/run", []byte(body), nil)
+	if r.code != 200 || !strings.Contains(r.raw, `"replayed":true`) || r.body["ending"] != "end" {
+		t.Errorf("resumed: %d %s", r.code, r.raw)
+	}
+}

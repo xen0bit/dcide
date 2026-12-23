@@ -304,7 +304,7 @@ func TestExportsAndRename(t *testing.T) {
 // with the fake model, which reaches an ending for every case.
 func TestExamples(t *testing.T) {
 	exs := Examples()
-	if len(exs) != 3 {
+	if len(exs) != 4 {
 		t.Fatalf("%d examples", len(exs))
 	}
 	dir := t.TempDir()
@@ -318,7 +318,7 @@ func TestExamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, is := range f.Check() {
+		for _, is := range f.CheckFiles(p, nil) {
 			t.Errorf("%s: %s", ex.Name, is)
 		}
 		sp := filepath.Join(filepath.Dir(p), ex.Tests)

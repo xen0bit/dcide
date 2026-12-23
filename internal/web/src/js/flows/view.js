@@ -8,7 +8,7 @@ import { app, error, info, status, warn } from "../app.js";
 import { button, confirmDialog, copy, debounce, download, fill, h, pickFiles, prompt, select, tabs } from "../dom.js";
 import { answerDialog } from "../human.js";
 import { Inputs, Picture } from "../inputs.js";
-import { parse, stringify, toPlain } from "../ojson.js";
+import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
 import * as store from "../store.js";
 import { ProgressBar } from "../progress.js";
 import { EachChart } from "./chart.js";
@@ -78,7 +78,7 @@ export class FlowsView {
                 button("Download", () => this.download(), { title: "save NAME.flow.json, as dcide flow run reads it" }),
             ),
             group("Build: add a node, then wire it",
-                ["ask", "rule", "set", "flow", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
+                ["ask", "rule", "set", "flow", "each", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
                 button("Arrange", () => this.arrange(), { class: "small", title: "place the nodes in columns from the start" }),
                 button("Fit", () => this.graph.fit(), { class: "small", title: "fit the flow in the view" }),
                 button("−", () => this.graph.zoomBy(1 / 1.2), { class: "small icon", title: "zoom out (Ctrl+wheel)" }),
@@ -162,7 +162,7 @@ export class FlowsView {
     }
 
     flowNames() {
-        return [...new Set([...(this.savedNames || []), ...this.examples.map((e) => e.name)])];
+        return [...new Set([...(this.savedNames || []), ...this.lent.keys(), ...this.examples.map((e) => e.name)])];
     }
 
     async confirmLeave() {
@@ -179,6 +179,7 @@ export class FlowsView {
         this.flow = f;
         this.agent = null;
         this.lent = new Map();
+        this.lentKept = false;
         this.banner.hidden = true;
         this.savedText = savedText ?? "";
         this.undo = [];
@@ -325,11 +326,16 @@ export class FlowsView {
             if (ex.tests && !(await store.get("tests", f.name))) {
                 const suite = toPlain(parse(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.tests)}`, { raw: true }).then((r) => r.text())));
                 const cases = [];
-                for (const c of suite.cases || []) cases.push({ name: c.name, expect: c.expect, inputs: await this.exampleInputs(name, c.inputs) });
+                for (const c of suite.cases || []) cases.push({ ...c, inputs: await this.exampleInputs(name, c.inputs) });
                 await store.put("tests", f.name, { flow: f.name, cases });
             }
             this.inputs.clear();
+            const subs = new Map();
+            for (const file of ex.files.filter((x) => x.endsWith(EXT) && x !== ex.flow)) {
+                subs.set(flowName(file), parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(file)}`, { raw: true }).then((r) => r.text())));
+            }
             await this.setFlow(f, { savedText: this.text(f), quiet });
+            this.lent = subs;
             this.example = name;
         } catch (e) {
             error(`example ${name}: ${e.message}`);
@@ -361,11 +367,14 @@ export class FlowsView {
             const was = await store.get("flows", this.flow.name);
             if (was && stringify(was.flow) !== stringify(forServer(this.flow, { keepBlobs: true })) && !(await confirmDialog("Replace", `Another version of ${this.flow.name} is kept in this browser: replace it with this one? Save as… keeps both.`, "Replace"))) return false;
             this.agent.kept = true;
+            if (this.tests.cases.length && !this.tests.kept) await this.tests.keep();
+        }
+        if (!this.lentKept) {
+            this.lentKept = true;
             for (const [name, sub] of this.lent) {
                 if (await store.get("flows", name)) info(`${name}, which ${this.flow.name} runs, is kept in this browser already: yours was left as it is`);
                 else await store.put("flows", name, { name, flow: forServer(sub), saved: new Date().toISOString() });
             }
-            if (this.tests.cases.length && !this.tests.kept) await this.tests.keep();
         }
         const kept = this.examples.some((e) => e.name === this.flow.name) && !this.savedNames?.includes(this.flow.name);
         if (kept) info(`${this.flow.name} is kept in this browser now; the built-in example stays as it was`);
@@ -694,7 +703,7 @@ export class FlowsView {
 
     /* runScript runs the flow over records (null: the Inputs list, all of
      * it together), replaying script first: a fork, or a replay of parent. */
-    async runScript(script, records, parent) {
+    async runScript(script, records, parent, vars) {
         if (this.ctl || !(await this.ready(!records))) return;
         if (!records) {
             await this.inputs.ready();
@@ -712,7 +721,7 @@ export class FlowsView {
         this.showPane("Result");
         let run = null;
         try {
-            run = await this.runOne(await this.flowRequest(), script, records, { parent });
+            run = await this.runOne({ ...(await this.flowRequest()), vars }, script, records, { parent });
             this.result.show(run);
             this.light(run, 0);
             if (run.error) {
@@ -780,7 +789,7 @@ export class FlowsView {
             });
             if (!pending) break;
             if (!this.flow.nodes.some((n) => n.id === pending.node)) throw new Error(`answering a sub-flow's questions yourself is not supported here: ${pending.node} is in a sub-flow`);
-            const answers = await answerDialog(`Answer: ${pending.title || pending.node}`, `You answer for the ${pending.node} node (I answer); the run goes on from your answers.${pending.inputs?.length ? ` It reads ${pending.inputs.join(", ")}.` : ""}`, this.flow.nodes.find((n) => n.id === pending.node).questions, { about: pending.about });
+            const answers = await answerDialog(`Answer: ${pending.title || pending.node}`, `You answer for the ${pending.node} node (I answer); the run goes on from your answers.${pending.inputs?.length ? ` It reads ${pending.inputs.join(", ")}.` : ""}`, this.asked(pending), { about: pending.about });
             if (!answers) {
                 run.error = "not answered: the question dialog was closed";
                 run.stopped = true;
@@ -793,6 +802,13 @@ export class FlowsView {
         run.inputs = records;
         await store.keepRun(run);
         return run;
+    }
+
+    /* asked are the questions the person answers: the node's, with what
+     * its templates came to. */
+    asked(pending) {
+        const qs = this.flow.nodes.find((n) => n.id === pending.node).questions;
+        return stringify(qs).includes("{{") && pending.questions ? fromPlain(pending.questions) : qs;
     }
 
     /* runEach runs the flow over each file in the Inputs list on its own,
