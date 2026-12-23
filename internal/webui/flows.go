@@ -206,6 +206,8 @@ type flowRequest struct {
 	Subflows map[string]*flow.Flow `json:"subflows,omitempty"`
 	InputOptions
 	Options engine.Options `json:"options,omitzero"`
+	// Vars are the flow's params.
+	Vars map[string]any `json:"vars,omitempty"`
 }
 
 // runner is a runner asking the daemon's model, with the request's
@@ -215,9 +217,16 @@ func (h *Handler) runner(req flowRequest) (flow.Runner, error) {
 	if err != nil {
 		return flow.Runner{}, err
 	}
+	text := io
+	if !h.o.Converters {
+		text.NoConverters = "the server's --http-allow-converters"
+	}
 	return flow.Runner{
-		Ask:   session.FlowAsk(asker{h.o.Model.Ask}, req.Options, io),
-		Model: h.o.Model.Model(),
+		Ask:      session.FlowAsk(asker{h.o.Model.Ask}, req.Options, io),
+		Model:    h.o.Model.Model(),
+		Vars:     req.Vars,
+		Input:    text,
+		MaxItems: h.o.MaxItems,
 		Load: func(p string) (*flow.Flow, error) {
 			if f, ok := req.Subflows[path.Base(p)]; ok && f != nil {
 				return f, nil
@@ -259,6 +268,26 @@ func scrub(run *flow.Run, rec []flow.Input) {
 	run.Inputs = rec
 	for i := range run.Steps {
 		scrub(run.Steps[i].Sub, rec)
+		for _, r := range run.Steps[i].Runs {
+			scrubItem(r)
+		}
+	}
+}
+
+// scrubItem is scrub for a run an each node made, whose inputs are some of
+// the run's, by name.
+func scrubItem(run *flow.Run) {
+	if run == nil {
+		return
+	}
+	for i := range run.Inputs {
+		run.Inputs[i].Path = ""
+	}
+	for i := range run.Steps {
+		scrubItem(run.Steps[i].Sub)
+		for _, r := range run.Steps[i].Runs {
+			scrubItem(r)
+		}
 	}
 }
 
@@ -267,8 +296,12 @@ type errPending struct{ req flow.Request }
 
 func (errPending) Error() string { return "waiting for your answers" }
 
+// StopsRun has an each node stop too, rather than go on to its next item.
+func (errPending) StopsRun() {}
+
 // pending is a question the person answers, in place of the model.
 type pending struct {
+	// Node is where it is asked: "sub/scan" in the flow that sub runs.
 	Node      string          `json:"node"`
 	Title     string          `json:"title,omitempty"`
 	Questions json.RawMessage `json:"questions"`
@@ -351,8 +384,8 @@ func (h *Handler) flowRun(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"run": run}
 	if wait != nil {
 		run.Error = ""
-		p := pending{Node: wait.req.Node, Questions: json.RawMessage(wait.req.Schema)}
-		if n := req.Flow.Node(wait.req.Node); n != nil {
+		p := pending{Node: wait.req.At, Questions: json.RawMessage(wait.req.Schema)}
+		if n := req.Flow.Node(wait.req.At); n != nil {
 			p.Title = n.Title
 		}
 		for _, src := range wait.req.Sources {
@@ -449,6 +482,12 @@ type testCase struct {
 	Name   string  `json:"name"`
 	Inputs []Input `json:"inputs"`
 	Expect string  `json:"expect"`
+
+	ExpectError string         `json:"expect_error"`
+	Assert      []string       `json:"assert"`
+	Vars        map[string]any `json:"vars"`
+	Answers     map[string]any `json:"answers"`
+	Tags        []string       `json:"tags"`
 }
 
 // flowTest is POST /ui/api/flows/test, answered as newline-delimited JSON:
@@ -488,7 +527,8 @@ func (h *Handler) flowTest(w http.ResponseWriter, r *http.Request) {
 			failInputs(w, err)
 			return
 		}
-		suite.Cases = append(suite.Cases, flow.Case{Name: c.Name, Inputs: ins, Expect: c.Expect})
+		suite.Cases = append(suite.Cases, flow.Case{Name: c.Name, Inputs: ins, Expect: c.Expect,
+			ExpectError: c.ExpectError, Assert: c.Assert, Vars: c.Vars, Answers: c.Answers, Tags: c.Tags})
 		recs[c.Name] = rec
 	}
 	runner, err := h.runner(req.flowRequest)
@@ -596,6 +636,9 @@ func (h *Handler) flowEdit(w http.ResponseWriter, r *http.Request) {
 			n.Title = "Rule"
 		case flow.KindSet:
 			n.Set = map[string]any{"flag": true}
+		case flow.KindEach:
+			n.Title = "Each"
+			n.Over, n.Collect = "inputs", "results"
 		case flow.KindEnd:
 			n.Ending = id
 		}

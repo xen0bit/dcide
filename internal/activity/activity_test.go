@@ -293,3 +293,15 @@ func TestAbsolute(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactedEach(t *testing.T) {
+	inner := &flow.Run{Path: "/home/x/deep.flow.json", Inputs: []flow.Input{{Path: "/home/x/secret.txt"}}}
+	run := &flow.Run{Path: "/home/x/one.flow.json", Inputs: []flow.Input{{Path: "/home/x/secret.txt"}}, Steps: []flow.Step{{Sub: inner}}}
+	b, err := json.Marshal(Update{Step: &StepAt{Step: flow.Step{Runs: []*flow.Run{run}}}}.Redacted())
+	if err != nil || strings.Contains(string(b), "/home/x") || !strings.Contains(string(b), "deep.flow.json") {
+		t.Errorf("%s %v", b, err)
+	}
+	if run.Path != "/home/x/one.flow.json" || inner.Inputs == nil {
+		t.Error("the run itself was changed")
+	}
+}

@@ -397,7 +397,7 @@ func Subflows(f *flow.Flow, load func(from, name string) (*flow.Flow, string, er
 	walk = func(f *flow.Flow, from string) {
 		for _, n := range f.Nodes {
 			name := base(n.Flow)
-			if n.Kind != flow.KindFlow || name == "" || out[name] != nil || len(out) >= 32 {
+			if !flow.RunsFlow(n.Kind) || name == "" || out[name] != nil || len(out) >= 32 {
 				continue
 			}
 			sub, at, err := load(from, n.Flow)

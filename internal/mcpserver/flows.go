@@ -37,6 +37,9 @@ type flowRunArgs struct {
 	Files    []string       `json:"files,omitempty" jsonschema:"inputs: files by path or glob"`
 	Text     string         `json:"text,omitempty" jsonschema:"an input: text given inline"`
 	Inputs   []flowInputArg `json:"inputs,omitempty" jsonschema:"inputs, named: for flows whose ask nodes read only some of them"`
+	Vars     map[string]any `json:"vars,omitempty" jsonschema:"the flow's params, by name"`
+	OutDir   string         `json:"out_dir,omitempty" jsonschema:"write the files the flow makes (its outputs) into this folder, and return their paths rather than their text"`
+	Resume   string         `json:"resume,omitempty" jsonschema:"the id of a run that failed or was stopped (or any run in the history): run it again over the same inputs, using the answers it got, and ask from there on; flow is only needed to run it through another version"`
 	Full     bool           `json:"full,omitempty" jsonschema:"return the whole run record, with every answer object, rather than the brief one"`
 	History  *bool          `json:"history,omitempty" jsonschema:"keep the run in dcide's history, where dcide flow history and the window show it (default true)"`
 	knobArgs
@@ -54,9 +57,20 @@ type flowShowArgs struct {
 
 type flowTestArgs struct {
 	Paths   []string `json:"paths" jsonschema:"test sets (NAME.tests.json), by path or glob, e.g. flows/**/*.tests.json"`
+	Tags    []string `json:"tags,omitempty" jsonschema:"only the cases with one of these tags"`
+	Name    string   `json:"name,omitempty" jsonschema:"only the cases with this in their names"`
 	Jobs    int      `json:"jobs,omitempty" jsonschema:"cases at once (default 2, at most 8)"`
 	History *bool    `json:"history,omitempty" jsonschema:"keep the runs and the report, so the next test can say what changed (default true)"`
 	knobArgs
+}
+
+type guideArgs struct {
+	Section string `json:"section,omitempty" jsonschema:"flows, questions, conditions, expressions, collections, tests, outputs, schema or all"`
+}
+
+func mustGuide(section string) string {
+	g, _ := flow.Guide(section)
+	return g
 }
 
 type flowExamplesArgs struct {
@@ -71,7 +85,7 @@ func (t *tools) registerFlows(s *mcp.Server) {
 	}
 	addTool(s, t, &mcp.Tool{
 		Name:        "flow_run",
-		Description: "Run a flow - typed questions drawn as a graph, whose answers pick the next question and finally an ending - over inputs, and return the ending and the path taken: each node, its answers (brief) and the branch it took. Give the flow " + where + "as flow_json (the guide resource dcide://guide describes the format), and inputs as files, text or inputs. A flow given by path with no inputs runs on its own sample inputs.",
+		Description: "Run a flow - typed questions drawn as a graph, whose answers pick the next question and finally an ending - over inputs, and return the ending and the path taken: each node, its answers (brief) and the branch it took; what its each nodes ran over; and the files it makes. Give the flow " + where + "as flow_json (the guide tool describes the format), and inputs as files, text or inputs. A flow given by path with no inputs runs on its own sample inputs.",
 		Annotations: writes("Run a flow"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, a flowRunArgs) ([]mcp.Content, error) {
 		return t.flowRun(ctx, req, a)
@@ -99,10 +113,28 @@ func (t *tools) registerFlows(s *mcp.Server) {
 
 	addTool(s, t, &mcp.Tool{
 		Name:        "flow_examples",
-		Description: "dcide's built-in example flows (support-triage, grade-memo, check-receipt): the list, one example's flow and test set (name), or every example copied into a folder to run and change (copy_to). A good start for writing a flow of your own.",
+		Description: "dcide's built-in example flows (support-triage, grade-memo, check-receipt, review-code): the list, one example's flows and test set (name), or every example copied into a folder to run and change (copy_to). A good start for writing a flow of your own.",
 		Annotations: writes("Flow examples"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, a flowExamplesArgs) ([]mcp.Content, error) {
 		return t.flowExamples(a)
+	})
+
+	addTool(s, t, &mcp.Tool{
+		Name:        "guide",
+		Description: "How to write dcide flows and test sets. Without a section: the list of them. Sections: flows (node kinds), questions, conditions, expressions (functions, templates), collections (running a flow over many files, windows of them, or findings), tests (assertions, fixed answers), outputs (reports), schema (JSON Schemas of both files), or all. Read what you need before writing a flow file.",
+		Annotations: readOnly("Guide"),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, a guideArgs) ([]mcp.Content, error) {
+		switch a.Section {
+		case "":
+			return text("Sections of the guide to flows: " + strings.Join(flow.GuideSections, ", ") + "; all, for every one but schema.\n\n" + mustGuide("flows")), nil
+		case "all":
+			a.Section = ""
+		}
+		g, err := flow.Guide(a.Section)
+		if err != nil {
+			return nil, err
+		}
+		return text(g), nil
 	})
 
 	if !t.opts.Local {
@@ -110,7 +142,7 @@ func (t *tools) registerFlows(s *mcp.Server) {
 	}
 	addTool(s, t, &mcp.Tool{
 		Name:        "flow_test",
-		Description: "Run test sets (NAME.tests.json: inputs, each with the ending its run should reach) through their flows, and say which cases pass, which fail (with the path taken), and what changed since the last test. Give test sets by path or glob, e.g. **/*.tests.json. Run it after changing a flow.",
+		Description: "Run test sets (NAME.tests.json: inputs, each with the ending its run should reach, and expressions that should be true of it) through their flows, and say which cases pass, which fail (with the path taken and what did not hold), and what changed since the last test. Give test sets by path or glob, e.g. **/*.tests.json. Run it after changing a flow.",
 		Annotations: writes("Test flows"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, a flowTestArgs) ([]mcp.Content, error) {
 		return t.flowTest(ctx, req, a)
@@ -174,6 +206,21 @@ func (t *tools) flowAsk(opts engine.Options, progress Progress, warn func(string
 	}
 }
 
+// flowRunner is a runner asking the backend, within what this server lets
+// a caller do.
+func (t *tools) flowRunner(opts engine.Options, progress Progress, warn func(string, ...any)) flow.Runner {
+	r := flow.Runner{Ask: t.flowAsk(opts, progress, warn), Model: t.opts.Backend.Model(), Input: input.Options{NoConverters: t.opts.NoConverters}}
+	if t.opts.Local {
+		r.Base = t.opts.Base
+	} else {
+		r.MaxItems = maxRemoteItems
+	}
+	return r
+}
+
+// maxRemoteItems bounds what an each node runs over for a caller over HTTP.
+const maxRemoteItems = 10000
+
 func (t *tools) flowInputs(a flowRunArgs) ([]flow.Input, error) {
 	files, err := t.paths("files", a.Files)
 	if err != nil {
@@ -217,8 +264,27 @@ func (t *tools) flowInputs(a flowRunArgs) ([]flow.Input, error) {
 }
 
 func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRunArgs) ([]mcp.Content, error) {
-	fl, fp, err := t.loadFlow(req, a.Flow, "flow_json")
-	if err != nil {
+	if !t.opts.Local && (a.Resume != "" || a.OutDir != "") {
+		return nil, errors.New("over HTTP this server keeps no runs and writes no files: resume and out_dir are for a client on its machine")
+	}
+	var old *flow.Run
+	var fl *flow.Flow
+	var fp string
+	var err error
+	if a.Resume != "" {
+		if old, err = t.opts.History.Load(a.Resume); err != nil {
+			return nil, err
+		}
+		if old.Kind == flow.RunAsk || old.Flow == nil {
+			return nil, fmt.Errorf("run %s was not of a flow", a.Resume)
+		}
+		if len(a.Files) > 0 || len(a.Inputs) > 0 || a.Text != "" {
+			return nil, errors.New("resume runs over the inputs the run had: give none")
+		}
+	}
+	if old != nil && a.Flow == "" && rawArg(req, "flow_json") == nil {
+		fl, fp = old.Flow, old.Path
+	} else if fl, fp, err = t.loadFlow(req, a.Flow, "flow_json"); err != nil {
 		return nil, err
 	}
 	tr := trackerOf(ctx)
@@ -233,14 +299,30 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 		return nil, err
 	}
 	sample := false
-	if len(ins) == 0 && fp != "" {
+	if old != nil {
+		ins = old.Inputs
+	} else if len(ins) == 0 && fp != "" {
 		ins, sample = flow.AbsInputs(flow.ResolveInputs(fl.Inputs, filepath.Dir(fp))), true
 	}
 	if len(ins) == 0 {
 		return nil, errors.New("nothing to run the flow on: give files, text or inputs")
 	}
 	var warn warnings
-	r := flow.Runner{Ask: t.flowAsk(a.options(), tr.progress(progressOf(ctx, req)), warn.add), Model: t.opts.Backend.Model()}
+	r := t.flowRunner(a.options(), tr.progress(progressOf(ctx, req)), warn.add)
+	r.Vars = a.Vars
+	if old != nil {
+		r.Script = old.Steps
+		if old.Base != "" {
+			r.Base = old.Base
+		}
+		if r.Vars == nil {
+			r.Vars = old.Given
+		}
+	}
+	keep := t.opts.Local && (a.History == nil || *a.History)
+	if keep {
+		r.OnCheckpoint = func(run *flow.Run) { _ = t.opts.History.Save(run) }
+	}
 	if fp == "" {
 		subs := map[string]json.RawMessage{}
 		if raw := rawArg(req, "subflows"); raw != nil {
@@ -261,16 +343,18 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 		r.OnOwnStep = func(s flow.Step) { tr.publish(activity.Update{Step: &activity.StepAt{Step: s}}) }
 	}
 	run := r.Run(tr.context(ctx), fl, fp, ins)
+	if old != nil {
+		run.Parent, run.ForkStep = old.ID, len(old.Steps)
+	}
 	tr.model()
 	tr.ran(0, run, nil, false)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	keep := t.opts.Local && (a.History == nil || *a.History)
 	if keep {
 		if err := t.opts.History.Save(run); err != nil {
 			warn.add("the run was not kept in the history: %v", err)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	for i := range run.Inputs {
 		run.Inputs[i].Data = nil
@@ -280,12 +364,26 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 		if n := len(run.Steps); n > 0 {
 			at = "node " + run.Steps[n-1].Node
 		}
-		return nil, fmt.Errorf("the run stopped at %s: %s", at, run.Error)
+		again := ""
+		if keep && len(run.Steps) > 0 && run.Steps[len(run.Steps)-1].Error != "" {
+			again = fmt.Sprintf(" (what it did is kept: flow_run with resume %s goes on from there)", run.ID)
+		}
+		return nil, fmt.Errorf("the run stopped at %s: %s%s", at, run.Error, again)
+	}
+	var wrote []string
+	if a.OutDir != "" {
+		if wrote, err = flow.WriteOutputs(run, absUnder(a.OutDir, t.opts.Base)); err != nil {
+			return nil, err
+		}
 	}
 	if a.Full {
 		return jsonText(run)
 	}
 	out := briefRun(run)
+	out.Wrote, out.Outputs = wrote, run.Outputs
+	if wrote != nil {
+		out.Outputs = nil
+	}
 	if !keep {
 		out.ID = ""
 	}
@@ -307,30 +405,44 @@ type briefStep struct {
 	Next    string            `json:"next,omitempty"`
 	Ending  string            `json:"ending,omitempty"`
 	Sub     *briefRunOut      `json:"sub,omitempty"`
+	Runs    []briefItem       `json:"runs,omitempty"`
+	// Missed says why each branch before the one taken was not.
+	Missed []string `json:"missed,omitempty"`
+}
+
+// briefItem is a run an each node made.
+type briefItem struct {
+	Item   string `json:"item"`
+	Ending string `json:"ending,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 type briefRunOut struct {
-	ID       string      `json:"run,omitempty"`
-	Flow     string      `json:"flow"`
-	Outcome  string      `json:"outcome"`
-	Error    string      `json:"error,omitempty"`
-	Seconds  float64     `json:"seconds"`
-	Tokens   int         `json:"input_tokens"`
-	Steps    []briefStep `json:"steps"`
-	Vars     any         `json:"vars,omitempty"`
-	Note     string      `json:"note,omitempty"`
-	Warnings []string    `json:"warnings,omitempty"`
+	ID      string      `json:"run,omitempty"`
+	Flow    string      `json:"flow"`
+	Outcome string      `json:"outcome"`
+	Error   string      `json:"error,omitempty"`
+	Seconds float64     `json:"seconds"`
+	Tokens  int         `json:"input_tokens"`
+	Steps   []briefStep `json:"steps"`
+	Vars    any         `json:"vars,omitempty"`
+	Result  any         `json:"result,omitempty"`
+	// Outputs are the files the flow made, or Wrote where they went.
+	Outputs  map[string]string `json:"outputs,omitempty"`
+	Wrote    []string          `json:"wrote,omitempty"`
+	Note     string            `json:"note,omitempty"`
+	Warnings []string          `json:"warnings,omitempty"`
 }
 
 // briefRun is a run as an agent reads it: the outcome, and each step's
 // bare answers and branch.
 func briefRun(run *flow.Run) *briefRunOut {
-	out := &briefRunOut{ID: run.ID, Flow: run.Name, Outcome: run.Outcome(), Error: run.Error, Seconds: run.Seconds, Tokens: run.Tokens(), Steps: []briefStep{}}
+	out := &briefRunOut{ID: run.ID, Flow: run.Name, Outcome: run.Outcome(), Error: run.Error, Seconds: run.Seconds, Tokens: run.Tokens(), Steps: []briefStep{}, Result: run.Result}
 	if len(run.Vars) > 0 {
 		out.Vars = run.Vars
 	}
 	for _, s := range run.Steps {
-		b := briefStep{Node: s.Node, Kind: s.Kind, Title: s.Title, Set: s.Set, Took: s.Took, Prob: s.Prob, Next: s.Next, Ending: s.Ending}
+		b := briefStep{Node: s.Node, Kind: s.Kind, Title: s.Title, Set: briefVars(s.Set), Took: s.Took, Prob: s.Prob, Next: s.Next, Ending: s.Ending}
 		if s.Took == "next" {
 			b.Took = ""
 		}
@@ -345,7 +457,29 @@ func briefRun(run *flow.Run) *briefRunOut {
 			b.Sub = briefRun(s.Sub)
 			b.Sub.ID = ""
 		}
+		for _, r := range s.Runs {
+			b.Runs = append(b.Runs, briefItem{Item: r.ItemName(), Ending: r.Ending, Error: r.Error})
+		}
+		for _, m := range s.Missed {
+			b.Missed = append(b.Missed, fmt.Sprintf("%s: %s (%s)", m.To, m.Cond, m.Got))
+		}
 		out.Steps = append(out.Steps, b)
+	}
+	return out
+}
+
+// briefVars are a step's variables, lists by their length: the run's own
+// variables have them whole, once.
+func briefVars(set map[string]any) map[string]any {
+	if len(set) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	for k, v := range set {
+		if _, ok := v.([]any); ok {
+			v = session.VarText(v)
+		}
+		out[k] = v
 	}
 	return out
 }
@@ -358,9 +492,9 @@ type checkOut struct {
 	Issues  []string `json:"issues,omitempty"`
 }
 
-func checkFlow(name string, fl *flow.Flow) checkOut {
+func checkFlow(name string, fl *flow.Flow, issues []flow.Issue) checkOut {
 	c := checkOut{Flow: name, OK: true, Nodes: len(fl.Nodes), Endings: fl.Endings()}
-	for _, is := range fl.Check() {
+	for _, is := range issues {
 		c.Issues = append(c.Issues, is.String())
 		if !is.Warning {
 			c.OK = false
@@ -384,7 +518,7 @@ func (t *tools) flowCheck(ctx context.Context, req *mcp.CallToolRequest, a flowC
 			docs = append(docs, activity.Flow{Name: "flow_json", Error: err.Error()})
 		} else {
 			docs = append(docs, flowDoc(fl, "", nil))
-			out = append(out, checkFlow(fl.Name, fl))
+			out = append(out, checkFlow(fl.Name, fl, fl.Check()))
 		}
 	}
 	files, err := t.paths("paths", a.Paths)
@@ -400,7 +534,7 @@ func (t *tools) flowCheck(ctx context.Context, req *mcp.CallToolRequest, a flowC
 			continue
 		}
 		docs = append(docs, flowDoc(fl, p, nil))
-		out = append(out, checkFlow(name, fl))
+		out = append(out, checkFlow(name, fl, fl.CheckFiles(p, nil)))
 	}
 	if len(out) == 0 {
 		return nil, errors.New("which flows? give paths (globs) or flow_json")
@@ -420,7 +554,7 @@ type suiteOut struct {
 
 // trackSuites publishes a test call: every case of every set, waiting. It
 // returns each case's place, by its set and name.
-func (t *tools) trackSuites(tr *tracker, suites []string) map[string]int {
+func (t *tools) trackSuites(tr *tracker, suites []string, a flowTestArgs) map[string]int {
 	if tr == nil {
 		return nil
 	}
@@ -430,6 +564,9 @@ func (t *tools) trackSuites(tr *tracker, suites []string) map[string]int {
 		suite, err := flow.LoadSuite(sp)
 		if err != nil {
 			c.Flows = append(c.Flows, activity.Flow{Name: shown(sp, t.opts.Base), Error: err.Error()})
+			continue
+		}
+		if suite = suite.Pick(a.Tags, a.Name); len(suite.Cases) == 0 {
 			continue
 		}
 		fp := suite.FlowPath(sp)
@@ -471,8 +608,10 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 	tr := trackerOf(ctx)
 	progress := tr.progress(progressOf(ctx, req))
 	var warn warnings
-	places := t.trackSuites(tr, suites)
-	r := flow.Runner{Ask: t.flowAsk(a.options(), progress, warn.add), Model: t.opts.Backend.Model()}
+	places := t.trackSuites(tr, suites, a)
+	r := t.flowRunner(a.options(), progress, warn.add)
+	r.Base = "" // files are named from the test set
+	picked := len(a.Tags) > 0 || a.Name != ""
 	h := t.opts.History
 	var out []suiteOut
 	passed, failed := 0, 0
@@ -482,6 +621,9 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 		if err != nil {
 			so.Error = err.Error()
 			out = append(out, so)
+			continue
+		}
+		if suite = suite.Pick(a.Tags, a.Name); len(suite.Cases) == 0 {
 			continue
 		}
 		fp := suite.FlowPath(sp)
@@ -504,7 +646,7 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if keep {
+		if keep && !picked {
 			_ = h.SaveReport(sp, rep)
 		}
 		so.Passed, so.Failed = rep.Passed, rep.Failed
@@ -517,6 +659,9 @@ func (t *tools) flowTest(ctx context.Context, req *mcp.CallToolRequest, a flowTe
 		passed += rep.Passed
 		failed += rep.Failed
 		out = append(out, so)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no case has that tag or name")
 	}
 	tr.model()
 	return jsonText(struct {
@@ -548,11 +693,15 @@ func (t *tools) flowExamples(a flowExamplesArgs) ([]mcp.Content, error) {
 			if ex.Name != a.Name {
 				continue
 			}
-			fl, tests, err := exampleFiles(ex)
+			files, err := exampleFiles(ex)
 			if err != nil {
 				return nil, err
 			}
-			return text("// " + ex.Flow + "\n" + fl + "\n// " + ex.Tests + "\n" + tests), nil
+			var b strings.Builder
+			for _, f := range files {
+				fmt.Fprintf(&b, "// %s\n%s\n", f.name, f.text)
+			}
+			return text(b.String()), nil
 		}
 		return nil, fmt.Errorf("no example %q; flow_examples without a name lists them", a.Name)
 	}
@@ -563,24 +712,32 @@ func (t *tools) flowExamples(a flowExamplesArgs) ([]mcp.Content, error) {
 	return jsonText(list)
 }
 
-// exampleFiles are an example's flow and test set, as written.
-func exampleFiles(ex flow.Example) (string, string, error) {
-	dir, err := os.MkdirTemp("", "dcide-example-*")
+type exampleFile struct{ name, text string }
+
+// exampleFiles are an example's flow, the flows it runs, and its test set,
+// as written.
+func exampleFiles(ex flow.Example) ([]exampleFile, error) {
+	efs := flow.ExamplesFS()
+	names := []string{ex.Flow}
+	des, err := fs.ReadDir(efs, ex.Name)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	p, err := flow.CopyExample(ex.Name, dir, true)
-	if err != nil {
-		return "", "", err
+	for _, d := range des {
+		if strings.HasSuffix(d.Name(), ".flow.json") && d.Name() != ex.Flow {
+			names = append(names, d.Name())
+		}
 	}
-	fl, err := os.ReadFile(p)
-	if err != nil {
-		return "", "", err
+	var out []exampleFile
+	for _, n := range append(names, ex.Tests) {
+		b, err := fs.ReadFile(efs, path.Join(ex.Name, n))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, exampleFile{n, string(b)})
 	}
-	tests, err := os.ReadFile(filepath.Join(filepath.Dir(p), ex.Tests))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", "", err
-	}
-	return string(fl), string(tests), nil
+	return out, nil
 }

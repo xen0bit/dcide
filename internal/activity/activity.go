@@ -438,13 +438,26 @@ func redactSteps(ss []flow.Step) []flow.Step {
 	return out
 }
 
-// bareStep is a step without its sub-flows' inputs, which are the run's
-// own; and, with paths, without where the sub-flows' files are.
+// bareStep is a step without the inputs of the runs in it, which are the
+// run's own; and, with paths, without where their flows' files are.
 func bareStep(s flow.Step, paths bool) flow.Step {
-	if s.Sub == nil {
-		return s
+	if s.Sub != nil {
+		s.Sub = bareRun(s.Sub, paths)
 	}
-	sub := *s.Sub
+	if s.Runs != nil {
+		s.Runs = slices.Clone(s.Runs)
+		for i, r := range s.Runs {
+			s.Runs[i] = bareRun(r, paths)
+		}
+	}
+	return s
+}
+
+func bareRun(r *flow.Run, paths bool) *flow.Run {
+	if r == nil {
+		return nil
+	}
+	sub := *r
 	sub.Inputs = nil
 	if paths {
 		sub.Path = base(sub.Path)
@@ -453,6 +466,5 @@ func bareStep(s flow.Step, paths bool) flow.Step {
 	for i := range sub.Steps {
 		sub.Steps[i] = bareStep(sub.Steps[i], paths)
 	}
-	s.Sub = &sub
-	return s
+	return &sub
 }
