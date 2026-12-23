@@ -52,7 +52,7 @@ A flow is a series of questions in which each answer picks the next node, and th
 3. Write `NAME.tests.json`: inputs, each with the ending it should reach, and `assert` expressions for what it should have found. Give a node's `answers` to test the logic without the model. Run `flow_test` after every change to the flow. It reports which cases broke and which got fixed since the last run.
 4. Keep what is worth keeping. A flow given as `flow_json` is gone once the model is unloaded, so save it as `NAME.flow.json`, with its tests beside it, and run it by path from then on.
 
-To ask the same of every file in a folder, or of every part of a long file, and then merge, check and report what was found, use one flow with `each` nodes rather than many runs: read `guide` with `{"section": "collections"}`, and start from the `review-code` example. `flow_run` with `out_dir` writes its report; with `resume` it goes on from a run that failed or was stopped.
+To ask the same of every file in a folder, or of every part of a long file, and then merge, check and report what was found, use one flow with `each` nodes rather than many runs: read `guide` with `{"section": "collections"}`, and start from the `review-code` example. To review a repository, give `flow_run` its folder in `files` (`include` and `exclude` narrow it; the flow's own `files` patterns say what it reads), and start from `review-repo`. Read `warnings` in what comes back: it says how many items failed. `flow_run` with `out_dir` writes its report; with `resume` it goes on from a run that failed or was stopped.
 
 ## The user can watch
 
