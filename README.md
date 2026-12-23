@@ -516,11 +516,12 @@ the sender want money back? A **flow** is such questions drawn as a graph.
 inputs; their **branches** test the answers ("topic is billing", "total is
 above 100", "where is not found") and go to the next node; **End** nodes say
 how the run ended. **Rule** nodes branch on answers already given, **Set**
-nodes keep counts and flags in variables, and **Sub-flow** nodes run another
-flow file. A flow is a JSON file, `NAME.flow.json`.
+nodes keep counts and flags in variables, **Sub-flow** nodes run another
+flow file, and **Each** nodes run one over every file, or every finding. A
+flow is a JSON file, `NAME.flow.json`; `dcide flow guide` says how to write one.
 
 ```bash
-dcide flow examples ./examples            # three flows, their inputs and tests
+dcide flow examples ./examples            # four flows, their inputs and tests
 dcide flow run examples/support-triage/support-triage.flow.json \
     examples/support-triage/emails/refund.txt
 dcide flow test examples/support-triage/support-triage.tests.json
@@ -555,6 +556,52 @@ or with another model. `flow check` lists what would stop a flow running,
 `flow show` prints it as an outline, `flow export` as SVG or Graphviz DOT,
 and `flow new` writes a starter. `dcide help flow` lists all of it.
 
+### Over many files, and what is found in them
+
+An **Each** node runs another flow once for each item of a list, and lists
+the results in a variable. The list is the run's files (`inputs`), long
+files in overlapping pieces (`windows(inputs, 150, 20)`), or anything an
+earlier step made, such as its findings:
+
+```json
+{"id": "scan", "kind": "each", "over": "windows(inputs, 150, 20)",
+ "flow": "scan.flow.json", "collect": "raw", "on_error": "skip", "next": "merge"},
+{"id": "merge", "kind": "set",
+ "let": {"unique": "dedupe(vars.raw, \"file\", \"kind\", \"lines\")"}, "next": "verify"},
+{"id": "verify", "kind": "each", "over": "vars.unique", "as": "finding",
+ "flow": "verify.flow.json", "collect": "findings", "next": "route"}
+```
+
+Each run reads its item's file alone, and gives the list its flow's
+`result`: here the file, the line and what is wrong. The `let`, `over`,
+`result` and the rest are expressions
+([expr](https://expr-lang.org), with functions of dcide's for answers and
+findings). They can also be a branch's condition (`{"expr": "..."}`), and a
+question can quote them: `"Can an attacker misuse this code:
+{{vars.finding.text}}"`. A question that is to say `{{` itself writes it
+`{{"{{"}}`.
+
+A flow's `outputs` are files it makes as it ends, a report or JSON, from
+the same expressions; `flow run --out DIR` writes them. dcide fills in what
+you wrote and never writes prose of its own.
+
+```bash
+dcide flow run examples/review-code/review-code.flow.json src/*.c --out review
+dcide flow run review.flow.json --why ...      # why each branch was not taken
+dcide flow test review.tests.json --tag logic  # only the cases tagged so
+```
+
+A long run that fails or is stopped is kept with what it did so far, and
+`flow replay RUN` goes on from there.
+
+A test case can say more than the ending: `assert` lists expressions that
+must be true of the run (`"passes(\"scan\", \"rate\")"`,
+`"overlaps(vars.findings[0], [10, 14])"`), `expect_error` the error it
+should stop with, and `answers` gives nodes' answers in place of the
+model's, so a flow's logic is tested in milliseconds without one.
+`dcide flow guide` covers all of this, and `dcide flow guide schema` prints
+JSON Schemas of flow files and test sets.
+
 The examples run offline, and their tests pass with d1-2B:
 
 - **support-triage** sorts support emails into ignore, escalate, refund,
@@ -563,10 +610,15 @@ The examples run offline, and their tests pass with d1-2B:
   rubric, counting what is missing.
 - **check-receipt** checks expense photos: is it a receipt, is the total
   over $100, and where is it printed.
+- **review-code** reviews source files: it scans each for security holes,
+  merges what it finds, checks every finding again, and writes a report with
+  the lines.
 
 Over HTTP, `dcide serve --http ADDR` runs a flow sent in the request body:
 `POST /v1/flows/run` with `{"flow": {...}, "inputs": [{"text": "..."}]}`
-(pictures as base64 `data`), and returns the run.
+(pictures as base64 `data`), and returns the run. `subflows` has the flows
+it runs, by file name, `vars` its params, and `script` the steps of an
+earlier run to go on from.
 
 ## Agents: dcide over MCP
 
@@ -598,13 +650,14 @@ with the skill alone.
 |---|---|
 | `ask` | questions about `text`, `json`, `files` (paths or globs) or `data` (base64), read together in one pass |
 | `ask_each` | the same questions of many items, files by glob (`photos/**/*.jpg`) or texts, with brief answers; `yes_only` returns just the items that are yes, as `grep -l` does |
-| `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs, and return the path taken and the ending; check one; outline one |
+| `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs, and return the path taken, the ending and the files it makes; go on with a run that stopped (`resume`); check one; outline one |
 | `flow_test` | run test sets, by path or glob, and say what passes, what fails and what changed |
+| `guide` | how to write flows and test sets, a section at a time, with JSON Schemas |
 | `flow_examples` | the built-in flows: listed, read, or copied out |
 | `dcide_status` | what answers, without loading anything: the models, what is downloaded, the loaded model |
 
 The server's instructions and the `dcide://guide` resource spell out every
-question type and the flow format. Paths and globs are relative to the folder
+question type; the `guide` tool has the whole flow format. Paths and globs are relative to the folder
 the agent started the server in, and `**` matches any depth.
 
 Questions go to the loaded model (`dcide load`) when one is running, as it
