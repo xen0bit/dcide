@@ -165,3 +165,70 @@ func TestFlowRunEach(t *testing.T) {
 		t.Errorf("no files: %d %s", r.code, r.stderr)
 	}
 }
+
+// TestFlowEachNode reviews a folder with the example, without the model
+// where a test fixes the answers.
+func TestFlowEachNode(t *testing.T) {
+	t.Setenv("DCIDE_HISTORY", t.TempDir())
+	dir := t.TempDir()
+	if r := runT(t, "", "flow", "examples", dir); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	ex := filepath.Join(dir, "review-code")
+	fp := filepath.Join(ex, "review-code.flow.json")
+	out := filepath.Join(dir, "out")
+	r := runT(t, "", "flow", "run", fp, filepath.Join(ex, "src", "net", "greet.c"), "--no-daemon", "--out", out, "--why")
+	if r.code != 0 || !strings.Contains(r.stdout, "1. ") || !strings.Contains(r.stdout, "greet.c ⇒ ") || !strings.Contains(r.stdout, "raw = [") || !strings.Contains(r.stderr, "report.md") {
+		t.Fatalf("run: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "report.md")); err != nil || !strings.Contains(string(b), "# Code review") {
+		t.Fatalf("%s %v", b, err)
+	}
+	tests := filepath.Join(ex, "review-code.tests.json")
+	r = runT(t, "", "flow", "test", tests, "--tag", "logic", "--no-daemon")
+	if r.code != 0 || !strings.Contains(r.stdout, "1 passed, 0 failed") || r.model.opened.Model != "" {
+		t.Fatalf("test: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	r = runT(t, "", "flow", "test", tests, "--name", "samples", "--no-daemon")
+	if r.code != ExitNo || !strings.Contains(r.stdout, "the samples: not so: ") {
+		t.Fatalf("test: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if r = runT(t, "", "flow", "test", tests, "--tag", "nope"); r.code != ExitError {
+		t.Fatalf("no such tag: %d", r.code)
+	}
+	if r = runT(t, "", "flow", "guide", "tests"); r.code != 0 || !strings.HasPrefix(r.stdout, "# Test sets") {
+		t.Fatalf("guide: %s", r.stdout)
+	}
+	if r = runT(t, "", "flow", "guide", "nope"); r.code != ExitError {
+		t.Fatalf("no such section: %d", r.code)
+	}
+
+	// A params file; a run that fails is kept, and goes on.
+	one := filepath.Join(dir, "one.flow.json")
+	writeFile(t, one, `{"name": "one", "start": "s", "params": ["n"], "nodes": [{"id": "s", "kind": "start", "next": "e"}, {"id": "e", "kind": "end"}]}`)
+	many := filepath.Join(dir, "many.flow.json")
+	flowOf := func(result string) string {
+		return `{"name": "many", "start": "s", "params": ["ns"], "nodes": [{"id": "s", "kind": "start", "next": "a"},
+			{"id": "a", "kind": "each", "over": "vars.ns", "as": "n", "flow": "one.flow.json", "next": "b"},
+			{"id": "b", "kind": "set", "let": {"x": "` + result + `"}, "next": "e"}, {"id": "e", "kind": "end"}]}`
+	}
+	writeFile(t, many, flowOf("len(vars.ns)"))
+	r = runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--var", "ns=[1, 2, 3]")
+	if r.code != 0 || !strings.Contains(r.stdout, "x = 3") {
+		t.Fatalf("params: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if r = runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--var", "ns"); r.code != ExitError {
+		t.Fatalf("--var without a value: %d", r.code)
+	}
+	writeFile(t, one, `{"name": "one", "start": "s", "params": ["n"], "max_steps": 1, "nodes": [{"id": "s", "kind": "start", "next": "e"}, {"id": "e", "kind": "end"}]}`)
+	r = runT(t, "", "flow", "run", many, "--state", "x", "--no-daemon", "--var", "ns=[1, 2, 3]")
+	_, id, ok := strings.Cut(r.stderr, "dcide flow replay ")
+	id, _, _ = strings.Cut(id, " ")
+	if r.code == 0 || !ok {
+		t.Fatalf("a run that fails: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	writeFile(t, one, `{"name": "one", "start": "s", "params": ["n"], "nodes": [{"id": "s", "kind": "start", "next": "e"}, {"id": "e", "kind": "end"}]}`)
+	if r = runT(t, "", "flow", "replay", id); r.code != 0 || !strings.Contains(r.stdout, "x = 3") {
+		t.Fatalf("going on: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+}
