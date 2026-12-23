@@ -1,0 +1,42 @@
+{
+  "flow": "review-code.flow.json",
+  "cases": [
+    {
+      "name": "the samples",
+      "inputs": [{"path": "src/net/greet.c"}, {"path": "src/util/area.py"}, {"path": "src/util/ping.py"}],
+      "expect": "blocked",
+      "assert": [
+        "any(vars.findings, .file endsWith \"greet.c\" and overlaps(#, [11, 11]))",
+        "any(vars.findings, .file endsWith \"ping.py\" and .kind == \"injection\")",
+        "none(vars.findings, .file endsWith \"area.py\")"
+      ]
+    },
+    {
+      "name": "nothing wrong",
+      "inputs": [{"path": "src/util/area.py"}],
+      "expect": "clean",
+      "assert": ["runs(\"scan\")[0].ending == \"clean\""]
+    },
+    {
+      "name": "one dismissed, one unsure",
+      "tags": ["logic"],
+      "inputs": [{"path": "src/net/greet.c"}, {"path": "src/util/ping.py"}],
+      "answers": {
+        "scan/look": [
+          {"defect": 0.8, "kind": "overflow", "line": {"text": "strcpy", "lines": [11, 11]}},
+          {"defect": 0.6, "kind": "injection", "line": {"text": "os.system", "lines": [7, 7]}}
+        ],
+        "verify/check": [
+          {"reachable": true, "guarded": 0.9, "fix": "limit the length"},
+          {"reachable": 0.4, "guarded": 0.3, "fix": "pass arguments as a list"}
+        ]
+      },
+      "expect": "needs-review",
+      "assert": [
+        "len(vars.unique) == 2 and len(vars.findings) == 1",
+        "vars.findings[0].verdict == \"unsure\" and vars.findings[0].severity == \"low\"",
+        "outputs[\"report.md\"] contains \"ping.py:7: injection (unsure, low)\""
+      ]
+    }
+  ]
+}

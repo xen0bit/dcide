@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,18 @@ import (
 //     number read or estimated, the count of boxes, a box's found
 //     probability, or a variable's number.
 //   - Found: a read (text, number, date) or a box was found, or not.
+//   - Answered: what is tested is there, or not: a question that was
+//     asked, a variable that is set. Ref can also be a node, which the run
+//     passed through or not.
+//
+// Any other condition on something that is not there fails, so with Not it
+// holds: "not (dedup.same is yes)" of a node that never ran does.
+//
+// A choice is the option Is names when that is the likeliest, however
+// unlikely; with Above too, only when it is that probable.
+//
+// Expr is a condition of its own: an expression, which holds when it is
+// true. It takes no Ref.
 //
 // A condition with none of them holds for an answer of yes, a choice
 // made, a read found, and a variable that is set and not false, 0 or "".
@@ -38,12 +51,21 @@ type Cond struct {
 	Below *float64 `json:"below,omitempty"`
 	Found *bool    `json:"found,omitempty"`
 	Not   bool     `json:"not,omitempty"`
+
+	Answered *bool  `json:"answered,omitempty"`
+	Expr     string `json:"expr,omitempty"`
 }
 
 func num(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
 
 // String is the condition as words: "spam is yes", "total above 100".
 func (c Cond) String() string {
+	if c.Expr != "" {
+		if c.Not {
+			return "not (" + c.Expr + ")"
+		}
+		return c.Expr
+	}
 	var parts []string
 	if c.Is != "" {
 		parts = append(parts, "is "+c.Is)
@@ -59,6 +81,13 @@ func (c Cond) String() string {
 			parts = append(parts, "found")
 		} else {
 			parts = append(parts, "not found")
+		}
+	}
+	if c.Answered != nil {
+		if *c.Answered {
+			parts = append(parts, "answered")
+		} else {
+			parts = append(parts, "not answered")
 		}
 	}
 	s := c.Ref
@@ -82,6 +111,18 @@ func splitRef(ref string) (node, name string) {
 
 // checkCond says what is wrong with a condition of node n, or "".
 func checkCond(f *Flow, n Node, c Cond, asked map[string][]QuestionType) string {
+	if c.Expr != "" {
+		if c.Ref != "" || c.Is != "" || c.Above != nil || c.Below != nil || c.Found != nil || c.Answered != nil {
+			return "a condition with an expr has nothing else but not"
+		}
+		return "" // checkExprs checks it
+	}
+	if c.Answered != nil && !*c.Answered && (c.Is != "" || c.Above != nil || c.Below != nil || c.Found != nil) {
+		return fmt.Sprintf("%s: what was not answered has no value to test", c.Ref)
+	}
+	if c.testsNode(f, n) {
+		return ""
+	}
 	if strings.TrimSpace(c.Ref) == "" {
 		return "a condition names what it tests"
 	}
@@ -102,6 +143,18 @@ func checkCond(f *Flow, n Node, c Cond, asked map[string][]QuestionType) string 
 			return fmt.Sprintf("%s: no node %q", c.Ref, node)
 		}
 		owner = *o
+	}
+	if owner.Kind == KindEach {
+		if slices.Contains(eachAnswers, name) && name != "endings" && name != "errors" {
+			return ""
+		}
+		return fmt.Sprintf("%s: %s is an each node, whose answers to test are count, failed and collected", c.Ref, owner.ID)
+	}
+	if owner.Kind == KindFlow {
+		if validVar(name) {
+			return "" // a variable of the sub-flow's, or its result
+		}
+		return fmt.Sprintf("%s: %q is not a variable of the sub-flow's", c.Ref, name)
 	}
 	if owner.Kind != KindAsk {
 		if node == "" {
@@ -142,6 +195,13 @@ func containsFold(xs []string, s string) bool {
 type facts struct {
 	answers map[string]map[string]any
 	vars    map[string]any
+	// path are the nodes passed, inputs the run's as expressions see them,
+	// and ending how it ended, once it has.
+	path   []string
+	inputs []any
+	ending string
+	// more is what a test's assertions can name besides.
+	more map[string]any
 }
 
 // lookup is what a condition of node at tests.
@@ -174,6 +234,14 @@ func (c Cond) holds(k facts, at string) (bool, float64) {
 
 // test is the condition, without Not, on a value (ok false: there is none).
 func (c Cond) test(v any, present bool) (bool, float64) {
+	if c.Answered != nil {
+		if present != *c.Answered {
+			return false, -1
+		}
+		if c.Is == "" && c.Above == nil && c.Below == nil && c.Found == nil {
+			return true, -1
+		}
+	}
 	if !present {
 		return c.Found != nil && !*c.Found, -1
 	}
@@ -385,4 +453,158 @@ func toNum(v any) (float64, bool) {
 		return f, err == nil
 	}
 	return 0, false
+}
+
+// testsNode reports whether c tests that a node ran, rather than an answer.
+func (c Cond) testsNode(f *Flow, n Node) bool {
+	if c.Answered == nil || strings.Contains(c.Ref, ".") || f.Node(c.Ref) == nil {
+		return false
+	}
+	return !slices.ContainsFunc(n.QuestionTypes(), func(q QuestionType) bool { return q.Name == c.Ref })
+}
+
+// evalCond is whether c holds for node at, the probability behind it (-1
+// for none), and, when it does not, what there was instead.
+func (e *evaluator) evalCond(c Cond, k facts, at string) (bool, float64, string, error) {
+	if c.Expr != "" {
+		v, err := e.eval(c.Expr, k, nil)
+		if err != nil {
+			return false, -1, "", err
+		}
+		ok, isBool := v.(bool)
+		if !isBool {
+			return false, -1, "", fmt.Errorf("%s: a condition is true or false, not %s", clipText(c.Expr, 80), clipText(orNil(v), 40))
+		}
+		return ok != c.Not, -1, exprValues(e, c.Expr, k), nil
+	}
+	v, present := k.lookup(at, c.Ref)
+	if !present && c.Answered != nil && !strings.Contains(c.Ref, ".") && slices.Contains(k.path, c.Ref) {
+		present = true // the node itself
+	}
+	ok, p := c.test(v, present)
+	if c.Not {
+		ok = !ok
+		if p >= 0 {
+			p = 1 - p
+		}
+	}
+	return ok, p, describe(v, present, c.Is), nil
+}
+
+func orNil(v any) string {
+	if v == nil {
+		return "nil"
+	}
+	return show(v)
+}
+
+// exprValues are what the things src names were: "vars.n = 3, ...".
+func exprValues(e *evaluator, src string, k facts) string {
+	refs, err := exprRefs(src)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, r := range refs {
+		s := "not passed"
+		text := r.text
+		if r.root == "visited" {
+			if slices.Contains(k.path, r.names[0]) {
+				s = "passed"
+			}
+		} else {
+			v := k.env()[r.root]
+			there := true
+			for _, n := range r.names {
+				switch m := v.(type) {
+				case map[string]any:
+					v, there = m[n]
+				default:
+					v, there = nil, false
+				}
+			}
+			if s = describe(v, there, ""); !there && r.root == "vars" {
+				s = "not set"
+			}
+		}
+		if p := text + ": " + s; !slices.Contains(parts, p) {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// describe is a value in a few words, for saying why a test failed.
+func describe(v any, present bool, opt string) string {
+	if !present {
+		return "never answered"
+	}
+	a, ok := v.(map[string]any)
+	if !ok || a["type"] == nil {
+		return clipText(orNil(v), 80)
+	}
+	pct := func(p float64) string { return strconv.FormatFloat(math.Round(p*100)/100, 'g', -1, 64) }
+	switch a["type"] {
+	case prompt.Noul:
+		p, _ := toNum(a["noul"])
+		if p >= 0.5 {
+			return "yes at " + pct(p)
+		}
+		return "no, yes at " + pct(p)
+	case prompt.Choice:
+		s := show(a["choice"])
+		if c, ok := a["choices"]; ok {
+			s = show(c)
+		} else if p, ok := toNum(a["confidence"]); ok {
+			s += " at " + pct(p)
+		}
+		if p, ok := prob(v, opt); opt != "" && ok && !strings.EqualFold(opt, show(a["choice"])) {
+			s += ", " + opt + " at " + pct(p)
+		}
+		return s
+	case prompt.Score:
+		s, _ := toNum(a["score"])
+		return show(plainAnswer(v)) + " (level " + pct(s) + ")"
+	case prompt.Box, prompt.Boxes:
+		if n, ok := a["boxes"].([]any); ok {
+			return strconv.Itoa(len(n)) + " found"
+		}
+	default:
+		if x := plainAnswer(v); x != nil {
+			return clipText(show(x), 80)
+		}
+	}
+	if a["box"] != nil {
+		return "found"
+	}
+	f, _ := toNum(a["found"])
+	return "not found, " + pct(f) + " likely there"
+}
+
+// plainAnswer is an answer's value without how likely it is.
+func plainAnswer(v any) any {
+	a, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	typ, _ := a["type"].(string)
+	switch typ {
+	case "":
+		return v
+	case prompt.Noul:
+		p, _ := toNum(a["noul"])
+		return p >= 0.5
+	case prompt.Choice:
+		if c, ok := a["choices"]; ok {
+			return c
+		}
+		return a["choice"]
+	case prompt.Score:
+		s, _ := toNum(a["score"])
+		if legend, ok := a["legend"].(map[string]any); ok {
+			return legend[strconv.Itoa(int(math.Round(s)))]
+		}
+		return s
+	}
+	return a[typ]
 }

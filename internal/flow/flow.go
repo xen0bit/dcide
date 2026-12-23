@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,19 +32,21 @@ const (
 	KindRule  = "rule"
 	KindSet   = "set"
 	KindFlow  = "flow"
+	KindEach  = "each"
 	KindEnd   = "end"
 )
 
 // Kinds are the node kinds, in the order a palette shows them.
-var Kinds = []string{KindStart, KindAsk, KindRule, KindSet, KindFlow, KindEnd}
+var Kinds = []string{KindStart, KindAsk, KindRule, KindSet, KindFlow, KindEach, KindEnd}
 
 // KindHelp says what each kind of node does.
 var KindHelp = map[string]string{
 	KindStart: "where a run begins",
 	KindAsk:   "asks the model typed questions about the inputs, as the Ask tab does, and branches on the answers",
 	KindRule:  "branches on answers so far and variables, without asking the model",
-	KindSet:   "sets variables, or adds to them: counters, scores, flags",
+	KindSet:   "sets variables, adds to them, or computes them: counters, scores, flags, lists",
 	KindFlow:  "runs another flow file on the same inputs and branches on how it ended",
+	KindEach:  "runs another flow file once for each file, or each item of a list, and collects what the runs give",
 	KindEnd:   "ends the run with an ending, such as approve or escalate",
 }
 
@@ -62,6 +65,48 @@ type Flow struct {
 	// Inputs are sample inputs to try the flow on, as a test case's are:
 	// paths relative to the flow file, or text.
 	Inputs []Input `json:"inputs,omitempty"`
+
+	// Params are the variables a run is given when it begins: by the node
+	// that runs this flow as a sub-flow, a test case, or --var.
+	Params []string `json:"params,omitempty"`
+	// Result is an expression, worked out as a run ends: what an each node
+	// collects from it, and a sub-flow node's answer "result".
+	Result string `json:"result,omitempty"`
+	// Outputs are the files a run makes as it ends, by name: a report.
+	Outputs map[string]Output `json:"outputs,omitempty"`
+}
+
+// Output is a file a run makes: a template filled in, or an expression's
+// value as JSON.
+type Output struct {
+	Template Lines  `json:"template,omitempty"`
+	Value    string `json:"value,omitempty"`
+}
+
+// Lines is text that a flow file can hold as a list of its lines.
+type Lines string
+
+// UnmarshalJSON reads text, or a list of lines.
+func (l *Lines) UnmarshalJSON(b []byte) error {
+	var lines []string
+	if json.Unmarshal(b, &lines) == nil {
+		*l = Lines(strings.Join(lines, "\n"))
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New("a template is text, or a list of lines")
+	}
+	*l = Lines(s)
+	return nil
+}
+
+// MarshalJSON writes one line as text, and more as a list.
+func (l Lines) MarshalJSON() ([]byte, error) {
+	if s := string(l); !strings.Contains(s, "\n") {
+		return json.Marshal(s)
+	}
+	return json.Marshal(strings.Split(string(l), "\n"))
 }
 
 // Node is one node of a flow.
@@ -87,16 +132,57 @@ type Node struct {
 	Branches []Branch `json:"branches,omitempty"`
 	Next     string   `json:"next,omitempty"`
 
+	// Let gives variables what expressions work out, once the node has
+	// done its own work and before its branches are tried: an ask node's
+	// can use its answers. None of a node's sees another's.
+	Let map[string]string `json:"let,omitempty"`
+
 	// Set gives variables values; Add adds numbers to them.
 	Set map[string]any     `json:"set,omitempty"`
 	Add map[string]float64 `json:"add,omitempty"`
 
-	// Flow is a sub-flow node's flow file, relative to this one.
+	// Flow is a sub-flow or each node's flow file, relative to this one.
 	Flow string `json:"flow,omitempty"`
+	// With gives the sub-flow's params values: expressions.
+	With map[string]string `json:"with,omitempty"`
+
+	// Over is what an each node runs its flow over: an expression that
+	// gives a list. inputs is the run's files; an item with a file is run
+	// on that file alone (its window of lines, when it has one), any other
+	// on every input.
+	Over string `json:"over,omitempty"`
+	// As is the param an item is given as (default "item").
+	As string `json:"as,omitempty"`
+	// Collect is the variable the runs' results are listed in. A run that
+	// results in a list adds its items, and one in nil nothing.
+	Collect string `json:"collect,omitempty"`
+	// OnError is what a run that fails does: OnErrorFail (the default),
+	// OnErrorSkip or OnErrorCollect.
+	OnError string `json:"on_error,omitempty"`
 
 	// Ending is how a run that ends at an end node ended (its id when "").
 	Ending string `json:"ending,omitempty"`
 }
+
+// What an each node does when one of its runs fails: stop there with the
+// error; go on without it; or go on, with {"item", "error"} collected.
+// Skipped or collected, the node's answers count and list the failures.
+const (
+	OnErrorFail    = "fail"
+	OnErrorSkip    = "skip"
+	OnErrorCollect = "collect"
+)
+
+// AsName is the param an each node's item is given as.
+func (n Node) AsName() string {
+	if n.As != "" {
+		return n.As
+	}
+	return "item"
+}
+
+// RunsFlow reports whether nodes of a kind run another flow file.
+func RunsFlow(kind string) bool { return kind == KindFlow || kind == KindEach }
 
 // Branch is a way out of a node: To, when every condition holds.
 type Branch struct {
@@ -134,7 +220,7 @@ func (n Node) EndingName() string {
 
 // Branches reports whether nodes of a kind take branches.
 func Branches(kind string) bool {
-	return kind == KindAsk || kind == KindRule || kind == KindFlow
+	return kind == KindAsk || kind == KindRule || RunsFlow(kind)
 }
 
 // Port is one way out of a node: branch i, or Next as PortNext.
@@ -315,6 +401,8 @@ func (f *Flow) Check() []Issue {
 			asked[n.ID] = n.QuestionTypes()
 		}
 	}
+	vars := f.VarNames()
+	f.checkExprs(asked, vars, bad)
 	for _, n := range f.Nodes {
 		for _, p := range n.Ports() {
 			if p.To != "" && f.Node(p.To) == nil {
@@ -332,7 +420,7 @@ func (f *Flow) Check() []Issue {
 			if n.Next == "" {
 				bad(n.ID, "connect it to the node that runs next")
 			}
-			if n.Kind == KindSet && len(n.Set)+len(n.Add) == 0 {
+			if n.Kind == KindSet && len(n.Set)+len(n.Add)+len(n.Let) == 0 {
 				warn(n.ID, "it sets nothing")
 			}
 			for name := range n.Set {
@@ -357,9 +445,23 @@ func (f *Flow) Check() []Issue {
 					warn(n.ID, "it reads an input named %q, which the flow's sample inputs do not have", in)
 				}
 			}
-		case KindFlow:
+		case KindFlow, KindEach:
 			if strings.TrimSpace(n.Flow) == "" {
 				bad(n.ID, "pick the flow file it runs")
+			}
+			if n.Kind == KindEach {
+				if strings.TrimSpace(n.Over) == "" {
+					bad(n.ID, "say what it runs over: inputs, for the run's files, or a list such as vars.findings")
+				}
+				if !validVar(n.AsName()) {
+					bad(n.ID, "%q is not a variable name: a word of letters, digits and _", n.As)
+				}
+				if n.Collect != "" && !validVar(n.Collect) {
+					bad(n.ID, "%q is not a variable name: a word of letters, digits and _", n.Collect)
+				}
+				if !slices.Contains([]string{"", OnErrorFail, OnErrorSkip, OnErrorCollect}, n.OnError) {
+					bad(n.ID, "on_error is fail, skip or collect, not %q", n.OnError)
+				}
 			}
 		case KindEnd:
 			if len(n.Branches) > 0 || n.Next != "" {
@@ -380,6 +482,10 @@ func (f *Flow) Check() []Issue {
 				for _, c := range b.When {
 					if msg := checkCond(f, n, c, asked); msg != "" {
 						bad(n.ID, "branch %d: %s", i+1, msg)
+						continue
+					}
+					for _, msg := range warnCond(f, n, b, c, asked, vars) {
+						warn(n.ID, "branch %d: %s", i+1, msg)
 					}
 				}
 			}
@@ -609,6 +715,8 @@ func (f *Flow) Rename(from, to string) error {
 				c := &b.When[k]
 				if node, rest, ok := strings.Cut(c.Ref, "."); ok && node == from {
 					c.Ref = to + "." + rest
+				} else if c.Answered != nil && !ok && c.Ref == from {
+					c.Ref = to
 				}
 			}
 		}
@@ -616,6 +724,7 @@ func (f *Flow) Rename(from, to string) error {
 	if f.Start == from {
 		f.Start = to
 	}
+	f.renameExprs(from, to)
 	return nil
 }
 

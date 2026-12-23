@@ -1,0 +1,119 @@
+{
+  "name": "review-code",
+  "summary": "Reviews source files: scans each for security holes, merges what it finds, checks every finding again, and writes a report.",
+  "start": "start",
+  "outputs": {
+    "findings.json": {"value": "vars.findings"},
+    "report.md": {
+      "template": [
+        "# Code review: {{ending}}",
+        "",
+        "{{len(inputs)}} files, {{len(vars.raw)}} places flagged, {{len(vars.findings)}} findings.",
+        "{{if answers.scan.failed > 0}}",
+        "{{answers.scan.failed}} could not be read.",
+        "{{end}}",
+        "{{for f in vars.findings}}",
+        "",
+        "## {{f.file}}:{{f.lines[0]}}: {{f.kind}} ({{f.verdict}}, {{f.severity}})",
+        "",
+        "```",
+        "{{snippet(f.file, f.lines, 1)}}",
+        "```",
+        "",
+        "Suggested: {{f.fix}}. Confidence {{fixed(f.confidence, 2)}}.",
+        "{{end}}",
+        ""
+      ]
+    }
+  },
+  "inputs": [
+    {"path": "src/net/greet.c"},
+    {"path": "src/util/area.py"},
+    {"path": "src/util/ping.py"}
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 160,
+      "next": "scan"
+    },
+    {
+      "id": "scan",
+      "kind": "each",
+      "title": "Scan every file",
+      "x": 270,
+      "y": 150,
+      "flow": "scan.flow.json",
+      "over": "windows(inputs, 150, 20)",
+      "collect": "raw",
+      "on_error": "skip",
+      "next": "merge"
+    },
+    {
+      "id": "merge",
+      "kind": "set",
+      "title": "Merge repeats",
+      "x": 510,
+      "y": 150,
+      "let": {
+        "unique": "dedupe(sortBy(vars.raw, .confidence, \"desc\"), \"file\", \"kind\", \"lines\")"
+      },
+      "next": "verify"
+    },
+    {
+      "id": "verify",
+      "kind": "each",
+      "title": "Check each finding",
+      "x": 750,
+      "y": 150,
+      "flow": "verify.flow.json",
+      "over": "vars.unique",
+      "as": "finding",
+      "collect": "checked",
+      "next": "rate"
+    },
+    {
+      "id": "rate",
+      "kind": "set",
+      "title": "Keep what stands",
+      "x": 990,
+      "y": 150,
+      "let": {
+        "findings": "sortBy(filter(vars.checked, .verdict != \"dismissed\"), .file)"
+      },
+      "next": "route"
+    },
+    {
+      "id": "route",
+      "kind": "rule",
+      "title": "How bad is it?",
+      "x": 1230,
+      "y": 140,
+      "branches": [
+        {"when": [{"expr": "any(vars.findings, .verdict == \"confirmed\" and .severity == \"high\")"}], "to": "blocked"},
+        {"when": [{"expr": "len(vars.findings) > 0"}], "to": "needs-review"}
+      ],
+      "next": "clean"
+    },
+    {
+      "id": "blocked",
+      "kind": "end",
+      "x": 1470,
+      "y": 40
+    },
+    {
+      "id": "needs-review",
+      "kind": "end",
+      "x": 1470,
+      "y": 160
+    },
+    {
+      "id": "clean",
+      "kind": "end",
+      "x": 1470,
+      "y": 280
+    }
+  ]
+}

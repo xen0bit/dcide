@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,9 @@ type Input struct {
 	// Item says this is the file a run over each file is about, which ask
 	// nodes can also name as ItemName.
 	Item bool `json:"item,omitempty"`
+	// Window is the lines of a text that are read, from and to, counted
+	// from 1: an each node's run over part of a file.
+	Window *[2]int `json:"window,omitempty"`
 }
 
 // Label is the input's name.
@@ -81,7 +85,10 @@ type Step struct {
 	// Answers are an ask node's answers, by question, in order; a sub-flow
 	// node's are its ending and variables.
 	Answers json.RawMessage `json:"answers,omitempty"`
-	// Set are the variables a set node changed, with their new values.
+	// Questions are what an ask node asked, when its questions have
+	// templates in them: filled in.
+	Questions json.RawMessage `json:"questions,omitempty"`
+	// Set are the variables the node changed, with their new values.
 	Set map[string]any `json:"set,omitempty"`
 	// Took is the label of the branch taken ("otherwise" or "next" for
 	// Next), and Next the node it went to.
@@ -92,8 +99,15 @@ type Step struct {
 	Prob *float64 `json:"prob,omitempty"`
 	// Ending is an end node's.
 	Ending string `json:"ending,omitempty"`
-	// Sub is a sub-flow node's run.
-	Sub *Run `json:"sub,omitempty"`
+	// Missed are the branches tried before the one taken, and the
+	// condition each failed on.
+	Missed []Miss `json:"missed,omitempty"`
+	// Sub is a sub-flow node's run, and Runs an each node's.
+	Sub  *Run   `json:"sub,omitempty"`
+	Runs []*Run `json:"runs,omitempty"`
+	// Error is why a step that runs flows did not finish: Sub and Runs are
+	// then as far as it got, and replaying the run goes on from there.
+	Error string `json:"error,omitempty"`
 
 	Tokens  int     `json:"tokens,omitempty"`
 	Seconds float64 `json:"seconds,omitempty"`
@@ -101,6 +115,17 @@ type Step struct {
 	// ones were changed by hand before a fork.
 	Replayed bool `json:"replayed,omitempty"`
 	Edited   bool `json:"edited,omitempty"`
+	// Fixed answers were given by a test case.
+	Fixed bool `json:"fixed,omitempty"`
+}
+
+// Miss is a branch that was not taken: the condition that failed, and what
+// there was instead.
+type Miss struct {
+	Branch int    `json:"branch"`
+	To     string `json:"to"`
+	Cond   string `json:"when"`
+	Got    string `json:"got"`
 }
 
 // AnswerMap is the step's answers, decoded.
@@ -143,7 +168,7 @@ type Run struct {
 	Name string `json:"name"`
 	Path string `json:"path,omitempty"`
 	// Flow is the flow as it ran.
-	Flow    *Flow          `json:"flow"`
+	Flow    *Flow          `json:"flow,omitempty"`
 	Inputs  []Input        `json:"inputs"`
 	Model   string         `json:"model,omitempty"`
 	Started time.Time      `json:"started"`
@@ -151,8 +176,19 @@ type Run struct {
 	Steps   []Step         `json:"steps"`
 	Ending  string         `json:"ending,omitempty"`
 	Vars    map[string]any `json:"vars,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	Stopped bool           `json:"stopped,omitempty"`
+	// Base is the folder its files are named from, as Runner.Base was: a
+	// replay names them the same.
+	Base string `json:"base,omitempty"`
+	// Given are the variables the run began with.
+	Given map[string]any `json:"given,omitempty"`
+	// Item is what an each node made this run over.
+	Item any `json:"item,omitempty"`
+	// Result is what the flow's result expression gave, and Outputs the
+	// files it made, by name.
+	Result  any               `json:"result,omitempty"`
+	Outputs map[string]string `json:"outputs,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	Stopped bool              `json:"stopped,omitempty"`
 	// Parent is the run this one was forked or replayed from, at step
 	// ForkStep (counted from 1).
 	Parent   string `json:"parent,omitempty"`
@@ -191,13 +227,19 @@ func (r *Run) Tokens() int {
 		if s.Sub != nil {
 			n += s.Sub.Tokens()
 		}
+		for _, sub := range s.Runs {
+			n += sub.Tokens()
+		}
 	}
 	return n
 }
 
 // Request is what an ask node asks: its questions about its inputs.
 type Request struct {
-	Node      string
+	Node string
+	// At is where the node is: its id, after those of the nodes that run
+	// the flow it is in ("review/scan").
+	At        string
 	Questions []prompt.Named
 	// Schema is the questions as written, which a daemon is sent.
 	Schema  []byte
@@ -216,7 +258,24 @@ type Runner struct {
 	// the run passes the same nodes in the same order: how a run is
 	// replayed or forked. Once the run leaves the script it asks.
 	Script []Step
-	// OnStep is called with each step as it is taken.
+	// Vars are variables the run begins with: its flow's params.
+	Vars map[string]any
+	// Fixed answers are used instead of asking, by where the node is
+	// ("scan", or "review/scan" in the flow that node review runs): an
+	// object of question to answer, or a list of them, a time it is asked.
+	Fixed map[string]any
+	// Base is the folder that files are named from in expressions and
+	// findings; one outside it is named from the folder all share.
+	Base string
+	// Input is how inputs are read when expressions look at their text.
+	Input input.Options
+	// MaxItems bounds what an each node runs over (0: no bound).
+	MaxItems int
+	// OnCheckpoint is called now and then during a long each node, with
+	// the run so far, to be kept in case the program ends.
+	OnCheckpoint func(*Run)
+	// OnStep is called with each step as it is taken, a sub-flow's too; the
+	// steps of an each node's runs come with its own.
 	OnStep func(Step)
 	// OnOwnStep is OnStep for the flow's own steps alone: a sub-flow's come
 	// with the step that ran it.
@@ -236,13 +295,21 @@ func NewID(t time.Time) string {
 // folder relative sub-flow paths are read from. The run is returned
 // whether it ended, failed or was stopped.
 func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) *Run {
-	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Clone(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}}
-	k := facts{answers: map[string]map[string]any{}, vars: run.Vars}
-	script := r.Script
+	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Clone(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}, Given: r.Vars, Base: r.Base}
 	// Each input is read once a run, however many nodes ask about it.
 	ctx, done := engine.WithReadCache(ctx)
 	defer done()
-	err := r.walk(ctx, f, path, inputs, run, k, &script, 0)
+	w := &walker{r: r, ctx: ctx, e: newEvaluator(ctx), texts: map[string]*inputText{}, flows: map[string]*Flow{}, asked: map[string]int{}, top: run, saved: time.Now()}
+	err := f.Err()
+	if err == nil {
+		var given any
+		if given, err = jsonValue(r.Vars); err == nil {
+			if m, ok := given.(map[string]any); ok {
+				maps.Copy(run.Vars, m)
+			}
+			err = w.walk(ctx, w.frame(f, path, inputs, run, append([]Step(nil), r.Script...), nil))
+		}
+	}
 	run.Seconds = time.Since(run.Started).Seconds()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -259,10 +326,57 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 // maxDepth bounds sub-flows running sub-flows.
 const maxDepth = 8
 
-func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input, run *Run, k facts, script *[]Step, depth int) error {
-	if err := f.Err(); err != nil {
-		return err
+// checkpointEvery is how often a long run is handed to OnCheckpoint.
+const checkpointEvery = 10 * time.Second
+
+// Stops is an error of an ask that ends the run, whatever an each node
+// does with the runs that fail.
+type Stops interface{ StopsRun() }
+
+func stopsRun(err error) bool {
+	var s Stops
+	return errors.As(err, &s)
+}
+
+// walker runs one run, its sub-flows' too.
+type walker struct {
+	r     *Runner
+	ctx   context.Context
+	e     *evaluator
+	texts map[string]*inputText
+	flows map[string]*Flow // read, checked, by path
+	asked map[string]int   // asks answered with fixed answers, by place
+	top   *Run
+	saved time.Time
+}
+
+// frame is a flow being walked: the run's, or a sub-flow's within it.
+type frame struct {
+	f      *Flow
+	path   string
+	inputs []Input
+	run    *Run
+	k      facts
+	script []Step
+	depth  int
+	// at is where its nodes are: "review/" in the flow that node review
+	// runs, "" in the run's own.
+	at string
+	// each says the frame is inside an each node's run.
+	each bool
+}
+
+func (w *walker) frame(f *Flow, path string, inputs []Input, run *Run, script []Step, in *frame) *frame {
+	fr := &frame{f: f, path: path, inputs: inputs, run: run, script: script}
+	if in != nil {
+		fr.depth, fr.each = in.depth+1, in.each
 	}
+	fr.k = facts{answers: map[string]map[string]any{}, vars: run.Vars, inputs: w.inputRecords(inputs)}
+	return fr
+}
+
+func (w *walker) walk(ctx context.Context, fr *frame) error {
+	f, run, k := fr.f, fr.run, &fr.k
 	limit := f.MaxSteps
 	if limit == 0 {
 		limit = DefaultMaxSteps
@@ -288,13 +402,22 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 		progress.Count(ctx, "step", len(run.Steps), 0, label)
 		// The script's step for this node, while the run follows it.
 		var scripted *Step
-		if len(*script) > 0 {
-			if s := (*script)[0]; s.Node == n.ID {
+		if len(fr.script) > 0 {
+			if s := fr.script[0]; s.Node == n.ID {
 				scripted = &s
-				*script = (*script)[1:]
+				fr.script = fr.script[1:]
 			} else {
-				*script = nil
+				fr.script = nil
 			}
+		}
+		k.path = append(k.path, n.ID)
+		w.focus(fr)
+		// broken records a step that ran flows before it failed, so that
+		// the run can be taken up again from there.
+		broken := func(err error) error {
+			step.Error, step.Seconds = err.Error(), time.Since(began).Seconds()
+			w.record(fr, step)
+			return fmt.Errorf("%s: %w", n.ID, err)
 		}
 		switch n.Kind {
 		case KindStart, KindRule:
@@ -311,77 +434,76 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 			}
 		case KindAsk:
 			if scripted != nil && len(scripted.Answers) > 0 {
-				step.Answers, step.Replayed, step.Edited = scripted.Answers, !scripted.Edited, scripted.Edited
-			} else {
-				res, err := r.ask(progress.Inside(ctx), *n, inputs)
-				if err != nil {
-					return fmt.Errorf("%s: %w", n.ID, err)
-				}
-				step.Tokens = res.InputTokens
-				if step.Answers, err = normalize(res); err != nil {
-					return fmt.Errorf("%s: %w", n.ID, err)
-				}
+				step.Answers, step.Questions, step.Replayed, step.Edited = scripted.Answers, scripted.Questions, !scripted.Edited, scripted.Edited
+			} else if err := w.ask(progress.Inside(ctx), fr, *n, &step); err != nil {
+				return fmt.Errorf("%s: %w", n.ID, err)
 			}
 			k.answers[n.ID] = step.AnswerMap()
 		case KindFlow:
-			if depth >= maxDepth {
-				return fmt.Errorf("%s: sub-flows nest more than %d deep", n.ID, maxDepth)
-			}
-			subPath := n.Flow
-			if !filepath.IsAbs(subPath) && path != "" {
-				subPath = filepath.Join(filepath.Dir(path), subPath)
-			}
-			load := r.Load
-			if load == nil {
-				load = Load
-			}
-			sf, err := load(subPath)
+			sf, path, err := w.load(fr, n)
 			if err != nil {
 				return fmt.Errorf("%s: %w", n.ID, err)
 			}
-			sub := &Run{ID: run.ID + "/" + n.ID, Kind: RunFlow, Name: sf.Name, Path: subPath, Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}}
-			var subScript []Step
-			if scripted != nil && scripted.Sub != nil {
-				subScript = scripted.Sub.Steps
-			}
-			sk := facts{answers: map[string]map[string]any{}, vars: sub.Vars}
-			err = r.walk(progress.Inside(ctx), sf, subPath, inputs, sub, sk, &subScript, depth+1)
-			sub.Seconds = time.Since(sub.Started).Seconds()
+			vars, err := w.with(fr, n)
 			if err != nil {
-				return fmt.Errorf("%s (%s): %w", n.ID, sf.Name, err)
+				return fmt.Errorf("%s: %w", n.ID, err)
 			}
+			var script []Step
+			if scripted != nil && scripted.Sub != nil {
+				script = scripted.Sub.Steps
+			}
+			sub, err := w.sub(progress.Inside(ctx), fr, n, sf, path, run.ID+"/"+n.ID, fr.inputs, vars, script, false)
 			step.Sub = sub
+			if err != nil {
+				return broken(fmt.Errorf("%s: %w", sf.Name, err))
+			}
 			out := map[string]any{"ending": sub.Ending}
+			if sf.Result != "" {
+				out["result"] = sub.Result
+			}
 			maps.Copy(out, sub.Vars)
 			step.Answers, _ = json.Marshal(out)
 			k.answers[n.ID] = out
+		case KindEach:
+			if err := w.each(ctx, fr, n, &step, scripted); err != nil {
+				return broken(err)
+			}
+			k.answers[n.ID] = step.AnswerMap()
 		case KindEnd:
 			step.Ending = n.EndingName()
-			run.Ending = step.Ending
+			run.Ending, k.ending = step.Ending, step.Ending
 			step.Seconds = time.Since(began).Seconds()
-			r.record(run, step, depth)
-			return nil
+			w.record(fr, step)
+			return w.finish(fr)
+		}
+		w.focus(fr)
+		if err := w.let(fr, n, &step); err != nil {
+			return fmt.Errorf("%s: %w", n.ID, err)
 		}
 		// Where it goes.
 		next, took, prob := n.Next, "next", -1.0
 		if len(n.Branches) > 0 {
 			took = "otherwise"
-			for _, b := range n.Branches {
-				all, p0 := true, -1.0
-				for i, c := range b.When {
-					ok, p := c.holds(k, n.ID)
-					if i == 0 {
-						p0 = p
-					}
-					if !ok {
-						all = false
-						break
-					}
+		}
+		for i, b := range n.Branches {
+			all, p0 := true, -1.0
+			for j, c := range b.When {
+				ok, p, got, err := w.e.evalCond(c, *k, n.ID)
+				if err != nil {
+					return fmt.Errorf("%s: branch %d: %w", n.ID, i+1, err)
 				}
-				if all {
-					next, took, prob = b.To, b.Label(), p0
+				if j == 0 {
+					p0 = p
+				}
+				if !ok {
+					all = false
+					step.Missed = append(step.Missed, Miss{Branch: i + 1, To: b.To, Cond: c.String(), Got: got})
 					break
 				}
+			}
+			if all {
+				next, took, prob = b.To, b.Label(), p0
+				break
 			}
 		}
 		step.Took, step.Next = took, next
@@ -389,7 +511,7 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 			step.Prob = &prob
 		}
 		step.Seconds = time.Since(began).Seconds()
-		r.record(run, step, depth)
+		w.record(fr, step)
 		if next == "" {
 			return fmt.Errorf("%s: no branch holds and it has no next node", n.ID)
 		}
@@ -397,41 +519,238 @@ func (r *Runner) walk(ctx context.Context, f *Flow, path string, inputs []Input,
 	}
 }
 
-func (r *Runner) record(run *Run, s Step, depth int) {
-	run.Steps = append(run.Steps, s)
-	if r.OnStep != nil {
-		r.OnStep(s)
+// focus has the evaluator read the texts of fr's inputs.
+func (w *walker) focus(fr *frame) {
+	w.e.text = func(name string) ([]string, int, error) { return w.text(fr, name) }
+}
+
+// let works out a node's variables: each from what was known before any.
+func (w *walker) let(fr *frame, n *Node, step *Step) error {
+	if len(n.Let) == 0 {
+		return nil
 	}
-	if r.OnOwnStep != nil && depth == 0 {
-		r.OnOwnStep(s)
+	vals := map[string]any{}
+	for _, name := range sortedKeys(n.Let) {
+		v, err := w.e.eval(n.Let[name], fr.k, nil)
+		if err != nil {
+			return fmt.Errorf("let %s: %w", name, err)
+		}
+		vals[name] = v
+	}
+	if step.Set == nil {
+		step.Set = map[string]any{}
+	}
+	maps.Copy(fr.k.vars, vals)
+	maps.Copy(step.Set, vals)
+	return nil
+}
+
+// with is what a node gives the flow it runs.
+func (w *walker) with(fr *frame, n *Node) (map[string]any, error) {
+	out := map[string]any{}
+	for _, name := range sortedKeys(n.With) {
+		v, err := w.e.eval(n.With[name], fr.k, nil)
+		if err != nil {
+			return nil, fmt.Errorf("with %s: %w", name, err)
+		}
+		out[name] = v
+	}
+	return out, nil
+}
+
+// load is the flow a node runs, read and checked once a run.
+func (w *walker) load(fr *frame, n *Node) (*Flow, string, error) {
+	if fr.depth >= maxDepth {
+		return nil, "", fmt.Errorf("sub-flows nest more than %d deep", maxDepth)
+	}
+	p := subPath(fr.path, n.Flow)
+	if f := w.flows[p]; f != nil {
+		return f, p, nil
+	}
+	load := w.r.Load
+	if load == nil {
+		load = Load
+	}
+	f, err := load(p)
+	if err == nil {
+		err = f.Err()
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	w.flows[p] = f
+	return f, p, nil
+}
+
+// sub runs flow sf for node n. The run is returned with its error too.
+func (w *walker) sub(ctx context.Context, in *frame, n *Node, sf *Flow, path, id string, inputs []Input, vars map[string]any, script []Step, each bool) (*Run, error) {
+	run := &Run{ID: id, Kind: RunFlow, Name: sf.Name, Path: path, Inputs: inputs, Model: w.r.Model, Started: time.Now(), Vars: vars}
+	fr := w.frame(sf, path, inputs, run, script, in)
+	fr.at, fr.each = in.at+n.ID+"/", in.each || each
+	if fr.each {
+		// Which they were: what they say is in the run's own, once.
+		run.Inputs = slices.Clone(inputs)
+		for i := range run.Inputs {
+			run.Inputs[i].Name = inputs[i].Label()
+			run.Inputs[i].Text, run.Inputs[i].Data = "", nil
+		}
+	}
+	err := w.walk(ctx, fr)
+	run.Seconds = time.Since(run.Started).Seconds()
+	if err != nil {
+		run.Error, run.Stopped = err.Error(), ctx.Err() != nil
+	}
+	return run, err
+}
+
+// finish works out a run's result and outputs, once it has ended.
+func (w *walker) finish(fr *frame) error {
+	w.focus(fr)
+	if fr.f.Result != "" {
+		v, err := w.e.eval(fr.f.Result, fr.k, nil)
+		if err != nil {
+			return fmt.Errorf("result: %w", err)
+		}
+		fr.run.Result = v
+	}
+	if fr.depth > 0 || len(fr.f.Outputs) == 0 {
+		return nil
+	}
+	fr.run.Outputs = map[string]string{}
+	for _, name := range sortedKeys(fr.f.Outputs) {
+		o := fr.f.Outputs[name]
+		if o.Value == "" {
+			s, err := w.e.render(string(o.Template), fr.k)
+			if err != nil {
+				return fmt.Errorf("output %s: %w", name, err)
+			}
+			fr.run.Outputs[name] = s
+			continue
+		}
+		v, err := w.e.eval(o.Value, fr.k, nil)
+		if err != nil {
+			return fmt.Errorf("output %s: %w", name, err)
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(v); err != nil {
+			return fmt.Errorf("output %s: %w", name, err)
+		}
+		fr.run.Outputs[name] = b.String()
+	}
+	return nil
+}
+
+func (w *walker) record(fr *frame, s Step) {
+	fr.run.Steps = append(fr.run.Steps, s)
+	if w.r.OnStep != nil && !fr.each {
+		w.r.OnStep(s)
+	}
+	if w.r.OnOwnStep != nil && fr.depth == 0 {
+		w.r.OnOwnStep(s)
 	}
 }
 
-func (r *Runner) ask(ctx context.Context, n Node, inputs []Input) (*engine.Result, error) {
+// checkpoint hands the run so far to OnCheckpoint, now and then: with step,
+// which is still under way.
+func (w *walker) checkpoint(fr *frame, step Step) {
+	if w.r.OnCheckpoint == nil || fr.depth > 0 || time.Since(w.saved) < checkpointEvery {
+		return
+	}
+	w.saved = time.Now()
+	run := *w.top
+	step.Error = "under way"
+	run.Steps = append(append([]Step(nil), run.Steps...), step)
+	run.Stopped, run.Error, run.Seconds = true, "under way", time.Since(run.Started).Seconds()
+	w.r.OnCheckpoint(&run)
+}
+
+// ask has an ask node's questions answered, into step.
+func (w *walker) ask(ctx context.Context, fr *frame, n Node, step *Step) error {
+	raw := n.Questions
+	if isTemplate(string(raw)) {
+		v, err := prompt.DecodeOrdered(raw)
+		if err != nil {
+			return err
+		}
+		if v, err = mapQuestionText(v, func(s string) (string, error) { return w.e.render(s, fr.k) }); err != nil {
+			return fmt.Errorf("questions: %w", err)
+		}
+		s, err := prompt.PythonJSON(v, -1)
+		if err != nil {
+			return err
+		}
+		raw = json.RawMessage(s)
+		n.Questions, step.Questions = raw, raw
+	}
 	qs, _, err := n.ParsedQuestions()
 	if err != nil {
-		return nil, err
+		return err
+	}
+	at := fr.at + n.ID
+	if fixed, ok := w.r.Fixed[at]; ok {
+		step.Answers, err = fixedAnswers(qs, fixed, w.asked[at])
+		w.asked[at]++
+		step.Fixed = true
+		return err
 	}
 	var compact bytes.Buffer
-	if err := json.Compact(&compact, n.Questions); err != nil {
-		return nil, err
+	if err := json.Compact(&compact, raw); err != nil {
+		return err
 	}
-	req := Request{Node: n.ID, Questions: qs, Schema: compact.Bytes()}
-	for _, in := range inputs {
-		if in.ReadBy(n.Inputs) {
-			req.Sources = append(req.Sources, in.Source())
+	req := Request{Node: n.ID, At: at, Questions: qs, Schema: compact.Bytes()}
+	shift := 0
+	for _, in := range fr.inputs {
+		if !in.ReadBy(n.Inputs) {
+			continue
 		}
+		src := in.Source()
+		if in.Window != nil {
+			t, err := w.inputText(in)
+			if err != nil {
+				return err
+			}
+			src.Path, src.Kind = "", input.Text
+			src.Data = []byte(strings.Join(t.window(in.Window), "\n"))
+			shift = in.Window[0] - 1
+		}
+		req.Sources = append(req.Sources, src)
 	}
 	if len(req.Sources) == 0 {
 		if len(n.Inputs) > 0 {
-			return nil, fmt.Errorf("it reads %s, and the run has no such input", strings.Join(n.Inputs, ", "))
+			return fmt.Errorf("it reads %s, and the run has no such input", strings.Join(n.Inputs, ", "))
 		}
-		return nil, errors.New("the run has no inputs: add a file or text")
+		return errors.New("the run has no inputs: add a file or text")
 	}
-	if r.Ask == nil {
-		return nil, errors.New("no model to ask")
+	if w.r.Ask == nil {
+		return errors.New("no model to ask")
 	}
-	return r.Ask(ctx, req)
+	res, err := w.r.Ask(ctx, req)
+	if err != nil {
+		return err
+	}
+	if shift > 0 {
+		shiftLines(res.Answers, shift)
+	}
+	step.Tokens = res.InputTokens
+	step.Answers, err = normalize(res)
+	return err
+}
+
+// shiftLines counts answers' lines from the start of the file a window was
+// cut from.
+func shiftLines(answers map[string]any, by int) {
+	for _, a := range answers {
+		m, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		if from, to, ok := linesOf(m); ok {
+			m["lines"] = []any{from + float64(by), to + float64(by)}
+		}
+	}
 }
 
 // normalize is a result's answers as ordered JSON, whatever types the model
@@ -445,16 +764,7 @@ func normalize(res *engine.Result) (json.RawMessage, error) {
 }
 
 func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
+	return slices.Sorted(maps.Keys(m))
 }
 
 // Fork is a script that replays run's steps before step (counted from 1)

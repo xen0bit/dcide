@@ -5,3 +5,7 @@ internal/flow/examples/** -text
 # The agent skill is embedded and compared byte for byte with an installed
 # copy: it is the same file on every platform.
 internal/skill/SKILL.md -text
+
+# The guide to flows and their schemas are embedded, and compared in tests.
+internal/flow/guide/** -text
+internal/flow/schema/** -text

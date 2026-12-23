@@ -6,6 +6,7 @@ require (
 	github.com/Eyevinn/mp4ff v0.63.0
 	github.com/dlclark/regexp2 v1.11.4
 	github.com/ebitengine/purego v0.11.3
+	github.com/expr-lang/expr v1.18.2
 	github.com/gen2brain/aac v0.2.1
 	github.com/gen2brain/gav1d v0.2.10
 	github.com/gen2brain/h265 v0.2.7
