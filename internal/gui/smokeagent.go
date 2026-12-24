@@ -2,8 +2,10 @@ package gui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/xen0bit/dcide/internal/activity"
@@ -39,7 +41,7 @@ func (w *window) diskSmoke(dir string) (start func(), done func() (bool, error),
 		say("its new version")
 		v.saveTo(path)
 		say("saved")
-		fmt.Println("files:", fileExists(path), fileExists(filepath.Join(dir, "sub.flow.json")), fileExists(suitePath(path)))
+		fmt.Println("files:", fileExists(path), heldOnDisk(path), fileExists(suitePath(path)))
 		v.change()
 		v.f.Summary = "mine"
 		f.Summary = "the agent's"
@@ -64,6 +66,58 @@ func (w *window) diskSmoke(dir string) (start func(), done func() (bool, error),
 			fmt.Println("on disk is mine:", strings.Contains(string(b), "the agent's"))
 		}
 	}
+	return start, done, report
+}
+
+// heldOnDisk is the names of the flows that the one at path holds.
+func heldOnDisk(path string) []string {
+	f, err := flow.Load(path)
+	if err != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(f.Subflows))
+}
+
+// subSmoke opens the bundled example, edits a flow it holds and saves the
+// two in dir, then opens a flow whose sub-flows are files and one of them.
+func (w *window) subSmoke(dir string) (start func(), done func() (bool, error), report func()) {
+	v := w.flows
+	path := filepath.Join(dir, "whole.flow.json")
+	say := func(what string) {
+		fmt.Printf("%s: title %q, dirty %v, way back %v, tests %d, inputs %d, status %q\n", what, tcl("%s cget -text", v.title), v.dirty(), v.crumbs.shown, len(v.testCases()), len(v.in.files), tcl("%s cget -text", v.status))
+	}
+	held := func() *flow.Node {
+		for i, n := range v.f.Nodes {
+			if flow.RunsFlow(n.Kind) {
+				return &v.f.Nodes[i]
+			}
+		}
+		return nil
+	}
+	start = func() {
+		v.openExample("review-repo-bundle")
+		say("opened")
+		n := held()
+		v.selectNode(n.ID)
+		v.openSub(n)
+		say("in " + n.Flow)
+		v.change()
+		v.f.Summary = "changed in place"
+		v.draw()
+		v.saveTo(path)
+		say("saved")
+		if f, err := flow.Load(path); err == nil {
+			fmt.Println("kept in it:", f.Subflows[n.Flow].Summary)
+		}
+		v.doUndo()
+		say("undone")
+		v.openExample("review-repo")
+		say("with files")
+		v.openSub(held())
+		say("a file")
+	}
+	done = func() (bool, error) { return true, nil }
+	report = func() { fmt.Println("held:", heldOnDisk(path)) }
 	return start, done, report
 }
 

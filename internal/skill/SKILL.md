@@ -51,6 +51,7 @@ A flow is a series of questions in which each answer picks the next node, and th
 2. Run `flow_run` on a few inputs. The result shows the path the run took and each step's answers.
 3. Write `NAME.tests.json`: inputs, each with the ending it should reach, and `assert` expressions for what it should have found. Give a node's `answers` to test the logic without the model. Run `flow_test` after every change to the flow. It reports which cases broke and which got fixed since the last run.
 4. Keep what is worth keeping. A flow given as `flow_json` is gone once the model is unloaded, so save it as `NAME.flow.json`, with its tests beside it, and run it by path from then on.
+5. When the flow runs others and the user will open it in the web page, or it goes to another machine, make one file of it with `flow_bundle` (`tests: true` adds its test set) and hand over that one. A browser cannot read the files beside a flow.
 
 To ask the same of every file in a folder, or of every part of a long file, and then merge, check and report what was found, use one flow with `each` nodes rather than many runs: read `guide` with `{"section": "collections"}`, and start from the `review-code` example. To review a repository, give `flow_run` its folder in `files` (`include` and `exclude` narrow it; the flow's own `files` patterns say what it reads), and start from `review-repo`. Read `warnings` in what comes back: it says how many items failed. `flow_run` with `out_dir` writes its report; with `resume` it goes on from a run that failed or was stopped.
 
@@ -62,4 +63,4 @@ Every call shows as it happens in the Agent tab of `dcide gui`, and of dcide's w
 
 - The first question can take a while. Loading the model takes seconds, and the first use on a machine downloads it (about 2 GB). `dcide_status` says whether it is downloaded and loaded. If a call times out during the download, call again: the download carries on in the background.
 - Paths are relative to the folder the server was started in, usually the project root. Globs take `**` for any depth.
-- Over HTTP (a remote dcide), files can't be named by path. Send `data` (base64) and `flow_json` instead.
+- Over HTTP (a remote dcide), files can't be named by path. Send `data` (base64) and `flow_json` instead, with the flows it runs in it (a bundle) or in `subflows`.

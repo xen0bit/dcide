@@ -115,6 +115,7 @@ func Run(args []string, app session.App) error {
 	w.refreshStatus()
 	w.agent.feed.follow(w.prefs.Socket)
 	defer w.agent.feed.stop()
+	defer w.flows.close()
 	// Tk errors are collected, not raised: show them rather than lose them.
 	_, _ = tk.NewTicker(500*time.Millisecond, func() {
 		if tk.Error != nil {

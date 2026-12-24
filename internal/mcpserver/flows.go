@@ -127,7 +127,7 @@ func (t *tools) registerFlows(s *mcp.Server) {
 
 	addTool(s, t, &mcp.Tool{
 		Name:        "flow_examples",
-		Description: "dcide's built-in example flows (support-triage, grade-memo, check-receipt, review-code, review-repo): the list, one example's flows and test set (name), or every example copied into a folder to run and change (copy_to). A good start for writing a flow of your own.",
+		Description: "dcide's built-in example flows (support-triage, grade-memo, check-receipt, review-code, review-repo, review-repo-bundle): the list, one example's flows and test set (name), or every example copied into a folder to run and change (copy_to). A good start for writing a flow of your own.",
 		Annotations: writes("Flow examples"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, a flowExamplesArgs) ([]mcp.Content, error) {
 		return t.flowExamples(a)

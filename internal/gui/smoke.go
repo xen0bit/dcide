@@ -225,6 +225,9 @@ func (w *window) runSmoke(scenario, shots string) {
 		start, done, report = w.flowSmoke(name, arg)
 	case "agent":
 		start, done, report = w.agentSmoke(arg, shots)
+	case "flowsub":
+		view = w.viewIndex(w.flows.frame)
+		start, done, report = w.subSmoke(arg)
 	case "flowdisk":
 		start, done, report = w.diskSmoke(arg)
 	default:

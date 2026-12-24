@@ -479,18 +479,9 @@ func (p *inputsPanel) addFolder(dir string) {
 				p.w.warnf("%s: %d files, and this list takes %d: say which under files in the flow's own panel, or use dcide flow run", dir, len(ins), maxListed)
 				return
 			}
-			if p.roots == nil {
-				p.roots = map[string]int{}
-			}
-			p.roots[dir] = 0
+			delete(p.roots, dir)
 			for _, in := range ins {
-				if p.insert(in.Path) {
-					p.roots[dir]++
-					p.files[len(p.files)-1].root = dir
-					if rel, err := filepath.Rel(dir, in.Path); err == nil {
-						tcl("%s item %s -text %s", p.tv, p.tv.Children("")[len(p.files)-1], quote(filepath.ToSlash(rel)))
-					}
-				}
+				p.addFrom(dir, in.Path)
 			}
 			p.showMode()
 			p.showSelected()
@@ -523,6 +514,21 @@ func (p *inputsPanel) whole(root string) bool {
 		}
 	}
 	return root != "" && n > 0 && n == p.roots[root]
+}
+
+// addFrom adds a file of the folder dir, named by its path in it.
+func (p *inputsPanel) addFrom(dir, path string) {
+	if !p.insert(path) {
+		return
+	}
+	if p.roots == nil {
+		p.roots = map[string]int{}
+	}
+	p.roots[dir]++
+	p.files[len(p.files)-1].root = dir
+	if rel, err := filepath.Rel(dir, path); err == nil {
+		tcl("%s item %s -text %s", p.tv, p.tv.Children("")[len(p.files)-1], quote(filepath.ToSlash(rel)))
+	}
 }
 
 // maxListed is how many files the list takes of a folder.

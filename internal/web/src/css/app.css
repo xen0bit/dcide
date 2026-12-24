@@ -118,7 +118,7 @@ details > summary { cursor: pointer; color: var(--muted); }
 .seg button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
-select.menu { width: 7.5em; }
+select.menu { width: 8.5em; }
 select.menu.examples { width: 9.5em; }
 select { max-width: 100%; }
 .chip { white-space: nowrap; display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--panel2); font-size: 12px; }

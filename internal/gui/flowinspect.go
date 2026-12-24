@@ -83,7 +83,7 @@ func (v *flowsView) showInspector() {
 	tk.Grid(issues, tk.Row(1), tk.Column(0), tk.Sticky("we"))
 	v.nodeIssues = func() {
 		var msgs []string
-		for _, is := range v.f.Check() {
+		for _, is := range v.issues() {
 			if is.Node == n.ID {
 				msgs = append(msgs, is.Message)
 			}
@@ -204,7 +204,7 @@ func (v *flowsView) flowPanel() {
 	row++
 	tk.Grid(label(f, "Checks", "Heading"), tk.Row(row), tk.Column(0), tk.Columnspan(2), tk.Sticky("w"), tk.Pady("2m 0"))
 	row++
-	issues := v.f.Check()
+	issues := v.issues()
 	if len(issues) == 0 {
 		tk.Grid(label(f, "✓ Nothing stops this flow running.", "OK"), tk.Row(row), tk.Column(0), tk.Columnspan(2), tk.Sticky("w"))
 		row++
@@ -409,21 +409,6 @@ func typeWord(t string) string {
 		return "yes/no"
 	}
 	return t
-}
-
-func (v *flowsView) subflow(n *flow.Node) *flow.Flow {
-	if n.Flow == "" {
-		return nil
-	}
-	p := n.Flow
-	if !filepath.IsAbs(p) && v.path != "" {
-		p = filepath.Join(filepath.Dir(v.path), p)
-	}
-	f, err := v.loader()(p)
-	if err != nil {
-		return nil
-	}
-	return f
 }
 
 // condTest is a way to test a value: "is yes", "above", "at least".
@@ -1200,15 +1185,14 @@ func (v *flowsView) outputFields(f *tk.Window) *tk.TFrameWidget {
 func (v *flowsView) subflowFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 	box := f.TFrame()
 	b := box.Window
-	what := "Runs another flow file on the same inputs; its ending (and variables) are this node's answers, for the branches below."
+	what := "Runs another flow, one this flow holds or a file, on the same inputs; its ending (and variables) are this node's answers, for the branches below."
 	if n.Kind == flow.KindEach {
-		what = "Runs another flow file once for each item of a list; each run reads the item's file alone, with any text."
+		what = "Runs another flow, one this flow holds or a file, once for each item of a list; each run reads the item's file alone, with any text."
 	}
 	tk.Grid(label(b, what, "Muted", tk.Wraplength("80m"), tk.Justify("left")), tk.Row(0), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
-	e := entry(b, n.Flow, 26)
-	tip(e, "the flow file, relative to this one")
+	e := v.heldList(b, n)
+	tip(e, "a flow that this one holds, or a flow file, relative to this one")
 	tk.Grid(e, tk.Row(1), tk.Column(0), tk.Sticky("we"), tk.Pady("0.5m"))
-	tk.Bind(e, "<KeyRelease>", tk.Command(func() { n.Flow = strings.TrimSpace(e.Textvariable()); v.edited() }))
 	pick := b.TButton(tk.Txt("…"), tk.Width(2), tk.Command(func() {
 		openFiles("Sub-flow", false, flowFilters, func(p []string) {
 			v.change()
@@ -1223,21 +1207,8 @@ func (v *flowsView) subflowFields(f *tk.Window, n *flow.Node) *tk.TFrameWidget {
 		})
 	}))
 	tk.Grid(pick, tk.Row(1), tk.Column(1), tk.Padx("0.5m"))
-	open := b.TButton(tk.Txt("Open"), tk.Command(func() {
-		if sub := v.subflow(n); sub != nil {
-			p := n.Flow
-			if !filepath.IsAbs(p) && v.path != "" {
-				p = filepath.Join(filepath.Dir(v.path), p)
-			}
-			if lent := v.lent; lent[filepath.Base(p)] != nil {
-				v.openFlow(sub)
-				v.lent = lent
-				return
-			}
-			v.open(p)
-		}
-	}))
-	tip(open, "open the sub-flow here")
+	open := b.TButton(tk.Txt("Edit"), tk.Command(func() { v.openSub(n) }))
+	tip(open, "open the flow it runs: one that this flow holds is edited in place")
 	tk.Grid(open, tk.Row(1), tk.Column(2))
 	tk.Grid(v.exprFields(b, "Gives it (param = expression, one a line)", "the flow's params: what it lists in its own, worked out here", &n.With), tk.Row(2), tk.Column(0), tk.Columnspan(3), tk.Sticky("we"))
 	tk.GridColumnConfigure(box, 0, tk.Weight(1))

@@ -106,8 +106,10 @@ Over HTTP (--http ADDR):
                        decision models; the TypeSafe SDKs reach it with
                        TYPESAFE_BASE_URL=http://ADDR
   POST /v1/flows/run   {"flow": FLOW, "inputs": [{"text": ...} or {"data":
-                       BASE64, "kind": "image"}], "subflows": {...}} runs a
-                       flow (dcide help flow) and answers with the run
+                       BASE64, "kind": "image"}]} runs a flow (dcide help
+                       flow) and answers with the run; the flows it runs
+                       are in it (dcide flow export --bundle), or beside it
+                       in "subflows": {NAME: FLOW}
   GET  /v1/models, /v1/status, /health
   /ui/                 a web page doing what dcide gui does, in a browser:
                        ask, flows, batches, transcripts (--no-web, or

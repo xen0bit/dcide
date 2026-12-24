@@ -31,9 +31,11 @@ Examples ▸ has a ready question for each type. Every answer is kept in the his
 When the answer should decide what to ask next — is this a refund? then how much? — make a flow from the questions: "Make a flow" under the questions, or File ▸ Make a flow from these questions.`
 	Flows = `Ask with branches: questions, and what to do with each answer, drawn as a graph. A flow takes inputs, asks the model about them, follows the branches its answers pick, and ends with an ending: approve, escalate, refund. The same as dcide flow run FLOW FILE.
 
-Start from an example in the library on the left (support-triage, grade-memo, check-receipt, review-code, review-repo): open it, then ▶ Run. Its sample inputs are already in the Inputs tab below; the path the run takes lights up, and the Result tab shows each step's answers.
+Start from an example in the library on the left (support-triage, grade-memo, check-receipt, review-code, review-repo, review-repo-bundle): open it, then ▶ Run. Its sample inputs are already in the Inputs tab below; the path the run takes lights up, and the Result tab shows each step's answers.
 
 Building: + Ask adds an Ask node, wired from the selected node. Select a node to edit it on the right: an Ask node's questions are the Ask tab's question builder; its branches are picked from its questions — "topic is billing", "total is above 100" — and go to the node picked. "Otherwise" is where it goes when no branch holds. Rule nodes branch on answers already given; Set nodes keep counts and flags; Sub-flow nodes run another flow; Each nodes run one over every file, or every finding of an earlier step; jq nodes reshape lists with a jq program; End nodes end the run. Drag a port (●) onto a node to wire it. The status at the top right says what would stop the flow running: click it to go there.
+
+The flows it runs are files beside it, or in the flow itself. Edit, on a node that runs one, opens it: one in the flow is edited in place, with the way back above the graph, and Save keeps them together.
 
 Several files: each is run over on its own, with the text box beside it, and Aggregate results, beside the graph, charts how they ended and each question's answers, a bar a file. Click a bar for its result; select a file in the Inputs tab for what it holds. Pick "together" to have one run read all the files, each Ask node the ones it names under Reads: a photo and a policy, say. In a run over each file, "item" under Reads is that file.
 
@@ -43,7 +45,7 @@ Checking: Save as test (Result tab) keeps a run's inputs with the ending it reac
 
 Trying the branches: tick "I answer" and you answer each question yourself in a dialog, instead of the model. Fork here and Edit answers… (Result tab) run on from a step, with the model's answers or yours.
 
-Sharing: Copy command gives the dcide flow run command for these inputs; Export saves the drawing as SVG or Graphviz DOT. The HTTP API runs flows too: POST /v1/flows/run.`
+Sharing: Copy command gives the dcide flow run command for these inputs; Export saves the flow as one file, with the flows it runs and its sample inputs in it (and its tests, if you like), or the drawing as SVG or Graphviz DOT. The HTTP API runs flows too: POST /v1/flows/run.`
 	Agent = agentAbout + `
 
 Set up once: dcide mcp install claude (or opencode) in a terminal, then ask your agent for something dcide is good at: "Use dcide to sort photos/ into receipts and the rest." The model loads on the agent's first question, and its work shows here from then on.

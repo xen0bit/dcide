@@ -64,11 +64,25 @@ type flowsView struct {
 	// disk is the file as this window last read or wrote it, to tell when
 	// an agent, or another program, changes it.
 	disk diskFile
-	// lent are the sub-flows of an agent's flow with no file, by name, and
-	// agent which one it is.
-	lent   map[string]*flow.Flow
+	// agent is which of an agent's flows this is, when it has no file.
 	agent  *agentOrigin
 	banner *banner
+
+	// trail is the way back from a flow being edited in the one that holds
+	// it, outermost first; chain is that flow, and those it is in, outwards.
+	trail  []level
+	chain  []*flow.Flow
+	crumbs *banner
+	// checked are the flow's issues as last worked out, for the text key.
+	checked struct {
+		key    string
+		at     time.Time
+		issues []flow.Issue
+	}
+	// heldInputs are the files that were in a flow, by where in heldDir
+	// they are written for the inputs list.
+	heldDir    string
+	heldInputs map[string]flow.Input
 
 	drag struct {
 		id    string
@@ -98,6 +112,7 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 
 	v.toolbar(f)
 	v.banner = newBanner(f, 1)
+	v.crumbs = newBanner(f, 2)
 
 	// Library | (canvas over the bottom notebook) | inspector.
 	pw := f.TPanedwindow(tk.Orient("horizontal"))
@@ -165,8 +180,8 @@ func newFlowsView(w *window, parent *tk.Window) *flowsView {
 	pw.Add(left.Window, tk.Weight(0))
 	pw.Add(center.Window, tk.Weight(4))
 	pw.Add(right.Window, tk.Weight(2))
-	tk.Grid(pw, tk.Row(2), tk.Column(0), tk.Sticky("news"))
-	tk.GridRowConfigure(f, 2, tk.Weight(1))
+	tk.Grid(pw, tk.Row(3), tk.Column(0), tk.Sticky("news"))
+	tk.GridRowConfigure(f, 3, tk.Weight(1))
 	tk.GridColumnConfigure(f, 0, tk.Weight(1))
 	restyle = append(restyle, func() { v.draw() })
 	// The panes' first sizes: the graph gets most of the height, the
@@ -244,8 +259,10 @@ func (v *flowsView) toolbar(f *tk.Window) {
 
 	share := group("Share")
 	btnIn(share, "Copy command", "the dcide flow run command that runs this flow over these inputs", func() { v.copyCommand() })
-	btnIn(share, "Export ▾", "save the drawing as SVG, or the graph for Graphviz", func() {
+	btnIn(share, "Export ▾", "save the flow as one file with all it needs, the drawing as SVG, or the graph for Graphviz", func() {
 		m := tk.Menu(tk.Tearoff(false))
+		m.AddCommand(tk.Lbl("One file, with the flows it runs…"), tk.Command(func() { v.exportWhole(false) }))
+		m.AddCommand(tk.Lbl("One file, with its tests too…"), tk.Command(func() { v.exportWhole(true) }))
 		m.AddCommand(tk.Lbl("SVG…"), tk.Command(func() { v.export("svg") }))
 		m.AddCommand(tk.Lbl("Graphviz DOT…"), tk.Command(func() { v.export("dot") }))
 		tcl("tk_popup %s [winfo pointerx .] [winfo pointery .]", m)
@@ -332,7 +349,7 @@ func (v *flowsView) marshal() string {
 	return string(b)
 }
 
-func (v *flowsView) dirty() bool { return v.marshal() != v.saved }
+func (v *flowsView) dirty() bool { return flowText(v.whole()) != v.saved }
 
 // confirmLeave asks to save a changed flow before another replaces it.
 func (v *flowsView) confirmLeave() bool {
@@ -340,10 +357,10 @@ func (v *flowsView) confirmLeave() bool {
 		return true
 	}
 	v.flushEdit()
-	if !v.dirty() || v.path == "" && len(v.f.Nodes) <= 4 && v.saved == "" && v.marshal() == v.blank() {
+	if !v.dirty() || v.path == "" && len(v.trail) == 0 && len(v.f.Nodes) <= 4 && v.saved == "" && v.marshal() == v.blank() {
 		return true
 	}
-	name := v.f.Name
+	name := v.whole().Name
 	if v.path != "" {
 		name = filepath.Base(v.path)
 	}
@@ -367,8 +384,10 @@ func (v *flowsView) setFlow(f *flow.Flow, path string) {
 	v.path, v.f, v.sel, v.connect, v.moved = path, f, "", nil, false
 	v.saved = v.marshal()
 	v.stable = v.saved
-	v.disk, v.lent, v.agent = readDisk(path), nil, nil
+	v.disk, v.agent = readDisk(path), nil
+	v.trail, v.chain = nil, []*flow.Flow{f}
 	v.banner.hide()
+	v.crumbs.hide()
 	v.undo, v.redo = nil, nil
 	v.clearLit()
 	v.res.clear()
@@ -448,11 +467,11 @@ func (v *flowsView) save() bool {
 		v.w.statusRunf("%s was not saved: it has changed on disk. Choose which to keep", filepath.Base(v.path))
 		return false
 	}
-	if err := v.f.Save(v.path); err != nil {
+	if err := v.whole().Save(v.path); err != nil {
 		v.w.errorf("save flow: %v", err)
 		return false
 	}
-	v.saved = v.marshal()
+	v.saved = flowText(v.whole())
 	v.disk = readDisk(v.path)
 	v.banner.hide()
 	v.w.prefs.addRecentFlow(v.path)
@@ -463,6 +482,7 @@ func (v *flowsView) save() bool {
 }
 
 func (v *flowsView) saveAs() {
+	v.back(0) // the open flow gets the file, not one it holds
 	name := v.f.Name
 	if name == "" {
 		name = "my-flow"
@@ -471,11 +491,12 @@ func (v *flowsView) saveAs() {
 }
 
 // saveTo gives the flow a file at p, which the dialog asked about if it was
-// there, with the sub-flows and tests an agent's flow came with.
+// there, with the tests an agent's flow came with.
 func (v *flowsView) saveTo(p string) {
 	if !strings.HasSuffix(p, ".json") {
 		p += ".flow.json"
 	}
+	v.back(0)
 	// Sample inputs keep pointing at the same files from the new place.
 	if v.path != "" {
 		for i, in := range v.f.Inputs {
@@ -490,7 +511,7 @@ func (v *flowsView) saveTo(p string) {
 	if !v.save() {
 		return
 	}
-	v.saveLent()
+	v.agent = nil
 	v.tests.keep()
 	v.tests.load()
 	v.hist.refresh()
@@ -554,7 +575,7 @@ func (v *flowsView) restore(s string) {
 	if err != nil {
 		return
 	}
-	v.f = f
+	v.put(f)
 	if v.f.Node(v.sel) == nil {
 		v.sel = ""
 	}
@@ -587,21 +608,11 @@ func (v *flowsView) doRedo() {
 
 // loadSampleInputs puts the flow's sample inputs in the inputs list.
 func (v *flowsView) loadSampleInputs() {
-	v.in.clear()
-	v.in.state.set("")
 	dir := ""
 	if v.path != "" {
 		dir = filepath.Dir(v.path)
 	}
-	for _, in := range flow.ResolveInputs(v.f.Inputs, dir) {
-		switch {
-		case in.Path != "":
-			v.in.add(in.Path)
-		case in.Text != "":
-			v.in.state.set(in.Text)
-		}
-	}
-	v.in.check()
+	v.addInputs(flow.ResolveInputs(v.f.Inputs, dir))
 }
 
 // saveSampleInputs keeps the inputs list in the flow.
@@ -612,7 +623,7 @@ func (v *flowsView) saveSampleInputs() {
 		return
 	}
 	v.change()
-	v.f.Inputs = ins
+	v.f.Inputs = v.putBack(ins)
 	v.relativeInputs()
 	v.draw()
 	v.w.statusRunf("The flow keeps %d sample inputs; save it to keep them in its file", len(ins))
@@ -622,6 +633,9 @@ func (v *flowsView) saveSampleInputs() {
 func (v *flowsView) inputs() []flow.Input { return v.in.flowInputs() }
 
 func (v *flowsView) copyCommand() {
+	if v.inSub("dcide flow run runs a flow file") {
+		return
+	}
 	path := v.path
 	if path == "" {
 		path = v.f.Name + ".flow.json"
@@ -668,7 +682,7 @@ func (v *flowsView) export(kind string) {
 
 // showFirstIssue selects the first node with a problem.
 func (v *flowsView) showFirstIssue() {
-	for _, is := range v.f.Check() {
+	for _, is := range v.issues() {
 		if !is.Warning {
 			if is.Node != "" && v.f.Node(is.Node) != nil {
 				v.selectNode(is.Node)
@@ -679,7 +693,7 @@ func (v *flowsView) showFirstIssue() {
 			return
 		}
 	}
-	for _, is := range v.f.Check() {
+	for _, is := range v.issues() {
 		if is.Node != "" && v.f.Node(is.Node) != nil {
 			v.selectNode(is.Node)
 			return

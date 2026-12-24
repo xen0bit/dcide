@@ -60,7 +60,7 @@ func (v *flowsView) ready(inputs bool) bool {
 		return false
 	}
 	v.flushEdit()
-	if err := v.f.Err(); err != nil {
+	if err := v.problem(); err != nil {
 		v.showFirstIssue()
 		v.w.statusRunf("The flow does not run yet: %v", err)
 		return false
@@ -101,8 +101,8 @@ func (v *flowsView) runScript(script []flow.Step, inputs []flow.Input, parent *f
 	v.cancelRun = cancel
 	v.busy(true)
 	ctx = v.meter.begin(ctx, "starting")
-	f := v.f.Clone()
-	path, load := v.path, v.loader()
+	f, path := v.toRun()
+	load := v.loader()
 	v.pinned = -1
 	v.chart.selectBar(-1)
 	v.res.start(f, inputs)
@@ -187,8 +187,8 @@ func (v *flowsView) runEach() {
 	v.cancelRun = cancel
 	v.busy(true)
 	ctx = v.meter.begin(ctx, "starting")
-	f := v.f.Clone()
-	path, load := v.path, v.loader()
+	f, path := v.toRun()
+	load := v.loader()
 	v.pinned = -1
 	v.in.clearAnswers()
 	v.res.clear()
@@ -817,6 +817,9 @@ func (p *runPane) saveAsTest() {
 		return
 	}
 	v := p.v
+	if v.inSub("its tests run this one too") {
+		return
+	}
 	if v.path == "" {
 		v.w.statusRunf("Save the flow first: its test set is kept beside it")
 		v.saveAs()
@@ -898,7 +901,11 @@ func newHistoryPane(v *flowsView, f *tk.Window) *historyPane {
 func (h *historyPane) refresh() {
 	var keep func(flow.Summary) bool
 	if !checked(h.all.Variable()) {
-		keep = flow.OfFlow(h.v.path, h.v.f.Name)
+		path := h.v.path
+		if len(h.v.trail) > 0 {
+			path = ""
+		}
+		keep = flow.OfFlow(path, h.v.f.Name)
 	}
 	items, err := flow.DefaultHistory().List(keep, 300)
 	if err != nil {
@@ -1043,11 +1050,12 @@ func (h *historyPane) compare() {
 }
 
 // testsPane is the Tests tab: the flow's test set, NAME.tests.json beside
-// it, run case by case.
+// it or in the flow itself, run case by case.
 type testsPane struct {
 	v      *flowsView
 	path   string
 	suite  *flow.Suite
+	held   bool // the cases are in the flow, under tests
 	list   *tree
 	note   *tk.TLabelWidget
 	runBtn *tk.TButtonWidget
@@ -1101,7 +1109,11 @@ func suitePath(flowPath string) string {
 
 // load reads the flow's test set, if it has one.
 func (t *testsPane) load() {
-	t.suite, t.path, t.last = nil, "", map[string]flow.Result{}
+	t.suite, t.path, t.held, t.last = nil, "", false, map[string]flow.Result{}
+	if len(t.v.trail) > 0 {
+		t.fill()
+		return
+	}
 	if t.v.path != "" {
 		t.path = suitePath(t.v.path)
 		if s, err := flow.LoadSuite(t.path); err == nil {
@@ -1115,7 +1127,18 @@ func (t *testsPane) load() {
 			}
 		}
 	}
+	if cases := t.v.f.Tests; t.suite == nil && len(cases) > 0 {
+		t.suite, t.held = &flow.Suite{Flow: filepath.Base(t.v.path), Cases: slices.Clone(cases)}, true
+	}
 	t.fill()
+}
+
+// testCases are the cases of the test set shown.
+func (v *flowsView) testCases() []flow.Case {
+	if v.tests.suite == nil {
+		return nil
+	}
+	return v.tests.suite.Cases
 }
 
 // lend puts an agent's test set in the pane, when the flow has none of its
@@ -1129,7 +1152,7 @@ func (t *testsPane) lend(s *flow.Suite) {
 
 // keep writes a lent test set beside the flow, now that it has a file.
 func (t *testsPane) keep() {
-	if t.path != "" || t.suite == nil || t.v.path == "" {
+	if t.path != "" || t.held || t.suite == nil || t.v.path == "" {
 		return
 	}
 	p := suitePath(t.v.path)
@@ -1146,6 +1169,12 @@ func (t *testsPane) keep() {
 
 // save writes the test set, unless it is one lent to a flow with no file.
 func (t *testsPane) save() {
+	if t.held {
+		t.v.change()
+		t.v.f.Tests = slices.Clone(t.suite.Cases)
+		t.v.draw()
+		return
+	}
 	if t.path == "" {
 		return
 	}
@@ -1160,7 +1189,7 @@ func (t *testsPane) loadFrom(p string) {
 		t.v.w.errorf("tests: %v", err)
 		return
 	}
-	t.suite, t.path = s, p
+	t.suite, t.path, t.held = s, p, false
 	t.last = map[string]flow.Result{}
 	if rep, _ := flow.DefaultHistory().LastReport(p); rep != nil {
 		for _, r := range rep.Results {
@@ -1176,6 +1205,9 @@ func (t *testsPane) fill() {
 		msg := "No tests yet. Run the flow, then Save as test in the Result tab: the inputs are kept with the ending they reached, and ▶ Run tests checks that the flow still ends that way."
 		if t.v.path == "" {
 			msg = "Save the flow first: its tests are kept beside it, as NAME.tests.json. " + msg
+		}
+		if len(t.v.trail) > 0 {
+			msg = "Tests run the whole flow: go back to " + t.v.whole().Name + " for them."
 		}
 		t.note.Configure(tk.Txt(msg), tk.Style("Muted.TLabel"))
 		return
@@ -1205,7 +1237,9 @@ func (t *testsPane) fill() {
 		t.list.add("", fmt.Sprint(i), c.Name, []string{strings.Join(names, ", "), caseWants(c), got, path}, tag)
 	}
 	where := "in " + t.path
-	if t.path == "" {
+	if t.held {
+		where = "in the flow itself"
+	} else if t.path == "" {
 		where = "the agent ran; they are saved with the flow"
 	}
 	msg := fmt.Sprintf("%d cases %s.", len(t.suite.Cases), where)
@@ -1224,13 +1258,17 @@ func (t *testsPane) addCase(c flow.Case) {
 		t.suite = &flow.Suite{Flow: filepath.Base(t.v.path)}
 	}
 	t.suite.AddCase(t.path, c)
-	if err := t.suite.Save(t.path); err != nil {
+	where := filepath.Base(t.path)
+	if t.held {
+		t.save()
+		where = "the flow: save it to keep them"
+	} else if err := t.suite.Save(t.path); err != nil {
 		t.v.w.errorf("tests: %v", err)
 		return
 	}
 	t.fill()
 	t.v.bottom.Select(t.v.testTab)
-	t.v.w.statusRunf("Saved test %s (should end %s) in %s", c.Name, c.Expect, filepath.Base(t.path))
+	t.v.w.statusRunf("Saved test %s (should end %s) in %s", c.Name, c.Expect, where)
 }
 
 func (t *testsPane) selected() (int, bool) {
@@ -1248,16 +1286,7 @@ func (t *testsPane) useInputs() {
 		return
 	}
 	v := t.v
-	v.in.clear()
-	v.in.state.set("")
-	for _, in := range flow.ResolveInputs(t.suite.Cases[i].Inputs, filepath.Dir(t.path)) {
-		if in.Path != "" {
-			v.in.add(in.Path)
-		} else {
-			v.in.state.set(in.Text)
-		}
-	}
-	v.in.check()
+	v.addInputs(flow.ResolveInputs(t.suite.Cases[i].Inputs, filepath.Dir(t.path)))
 	v.bottom.Select(v.inTab)
 }
 
@@ -1316,7 +1345,7 @@ func (t *testsPane) run() {
 		return
 	}
 	v.flushEdit()
-	if err := v.f.Err(); err != nil {
+	if err := v.problem(); err != nil {
 		v.showFirstIssue()
 		v.w.statusRunf("The flow does not run yet: %v", err)
 		return
