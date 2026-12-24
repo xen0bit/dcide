@@ -80,7 +80,7 @@ func newServeFlags(name string) (*pflag.FlagSet, *serveFlags) {
 
 const loadUsage = `Usage: dcide load [flags]
 
-Loads the decision model (d1-2B unless --model names another) into a
+Loads the decision model (--model's, else the default: dcide models) into a
 background process that keeps it, so later dcide calls skip loading it.
 They use it on their own; --no-daemon opts a call out. 'dcide unload'
 frees it. The model stays loaded until then, unless --idle-timeout says
@@ -355,6 +355,17 @@ func mcpHandler(version string, hc *daemon.HTTPConfig, verbose bool) func(daemon
 	}
 }
 
+// heldModel names the model that a daemon holds, or is loading.
+func heldModel(st *daemon.Status) string {
+	switch {
+	case st.Info != nil && st.Info.Model != "":
+		return st.Info.Model
+	case st.Options.Model != "":
+		return st.Options.Model
+	}
+	return assets.DefaultDecision()
+}
+
 // waitLoaded waits for the daemon's model, drawing its downloads, and
 // prints its status once it is loaded.
 func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.HTTPConfig) error {
@@ -366,7 +377,7 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 			p.asset(assets.Event{Step: "fetching", Name: st.Fetch.File, Done: st.Fetch.Done, Total: st.Fetch.Total})
 		} else if !shown && env.StderrTTY {
 			p.done()
-			_, _ = fmt.Fprint(env.Stderr, "loading d1-2B...")
+			_, _ = fmt.Fprintf(env.Stderr, "loading %s...", heldModel(st))
 			p.open, shown = true, true
 		}
 	})
@@ -381,14 +392,7 @@ func waitLoaded(ctx context.Context, env Env, ls *session.LoadStart, hc *daemon.
 	if err := sameHTTP(st, hc); err != nil {
 		return err
 	}
-	name := st.Options.Model
-	if st.Info != nil && st.Info.Model != "" {
-		name = st.Info.Model
-	}
-	if name == "" {
-		name = assets.DefaultDecision()
-	}
-	_, _ = fmt.Fprintf(env.Stderr, "dcide: %s loaded on %s (pid %d); `dcide unload` frees it\n", name, dev, st.PID)
+	_, _ = fmt.Fprintf(env.Stderr, "dcide: %s loaded on %s (pid %d); `dcide unload` frees it\n", heldModel(st), dev, st.PID)
 	if st.HTTP != "" {
 		_, _ = fmt.Fprintf(env.Stderr, "dcide: the System One API is served on http://%s/v1/systemone\n", st.HTTP)
 		if st.MCP {
