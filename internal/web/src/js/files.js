@@ -132,12 +132,55 @@ export function cleanPath(dir, rel) {
     return out.join("/");
 }
 
+/* fromBase64 is the file a flow file holds, and toBase64 what holds one. */
+export function fromBase64(data, name) {
+    return new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name.split("/").pop());
+}
+
+export async function toBase64(file) {
+    const b = new Uint8Array(await file.arrayBuffer());
+    let s = "";
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+    return btoa(s);
+}
+
+/* MAX_HELD is the most bytes of files a flow is downloaded with. */
+const MAX_HELD = 16 << 20;
+
+/* holder gives inputs with the files they name in them, as long as there
+ * is room; left are the names of those there was none for. */
+export function holder(getBlob) {
+    let room = MAX_HELD;
+    const left = [];
+    const hold = async (inputs) => {
+        const out = [];
+        for (const { blob, ...i } of inputs || []) {
+            const f = blob ? await getBlob(blob) : null;
+            if (f && f.size <= room) {
+                room -= f.size;
+                out.push({ name: i.name || i.path, kind: i.kind, data: await toBase64(f) });
+            } else {
+                out.push(i);
+                if (i.path) left.push(i.name || i.path);
+            }
+        }
+        return out;
+    };
+    return { hold, left };
+}
+
 /* namedInputs are the inputs a flow or test set in the folder dir names,
  * found among items: by path, else by name when one file has it; a folder
  * gives the files in it. keep keeps a file and gives its hash. */
 export async function namedInputs(items, dir, inputs, patterns, keep) {
     const out = [], missing = [];
     for (const i of inputs || []) {
+        if (i.data) { // whole, in the flow file itself
+            const { data, ...rest } = i;
+            const name = i.name || "input";
+            out.push({ ...rest, name, path: name, blob: await keep(fromBase64(data, name), name.split("/").pop()) });
+            continue;
+        }
         if (!i.path) {
             out.push({ ...i, name: i.name || "text" });
             continue;

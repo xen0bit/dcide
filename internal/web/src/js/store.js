@@ -82,7 +82,11 @@ export async function getBlob(hash) {
 export async function removeUnusedBlobs() {
     const used = new Set();
     const mark = (ins) => (ins || []).forEach((i) => i && i.blob && used.add(i.blob));
-    for (const f of await all("flows")) mark(f.flow?.inputs);
+    const markFlow = (f) => {
+        mark(f?.inputs);
+        Object.values(f?.subflows || {}).forEach(markFlow);
+    };
+    for (const f of await all("flows")) markFlow(f.flow);
     for (const t of await all("tests")) for (const c of t.cases || []) mark(c.inputs);
     for (const r of await all("history")) mark(r.inputs);
     for (const s of await all("saved")) mark(s.blobs);

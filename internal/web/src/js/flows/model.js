@@ -20,7 +20,7 @@ const some = (o) => (o && Object.keys(o).length ? o : undefined);
 export function normInput(i) {
     i = plainOf(i) || {};
     const out = {};
-    for (const k of ["name", "path", "text", "kind", "blob"]) if (i[k] !== undefined && i[k] !== "") out[k] = i[k];
+    for (const k of ["name", "path", "text", "data", "kind", "blob"]) if (i[k] !== undefined && i[k] !== "") out[k] = i[k];
     return out;
 }
 
@@ -55,7 +55,14 @@ export function normNode(n) {
 
 const list = (a) => (a?.length ? a : undefined);
 
-/* normFlow is a parsed flow (Maps, or a plain object) as the page holds it. */
+/* normSubflows are the flows a flow holds, by the name its nodes give. */
+function normSubflows(v) {
+    const all = v instanceof Map ? [...v] : Object.entries(v || {});
+    return some(Object.fromEntries(all.filter(([, f]) => f).map(([k, f]) => [k, normFlow(f)])));
+}
+
+/* normFlow is a parsed flow (Maps, or a plain object) as the page holds it:
+ * its tests, when it has them in it, are for testsOf to read. */
 export function normFlow(v) {
     return {
         name: get(v, "name") || "",
@@ -68,11 +75,17 @@ export function normFlow(v) {
         files: list(plainOf(get(v, "files"))),
         nodes: (get(v, "nodes") || []).map(normNode),
         inputs: (get(v, "inputs") || []).map(normInput),
+        subflows: normSubflows(get(v, "subflows")),
     };
 }
 
 export function parseFlow(text) {
     return normFlow(parse(text));
+}
+
+/* testsOf are the test cases a flow file holds. */
+export function testsOf(text) {
+    return toPlain(parse(text).get("tests") || []);
 }
 
 /* forServer is the flow as the server reads it: no kept hashes. */
@@ -101,11 +114,12 @@ export function forServer(f, { keepBlobs = false } = {}) {
         ending: n.ending || undefined,
     }));
     const inputs = (f.inputs || []).map((i) => {
-        const o = { name: i.name, path: i.path, text: i.text, kind: i.kind };
+        const o = { name: i.name, path: i.path, text: i.text, data: i.data, kind: i.kind };
         if (keepBlobs) o.blob = i.blob;
         return o;
     });
-    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, params: list(f.params), result: f.result || undefined, outputs: some(f.outputs), files: list(f.files), nodes, inputs: inputs.length ? inputs : undefined };
+    const subflows = some(Object.fromEntries(Object.entries(f.subflows || {}).map(([k, s]) => [k, forServer(s, { keepBlobs })])));
+    return { name: f.name, summary: f.summary, start: f.start, max_steps: f.max_steps, params: list(f.params), result: f.result || undefined, outputs: some(f.outputs), files: list(f.files), nodes, inputs: inputs.length ? inputs : undefined, subflows };
 }
 
 /* fileText is NAME.flow.json, as dcide flow run reads it. */
@@ -213,11 +227,6 @@ export function varNames(f) {
         if (m.into) vars.add(m.into);
     }
     return [...vars];
-}
-
-/* subflowNames are the flow files a flow's sub-flow nodes run. */
-export function subflowNames(f) {
-    return [...new Set(f.nodes.filter((n) => runsFlow(n.kind) && n.flow).map((n) => n.flow.split("/").pop()))];
 }
 
 export const EXT = ".flow.json";

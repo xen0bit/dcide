@@ -7,6 +7,7 @@ import { app } from "../app.js";
 import { button, field, fill, h, select } from "../dom.js";
 import { Builder } from "../questions.js";
 import { buildCond, defaultCond, exprLines, matchTest, parseExprLines, parseSetLines, setLines, testsFor } from "./conds.js";
+import { flowName } from "./family.js";
 import { condLabel, ports, refs, runsFlow, setTarget, takesBranches } from "./model.js";
 
 const KIND_LABEL = { start: "Start", ask: "Ask", rule: "Rule", set: "Set", flow: "Sub-flow", each: "Each", jq: "jq", end: "End" };
@@ -384,16 +385,22 @@ export class Inspector {
     }
 
     subflowFields(n) {
-        const names = this.v.flowNames().filter((x) => x !== this.f.name);
-        const sel = select([["", "— pick a flow —"], ...names.map((x) => [`${x}.flow.json`, x])], n.flow ? n.flow.split("/").pop() : "", { onchange: () => {
+        const held = this.v.heldNames();
+        const names = this.v.flowNames().filter((x) => x !== this.v.whole().name).map((x) => `${x}.flow.json`).filter((x) => !held.includes(x));
+        const sel = select([["", "— pick a flow —"], ...held.map((x) => [x, `${flowName(x)} (in this flow)`]), ...names.map((x) => [x, flowName(x)])], n.flow || "", { onchange: () => {
             n.flow = sel.value || undefined;
             this.v.edited();
             this.v.draw();
             this.show(n.id);
         } });
-        if (n.flow && ![...sel.options].some((o) => o.value === n.flow.split("/").pop())) sel.append(h("option", { value: n.flow, selected: true }, `${n.flow} (not in this browser)`));
-        const what = n.kind === "each" ? "Runs another flow, from this browser's flows, once for each item of a list; each run reads the item's file alone, with any text." : "Runs another flow, from this browser's flows, on the same inputs; its ending (and variables) are this node's answers, for the branches below.";
-        return h("div", h("p.muted.small", what), field("Runs", sel), field("Gives it", this.exprs(n, "with", "strict = true"), "the flow's params: name = expression, one a line"));
+        if (n.flow && ![...sel.options].some((o) => o.value === n.flow)) {
+            const kept = names.includes(n.flow.split("/").pop());
+            sel.append(h("option", { value: n.flow, selected: true }, kept ? n.flow : `${n.flow} (not here)`));
+            sel.value = n.flow;
+        }
+        const edit = button("Edit", () => this.v.openSub(n.flow), { disabled: !n.flow || (this.v.check?.missing || []).includes(n.flow), title: "open the flow it runs: one in this flow is edited in place" });
+        const what = n.kind === "each" ? "Runs another flow, one in this flow or kept in this browser, once for each item of a list; each run reads the item's file alone, with any text." : "Runs another flow, one in this flow or kept in this browser, on the same inputs; its ending (and variables) are this node's answers, for the branches below.";
+        return h("div", h("p.muted.small", what), field("Runs", h("div.row", sel, edit)), field("Gives it", this.exprs(n, "with", "strict = true"), "the flow's params: name = expression, one a line"));
     }
 
     eachFields(n) {
