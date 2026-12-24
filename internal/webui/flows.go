@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"math"
 	"mime"
@@ -67,11 +66,13 @@ type nodeInfo struct {
 	Error     string              `json:"error,omitempty"`
 }
 
-// flowCheck is POST /ui/api/flows/check {"flow"}: what would stop it
-// running, and each node as the inspector shows it.
+// flowCheck is POST /ui/api/flows/check {"flow", "subflows"}: what would
+// stop it running, the flows it runs that did not come with it, and each
+// node as the inspector shows it.
 func (h *Handler) flowCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Flow *flow.Flow `json:"flow"`
+		Flow     *flow.Flow            `json:"flow"`
+		Subflows map[string]*flow.Flow `json:"subflows"`
 	}
 	if !h.readJSON(w, r, &req) {
 		return
@@ -81,7 +82,8 @@ func (h *Handler) flowCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := req.Flow
-	issues := f.Check()
+	whole := f.With(req.Subflows)
+	issues := whole.CheckFiles("", flow.NotGiven)
 	if issues == nil {
 		issues = []flow.Issue{}
 	}
@@ -105,7 +107,7 @@ func (h *Handler) flowCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes[n.ID] = ni
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"issues": issues, "runs": runs, "nodes": nodes, "endings": f.Endings()})
+	writeJSON(w, http.StatusOK, map[string]any{"issues": issues, "runs": runs, "missing": whole.Missing("", flow.NotGiven), "nodes": nodes, "endings": f.Endings()})
 }
 
 // flowLayout is POST /ui/api/flows/layout {"flow", "force"}: the flow with
@@ -203,7 +205,8 @@ func (h *Handler) flowFromQuestions(w http.ResponseWriter, r *http.Request) {
 // /flows/test take it.
 type flowRequest struct {
 	Flow *flow.Flow `json:"flow"`
-	// Subflows are the flows sub-flow nodes run, by file name.
+	// Subflows are flows sub-flow nodes run that are not in the flow, by
+	// file name.
 	Subflows map[string]*flow.Flow `json:"subflows,omitempty"`
 	InputOptions
 	Options engine.Options `json:"options,omitzero"`
@@ -230,12 +233,7 @@ func (h *Handler) runner(req flowRequest) (flow.Runner, error) {
 		Vars:     req.Vars,
 		Input:    text,
 		MaxItems: h.o.MaxItems,
-		Load: func(p string) (*flow.Flow, error) {
-			if f, ok := req.Subflows[path.Base(p)]; ok && f != nil {
-				return f, nil
-			}
-			return nil, fmt.Errorf("open the sub-flow %s in the Flows tab first, so it is sent along", path.Base(p))
-		},
+		Load:     flow.NotGiven,
 	}, nil
 }
 
@@ -344,6 +342,7 @@ func (h *Handler) flowRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, `the request has no "flow"`)
 		return
 	}
+	req.Flow = req.Flow.With(req.Subflows)
 	if err := req.Flow.Err(); err != nil {
 		fail(w, http.StatusBadRequest, "the flow does not run yet: %v", err)
 		return
@@ -510,6 +509,7 @@ func (h *Handler) flowTest(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, `the request has no "flow"`)
 		return
 	}
+	req.Flow = req.Flow.With(req.Subflows)
 	if err := req.Flow.Err(); err != nil {
 		fail(w, http.StatusBadRequest, "the flow does not run yet: %v", err)
 		return

@@ -356,23 +356,36 @@ func (f *Flow) CheckFiles(path string, load func(string) (*Flow, error)) []Issue
 	if load == nil {
 		load = Load
 	}
-	seen := map[string]bool{}
-	var check func(f *Flow, path string, depth int) []Issue
-	check = func(f *Flow, path string, depth int) []Issue {
-		out := f.Check()
-		for _, n := range f.Nodes {
+	return f.checkAll(path, load)
+}
+
+// checkAll checks the flow and those it runs; without load, only the ones
+// embedded.
+func (f *Flow) checkAll(path string, load func(string) (*Flow, error)) []Issue {
+	seen, used := map[string]bool{path: true}, map[*Flow]bool{}
+	var check func(s *scope, depth int) []Issue
+	check = func(s *scope, depth int) []Issue {
+		out := s.f.checkOwn()
+		for _, n := range s.f.Nodes {
 			if !RunsFlow(n.Kind) || strings.TrimSpace(n.Flow) == "" || depth >= maxDepth {
 				continue
 			}
 			add := func(warning bool, format string, args ...any) {
 				out = append(out, Issue{Node: n.ID, Message: fmt.Sprintf(format, args...), Warning: warning})
 			}
-			p := subPath(path, n.Flow)
-			sub, err := load(p)
-			if err != nil {
-				add(false, "%v", err)
-				continue
+			in := s.embedded(n.Flow)
+			if in == nil {
+				if load == nil {
+					continue
+				}
+				var err error
+				if in, err = s.find(n.Flow, load); err != nil {
+					add(false, "%v", err)
+					continue
+				}
 			}
+			sub := in.f
+			used[sub] = true
 			given := sortedKeys(n.With)
 			if n.Kind == KindEach {
 				given = append(given, n.AsName())
@@ -391,13 +404,13 @@ func (f *Flow) CheckFiles(path string, load func(string) (*Flow, error)) []Issue
 				}
 			}
 			if n.Kind == KindFlow {
-				f.checkSubNames(n, sub, func(msg string) { add(true, "%s", msg) })
+				s.f.checkSubNames(n, sub, func(msg string) { add(true, "%s", msg) })
 			}
-			if seen[p] {
+			if seen[in.key] {
 				continue
 			}
-			seen[p] = true
-			for _, i := range check(sub, p, depth+1) {
+			seen[in.key] = true
+			for _, i := range check(in, depth+1) {
 				where := n.Flow
 				if i.Node != "" {
 					where += ": " + i.Node
@@ -405,9 +418,17 @@ func (f *Flow) CheckFiles(path string, load func(string) (*Flow, error)) []Issue
 				add(i.Warning, "%s: %s", where, i.Message)
 			}
 		}
+		// After those it runs, which may run what is embedded here.
+		for _, name := range sortedKeys(s.f.Subflows) {
+			if sub := s.f.Subflows[name]; sub == nil {
+				out = append(out, Issue{Message: fmt.Sprintf("subflows: %s is empty", name)})
+			} else if !used[sub] {
+				out = append(out, Issue{Message: fmt.Sprintf("subflows: no node runs %s", name), Warning: true})
+			}
+		}
 		return out
 	}
-	return check(f, path, 0)
+	return check(&scope{f: f, path: path, key: path}, 0)
 }
 
 // checkSubNames warns of answers of sub-flow node n that sub does not give.

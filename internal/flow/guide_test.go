@@ -48,7 +48,7 @@ func TestSchemas(t *testing.T) {
 		v any
 	}{
 		"flow": {fl, Flow{}}, "node": {fl.Defs["node"], Node{}}, "condition": {fl.Defs["condition"], Cond{}}, "branch": {fl.Defs["branch"], Branch{}},
-		"input": {fl.Defs["input"], Input{}}, "output": {fl.Defs["output"], Output{}},
+		"input": {fl.Defs["input"], Input{}}, "output": {fl.Defs["output"], Output{}}, "bundled case": {fl.Defs["case"], Case{}},
 		"suite": {ts, Suite{}}, "case": {ts.Properties["cases"].Items, Case{}}, "case input": {ts.Properties["cases"].Items.Properties["inputs"].Items, Input{}},
 	} {
 		if got, want := sortedKeys(c.s.Properties), fields(c.v); !slices.Equal(got, want) {

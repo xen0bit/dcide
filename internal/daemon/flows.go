@@ -3,9 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"path"
 
 	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/engine"
@@ -13,7 +11,7 @@ import (
 )
 
 // FlowRunRequest is POST /v1/flows/run: a flow, the flows its sub-flow
-// nodes run (by the file name they give), and the inputs, given whole:
+// nodes run (by the name they give) unless they are in it, and the inputs, given whole:
 // text, or bytes (base64) with what they are. Files are not read by path:
 // the server reads nothing of its disk for a caller.
 type FlowRunRequest struct {
@@ -53,6 +51,7 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		fail(w, http.StatusBadRequest, `the request has no "flow"`)
 		return
 	}
+	req.Flow = req.Flow.With(req.Subflows)
 	if err := req.Flow.Err(); err != nil {
 		fail(w, http.StatusBadRequest, "the flow: %v", err)
 		return
@@ -78,12 +77,7 @@ func (s *server) handleFlowRun(w http.ResponseWriter, r *http.Request, maxBody i
 		Vars:     req.Vars,
 		Script:   req.Script,
 		MaxItems: maxFlowItems,
-		Load: func(p string) (*flow.Flow, error) {
-			if f, ok := req.Subflows[path.Base(p)]; ok {
-				return f, nil
-			}
-			return nil, fmt.Errorf("the request's subflows have no %q", path.Base(p))
-		},
+		Load:     flow.NotGiven,
 		Ask: func(ctx context.Context, q flow.Request) (*engine.Result, error) {
 			res, code, e := s.run(ctx, engine.Job{Questions: q.Questions, Sources: q.Sources, Options: req.Options})
 			if e != nil {

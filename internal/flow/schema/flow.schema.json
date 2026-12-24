@@ -14,9 +14,26 @@
     "params": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "variables a run is given as it begins"},
     "result": {"$ref": "#/$defs/expression", "description": "worked out as a run ends: what an each node collects"},
     "outputs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/output"}, "description": "files a run makes as it ends, by name"},
-    "files": {"type": "array", "items": {"type": "string"}, "description": "of a folder given as input, the files read: patterns, *.c or src/**/*.py, and !test for those that are not (every text file when absent)"}
+    "files": {"type": "array", "items": {"type": "string"}, "description": "of a folder given as input, the files read: patterns, *.c or src/**/*.py, and !test for those that are not (every text file when absent)"},
+    "subflows": {"type": "object", "additionalProperties": {"$ref": "#"}, "description": "flows that its nodes run, and those that these run, by the name the nodes give: looked up here before on disk"},
+    "tests": {"type": "array", "items": {"$ref": "#/$defs/case"}, "description": "cases to try the flow on, as NAME.tests.json has them, in a flow shared as one file"}
   },
   "$defs": {
+    "case": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "inputs": {"type": ["array", "null"], "items": {"$ref": "#/$defs/input"}},
+        "expect": {"type": "string", "description": "the ending"},
+        "expect_error": {"type": "string", "description": "part of the error"},
+        "assert": {"type": "array", "items": {"type": "string"}, "description": "expressions that must be true once the run is over"},
+        "vars": {"type": "object", "description": "the flow's params"},
+        "answers": {"type": "object", "additionalProperties": {"type": ["object", "array"]}, "description": "answers used instead of the model's, by node (review/scan in a flow that node review runs)"},
+        "tags": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "expression": {"type": "string", "description": "see the guide's expressions section"},
     "expressions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/expression"}},
     "name": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},

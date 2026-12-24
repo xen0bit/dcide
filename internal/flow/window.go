@@ -235,12 +235,12 @@ func (w *walker) warn(s string) {
 // they are, so they never take more than three quarters: a piece that is
 // refused after all is cut again. whole is the same for a text that the flow
 // gives no size.
-func (w *walker) room(fr *frame, f *Flow, path string) (room, whole int) {
+func (w *walker) room(fr *frame, s *scope) (room, whole int) {
 	limit := w.r.Tokens
 	if limit <= 0 {
 		limit = unknownTokens
 	}
-	used := w.questionBytes(f, path, 0)
+	used := w.questionBytes(s, 0)
 	for _, in := range fr.inputs {
 		if !in.isFile() {
 			if t, err := w.inputText(in); err == nil {
@@ -254,11 +254,11 @@ func (w *walker) room(fr *frame, f *Flow, path string) (room, whole int) {
 
 // questionBytes is about what the longest ask of f, or of a flow it runs,
 // adds to a text.
-func (w *walker) questionBytes(f *Flow, path string, depth int) int {
+func (w *walker) questionBytes(s *scope, depth int) int {
 	const around, question, option = 256, 100, 16 // what prompts put around them
 	most := 0
-	for i := range f.Nodes {
-		n := &f.Nodes[i]
+	for i := range s.f.Nodes {
+		n := &s.f.Nodes[i]
 		switch {
 		case n.Kind == KindAsk:
 			size := around + len(n.Questions)
@@ -269,8 +269,8 @@ func (w *walker) questionBytes(f *Flow, path string, depth int) int {
 			}
 			most = max(most, size)
 		case RunsFlow(n.Kind) && depth < maxDepth:
-			if sf, p, err := w.load(&frame{path: path, depth: depth}, n); err == nil {
-				most = max(most, w.questionBytes(sf, p, depth+1))
+			if sub, err := w.load(s, n, depth); err == nil {
+				most = max(most, w.questionBytes(sub, depth+1))
 			}
 		}
 	}

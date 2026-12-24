@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -35,7 +37,7 @@ type flowInputArg struct {
 type flowRunArgs struct {
 	Flow     string         `json:"flow,omitempty" jsonschema:"the flow file (NAME.flow.json), by path"`
 	FlowJSON any            `json:"flow_json,omitempty" jsonschema:"the flow itself, as a flow file holds it, instead of a path"`
-	Subflows any            `json:"subflows,omitempty" jsonschema:"with flow_json: the flows its sub-flow nodes run, by the file name they give"`
+	Subflows any            `json:"subflows,omitempty" jsonschema:"with flow_json: the flows its sub-flow nodes run, by the file name they give, unless they are in it under subflows"`
 	Files    []string       `json:"files,omitempty" jsonschema:"inputs: files by path or glob, or a folder: of one, the flow's files patterns say what is read, else every text file, but what git ignores, dot folders, node_modules and vendor"`
 	Include  []string       `json:"include,omitempty" jsonschema:"of a folder, only the files these patterns take, in place of the flow's own: *.c, src/**/*.py"`
 	Exclude  []string       `json:"exclude,omitempty" jsonschema:"of a folder, not the files these patterns take, in place of the flow's own: test, *.min.js"`
@@ -52,6 +54,7 @@ type flowRunArgs struct {
 type flowCheckArgs struct {
 	Paths    []string `json:"paths,omitempty" jsonschema:"flow files, by path or glob"`
 	FlowJSON any      `json:"flow_json,omitempty" jsonschema:"a flow itself, instead of paths"`
+	Subflows any      `json:"subflows,omitempty" jsonschema:"with flow_json: the flows its nodes run, by the file name they give, unless they are in it under subflows"`
 }
 
 type flowShowArgs struct {
@@ -66,6 +69,13 @@ type flowTestArgs struct {
 	Jobs    int      `json:"jobs,omitempty" jsonschema:"cases at once (default 2, at most 8)"`
 	History *bool    `json:"history,omitempty" jsonschema:"keep the runs and the report, so the next test can say what changed (default true)"`
 	knobArgs
+}
+
+type flowBundleArgs struct {
+	Flow      string `json:"flow" jsonschema:"the flow file (NAME.flow.json), by path"`
+	Out       string `json:"out" jsonschema:"the file to write, e.g. shared/NAME.flow.json"`
+	Tests     string `json:"tests,omitempty" jsonschema:"a test set (NAME.tests.json) to put in it too"`
+	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"replace out if it is there"`
 }
 
 type guideArgs struct {
@@ -145,6 +155,14 @@ func (t *tools) registerFlows(s *mcp.Server) {
 		return
 	}
 	addTool(s, t, &mcp.Tool{
+		Name:        "flow_bundle",
+		Description: "Make one file of a flow (by path) that needs no other: the flows its nodes run, its sample inputs, and with tests its test set, are put in it. Share or open that file anywhere: flow_run, flow_check, flow_test, the window and the web page take it as it is. Writes to out, a new file unless overwrite is set.",
+		Annotations: writes("Bundle a flow"),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, a flowBundleArgs) ([]mcp.Content, error) {
+		return t.flowBundle(a)
+	})
+
+	addTool(s, t, &mcp.Tool{
 		Name:        "flow_test",
 		Description: "Run test sets (NAME.tests.json: inputs, each with the ending its run should reach, and expressions that should be true of it) through their flows, and say which cases pass, which fail (with the path taken and what did not hold), and what changed since the last test. Give test sets by path or glob, e.g. **/*.tests.json. Run it after changing a flow.",
 		Annotations: writes("Test flows"),
@@ -194,6 +212,27 @@ func (t *tools) loadFlow(req *mcp.CallToolRequest, p, field string) (*flow.Flow,
 	abs := absUnder(p, t.opts.Base)
 	fl, err := flow.Load(abs)
 	return fl, abs, err
+}
+
+// withSubflows is a flow given whole with the call's subflows in it.
+func withSubflows(req *mcp.CallToolRequest, fl *flow.Flow) (*flow.Flow, error) {
+	raw := rawArg(req, "subflows")
+	if raw == nil {
+		return fl, nil
+	}
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &given); err != nil {
+		return nil, fmt.Errorf("subflows: %w", err)
+	}
+	subs := map[string]*flow.Flow{}
+	for name, b := range given {
+		sub, err := flow.Parse(b)
+		if err != nil {
+			return nil, fmt.Errorf("subflows: %s: %w", name, err)
+		}
+		subs[name] = sub
+	}
+	return fl.With(subs), nil
 }
 
 // flowAsk answers a run's ask nodes with the backend, one at a time.
@@ -303,10 +342,15 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 	} else if fl, fp, err = t.loadFlow(req, a.Flow, "flow_json"); err != nil {
 		return nil, err
 	}
+	if fp == "" {
+		if fl, err = withSubflows(req, fl); err != nil {
+			return nil, err
+		}
+	}
 	tr := trackerOf(ctx)
 	if err := fl.Err(); err != nil {
 		if tr != nil {
-			tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp, nil)}})
+			tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp)}})
 		}
 		return nil, fmt.Errorf("the flow would not run: %w (flow_check lists every issue)", err)
 	}
@@ -346,22 +390,10 @@ func (t *tools) flowRun(ctx context.Context, req *mcp.CallToolRequest, a flowRun
 		r.OnCheckpoint = func(run *flow.Run) { _ = t.opts.History.Save(run) }
 	}
 	if fp == "" {
-		subs := map[string]json.RawMessage{}
-		if raw := rawArg(req, "subflows"); raw != nil {
-			if err := json.Unmarshal(raw, &subs); err != nil {
-				return nil, fmt.Errorf("subflows: %w", err)
-			}
-		}
-		r.Load = func(p string) (*flow.Flow, error) {
-			raw, ok := subs[path.Base(filepath.ToSlash(p))]
-			if !ok {
-				return nil, fmt.Errorf("the flow runs %q: give it in subflows, by that file name", p)
-			}
-			return flow.Parse(raw)
-		}
+		r.Load = flow.NotGiven
 	}
 	if tr != nil {
-		tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp, r.Load)}, Inputs: runInputs(ins), Items: []activity.Item{{State: activity.Running, Inputs: upto(0, len(ins))}}})
+		tr.start(activity.Call{Flows: []activity.Flow{flowDoc(fl, fp)}, Inputs: runInputs(ins), Items: []activity.Item{{State: activity.Running, Inputs: upto(0, len(ins))}}})
 		r.OnOwnStep = func(s flow.Step) { tr.publish(activity.Update{Step: &activity.StepAt{Step: s}}) }
 	}
 	run := r.Run(tr.context(ctx), fl, fp, ins)
@@ -515,10 +547,22 @@ type checkOut struct {
 	Nodes   int      `json:"nodes,omitempty"`
 	Endings []string `json:"endings,omitempty"`
 	Issues  []string `json:"issues,omitempty"`
+	// Needs are the other files the flow runs, and Note what of it.
+	Needs []string `json:"needs_files,omitempty"`
+	Note  string   `json:"note,omitempty"`
 }
 
-func checkFlow(name string, fl *flow.Flow, issues []flow.Issue) checkOut {
+func (t *tools) checkFlow(name string, fl *flow.Flow, p string, load func(string) (*flow.Flow, error)) checkOut {
 	c := checkOut{Flow: name, OK: true, Nodes: len(fl.Nodes), Endings: fl.Endings()}
+	issues := fl.CheckFiles(p, load)
+	for _, n := range fl.Needs(p, load) {
+		if n.Err == nil && !n.Embedded {
+			c.Needs = append(c.Needs, files.Shown(n.Path, t.opts.Base))
+		}
+	}
+	if len(c.Needs) > 0 {
+		c.Note = "it runs these files: whoever it is given to, or opens it in the web page, needs them too, or one file made by flow_bundle"
+	}
 	for _, is := range issues {
 		c.Issues = append(c.Issues, is.String())
 		if !is.Warning {
@@ -541,9 +585,11 @@ func (t *tools) flowCheck(ctx context.Context, req *mcp.CallToolRequest, a flowC
 		if err != nil {
 			out = append(out, checkOut{Flow: "flow_json", Issues: []string{err.Error()}})
 			docs = append(docs, activity.Flow{Name: "flow_json", Error: err.Error()})
+		} else if fl, err = withSubflows(req, fl); err != nil {
+			return nil, err
 		} else {
-			docs = append(docs, flowDoc(fl, "", nil))
-			out = append(out, checkFlow(fl.Name, fl, fl.Check()))
+			docs = append(docs, flowDoc(fl, ""))
+			out = append(out, t.checkFlow(fl.Name, fl, "", flow.NotGiven))
 		}
 	}
 	paths, err := t.paths("paths", a.Paths, nil)
@@ -558,13 +604,37 @@ func (t *tools) flowCheck(ctx context.Context, req *mcp.CallToolRequest, a flowC
 			docs = append(docs, activity.Flow{Name: name, Path: p, Error: err.Error()})
 			continue
 		}
-		docs = append(docs, flowDoc(fl, p, nil))
-		out = append(out, checkFlow(name, fl, fl.CheckFiles(p, nil)))
+		docs = append(docs, flowDoc(fl, p))
+		out = append(out, t.checkFlow(name, fl, p, nil))
 	}
 	if len(out) == 0 {
 		return nil, errors.New("which flows? give paths (globs) or flow_json")
 	}
 	return jsonText(out)
+}
+
+func (t *tools) flowBundle(a flowBundleArgs) ([]mcp.Content, error) {
+	if a.Flow == "" || a.Out == "" {
+		return nil, errors.New("give flow, the flow file, and out, the file to write")
+	}
+	p, out, sp := absUnder(a.Flow, t.opts.Base), absUnder(a.Out, t.opts.Base), ""
+	if out == p {
+		return nil, errors.New("out is the flow itself: write the bundle to another file")
+	}
+	if _, err := os.Stat(out); err == nil && !a.Overwrite {
+		return nil, fmt.Errorf("%s is there already: set overwrite to replace it", a.Out)
+	}
+	if a.Tests != "" {
+		sp = absUnder(a.Tests, t.opts.Base)
+	}
+	b, notes, err := flow.BundleFile(p, sp)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.Save(out); err != nil {
+		return nil, err
+	}
+	return jsonText(map[string]any{"wrote": files.Shown(out, t.opts.Base), "subflows": slices.Sorted(maps.Keys(b.Subflows)), "inputs": len(b.Inputs), "tests": len(b.Tests), "notes": notes})
 }
 
 type suiteOut struct {
@@ -600,7 +670,7 @@ func (t *tools) trackSuites(tr *tracker, suites []string, a flowTestArgs) map[st
 			c.Flows = append(c.Flows, activity.Flow{Name: files.Shown(fp, t.opts.Base), Path: fp, Error: err.Error()})
 			continue
 		}
-		c.Flows = append(c.Flows, flowDoc(fl, fp, nil))
+		c.Flows = append(c.Flows, flowDoc(fl, fp))
 		if fl.Err() != nil {
 			continue // its cases do not run
 		}
@@ -754,7 +824,10 @@ func exampleFiles(ex flow.Example) ([]exampleFile, error) {
 		}
 	}
 	var out []exampleFile
-	for _, n := range append(names, ex.Tests) {
+	if ex.Tests != ex.Flow {
+		names = append(names, ex.Tests)
+	}
+	for _, n := range names {
 		b, err := fs.ReadFile(efs, path.Join(ex.Name, n))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

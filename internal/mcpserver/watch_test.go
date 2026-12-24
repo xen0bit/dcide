@@ -94,7 +94,7 @@ func TestFlowsArePublished(t *testing.T) {
 	callRawOnly(t, cs, "flow_run", `{"flow_json":`+fl+`,"subflows":{"sub.flow.json":`+sub+`},"text":"hello"}`, false)
 	c := last(t, f)
 	it := c.Items[0]
-	if len(c.Flows) != 1 || c.Flows[0].Path != "" || c.Flows[0].Subflows["sub.flow.json"] == nil || len(it.Steps) != 4 || it.Ending != "done" || it.State != activity.Done {
+	if len(c.Flows) != 1 || c.Flows[0].Path != "" || c.Flows[0].Flow.Subflows["sub.flow.json"] == nil || len(it.Steps) != 4 || it.Ending != "done" || it.State != activity.Done {
 		t.Fatalf("%+v", c)
 	}
 	if r := c.Run(it); r == nil || r.Ending != "done" || len(r.Inputs) != 1 || r.Inputs[0].Text != "hello" {

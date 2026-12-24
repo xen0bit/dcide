@@ -39,12 +39,16 @@ Usage:
                            prints each step and the ending
   dcide flow run FLOW --each FILE... [flags]   run it once for each file, on
                            its own, and count the endings
-  dcide flow test TESTS [flags]   run a test set (NAME.tests.json): each case's
+  dcide flow test TESTS [flags]   run a test set (NAME.tests.json, or a flow
+                           file that holds its tests): each case's
                            inputs and the ending expected; exits 1 if any fail
   dcide flow check FLOW... check flows; exits 1 if one would not run
   dcide flow show FLOW     the flow as an outline: nodes, questions, branches
   dcide flow new FILE [--name NAME]   a flow to start from
   dcide flow export FLOW [--format svg|dot] [-o FILE]   draw it
+  dcide flow export FLOW --bundle [--tests] [-o FILE]   one file that needs no
+                           other: with the flows it runs, its sample inputs and
+                           (--tests) its test set in it
   dcide flow history [--flow FLOW] [-n N] [--json]   past runs, newest first
   dcide flow history show ID [--json]   one run, step by step
   dcide flow history rm ID
@@ -683,9 +687,7 @@ func replaysWhole(fl *flow.Flow, script []flow.Step, old *flow.Run) bool {
 	if len(script) < len(old.Steps) || old.Error != "" {
 		return false
 	}
-	a, _ := json.Marshal(fl)
-	b, _ := json.Marshal(old.Flow)
-	return string(a) == string(b)
+	return fl.Recorded(old.Flow)
 }
 
 func flowCheck(args []string, env Env) (int, error) {
@@ -758,11 +760,22 @@ func flowExport(args []string, env Env) error {
 	fs.SetOutput(io.Discard)
 	format := fs.String("format", "svg", "svg or dot")
 	out := fs.StringP("output", "o", "", "the file (default stdout)")
+	bundle := fs.Bool("bundle", false, "one file that needs no other")
+	tests := fs.Bool("tests", false, "with --bundle, the test set beside the flow too")
 	if err := fs.Parse(args); err != nil {
 		return usageError{Err: err}
 	}
 	if fs.NArg() != 1 {
-		return usagef("dcide flow export FLOW [--format svg|dot] [-o FILE]")
+		return usagef("dcide flow export FLOW [--format svg|dot | --bundle [--tests]] [-o FILE]")
+	}
+	if *tests && !*bundle {
+		return usagef("--tests goes with --bundle")
+	}
+	if *bundle {
+		if fs.Changed("format") {
+			return usagef("--bundle writes a flow file, not a drawing: leave --format out")
+		}
+		return exportBundle(fs.Arg(0), *tests, *out, env)
 	}
 	fl, err := flow.Load(fs.Arg(0))
 	if err != nil {
@@ -782,6 +795,34 @@ func flowExport(args []string, env Env) error {
 		return err
 	}
 	return os.WriteFile(*out, []byte(text), 0o644)
+}
+
+// exportBundle writes the flow file at p, and all it needs, as one file.
+func exportBundle(p string, tests bool, out string, env Env) error {
+	p, _ = filepath.Abs(p)
+	if abs, _ := filepath.Abs(out); out != "" && abs == p {
+		return usagef("-o is the flow itself: write the bundle to another file")
+	}
+	sp := ""
+	if tests {
+		sp = strings.TrimSuffix(strings.TrimSuffix(p, ".json"), ".flow") + ".tests.json"
+	}
+	b, notes, err := flow.BundleFile(p, sp)
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		_, _ = fmt.Fprintf(env.Stderr, "dcide: %s\n", n)
+	}
+	if out != "" {
+		return b.Save(out)
+	}
+	text, err := b.Marshal()
+	if err != nil {
+		return err
+	}
+	_, err = env.Stdout.Write(text)
+	return err
 }
 
 func flowHistory(args []string, env Env) (int, error) {

@@ -69,7 +69,8 @@ type Flow struct {
 	Path  string     `json:"path,omitempty"`
 	Saved bool       `json:"saved,omitempty"`
 	Flow  *flow.Flow `json:"flow,omitempty"`
-	// Subflows are the flows its sub-flow nodes run, by file name.
+	// Subflows are the flow files its sub-flow nodes run, by name; those it
+	// embeds are in Flow.
 	Subflows map[string]*flow.Flow `json:"subflows,omitempty"`
 	Issues   []flow.Issue          `json:"issues,omitempty"`
 	// Error is why there is no Flow: a file that is not one.
@@ -417,10 +418,16 @@ func (c *Call) redacted() *Call {
 // bareFlow is a flow whose sample inputs do not say where on this machine
 // they are.
 func bareFlow(f *flow.Flow) *flow.Flow {
-	if f == nil || !slices.ContainsFunc(f.Inputs, func(in flow.Input) bool { return absolute(in.Path) }) {
+	if f == nil || len(f.Subflows) == 0 && !slices.ContainsFunc(f.Inputs, func(in flow.Input) bool { return absolute(in.Path) }) {
 		return f
 	}
 	n := *f
+	if len(f.Subflows) > 0 {
+		n.Subflows = make(map[string]*flow.Flow, len(f.Subflows))
+		for k, s := range f.Subflows {
+			n.Subflows[k] = bareFlow(s)
+		}
+	}
 	n.Inputs = slices.Clone(f.Inputs)
 	for i := range n.Inputs {
 		if absolute(n.Inputs[i].Path) {
