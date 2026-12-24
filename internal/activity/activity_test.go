@@ -261,6 +261,7 @@ func TestAfterARestart(t *testing.T) {
 
 func TestRedacted(t *testing.T) {
 	fl := &flow.Flow{Name: "f", Inputs: []flow.Input{{Path: "/home/someone/x/a.png"}, {Path: "b.png"}}}
+	fl.Subflows = map[string]*flow.Flow{"in": {Name: "in", Inputs: []flow.Input{{Path: "/home/someone/x/c.png"}}}}
 	sub := &flow.Run{Path: "/home/someone/x/sub.flow.json", Inputs: []flow.Input{{Path: "/home/someone/x/a.png"}}}
 	u := start("c")
 	u.Start.Session.Folder = "/home/someone/x"

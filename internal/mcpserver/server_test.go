@@ -135,7 +135,7 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 func TestTools(t *testing.T) {
 	isolate(t)
 	local := connect(t, &fakemodel.Model{}, t.TempDir(), true)
-	want := []string{"ask", "ask_each", "dcide_status", "flow_check", "flow_examples", "flow_run", "flow_show", "flow_test", "guide"}
+	want := []string{"ask", "ask_each", "dcide_status", "flow_bundle", "flow_check", "flow_examples", "flow_run", "flow_show", "flow_test", "guide"}
 	if got := toolNames(t, local); !slices.Equal(got, want) {
 		t.Errorf("local tools %v, want %v", got, want)
 	}

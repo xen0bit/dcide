@@ -41,12 +41,17 @@ func TestFlowRun(t *testing.T) {
 		t.Fatalf("answers %s", ans)
 	}
 
-	r = call(t, "POST", base+"/v1/flows/run", []byte(`{"flow": `+testFlow+`, "inputs": [{"text": "no"}]}`), nil)
+	embedded := strings.TrimSuffix(testFlow, "}") + `, "subflows": {"child.flow.json": ` + childFlow + `}}`
+	r = call(t, "POST", base+"/v1/flows/run", []byte(`{"flow": `+embedded+`, "inputs": [{"text": "yes"}]}`), nil)
+	if r.code != 200 || r.body["ending"] != "yes" {
+		t.Fatalf("a flow with its sub-flow in it: %d %s", r.code, r.raw)
+	}
+	r = call(t, "POST", base+"/v1/flows/run", []byte(`{"flow": `+embedded+`, "inputs": [{"text": "no"}]}`), nil)
 	if r.code != 200 || r.body["ending"] != "no" {
 		t.Fatalf("%d %s", r.code, r.raw)
 	}
 	r = call(t, "POST", base+"/v1/flows/run", []byte(`{"flow": `+testFlow+`, "inputs": [{"text": "yes"}]}`), nil)
-	if r.code != 200 || !strings.Contains(fmt.Sprint(r.body["error"]), "subflows have no") {
+	if r.code != 200 || !strings.Contains(fmt.Sprint(r.body["error"]), "missing sub-flow") || r.body["steps"] != nil {
 		t.Fatalf("missing subflow: %d %s", r.code, r.raw)
 	}
 	for _, bad := range []string{

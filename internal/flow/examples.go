@@ -28,7 +28,8 @@ func ExamplesFS() fs.FS {
 type Example struct {
 	Name    string
 	Summary string
-	// Flow and Tests are the files' names in the example's folder.
+	// Flow and Tests are the files' names in the example's folder: the same
+	// one when the flow holds its tests.
 	Flow, Tests string
 }
 
@@ -49,7 +50,11 @@ func Examples() []Example {
 		if err != nil {
 			continue
 		}
-		out = append(out, Example{Name: name, Summary: f.Summary, Flow: name + ".flow.json", Tests: name + ".tests.json"})
+		ex := Example{Name: name, Summary: f.Summary, Flow: name + ".flow.json", Tests: name + ".tests.json"}
+		if len(f.Tests) > 0 {
+			ex.Tests = ex.Flow
+		}
+		out = append(out, ex)
 	}
 	return out
 }

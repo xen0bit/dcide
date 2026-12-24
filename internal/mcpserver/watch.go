@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -520,26 +519,16 @@ func upto(a, b int) []int {
 	return out
 }
 
-// flowDoc is a flow as the feed has it: with its sub-flows and what is
-// wrong with it. p is its file, "" for one given inline, whose sub-flows
-// load finds.
-func flowDoc(fl *flow.Flow, p string, load func(string) (*flow.Flow, error)) activity.Flow {
-	d := activity.Flow{Name: fl.Name, Path: p, Flow: fl.Clone(), Issues: fl.Check()}
+// flowDoc is a flow as the feed has it: with the flow files it runs and
+// what is wrong with it. p is its file, "" for one given whole.
+func flowDoc(fl *flow.Flow, p string) activity.Flow {
+	d := activity.Flow{Name: fl.Name, Path: p, Flow: fl.Slim()}
+	if p == "" {
+		d.Issues = fl.CheckFiles("", flow.NotGiven)
+	} else {
+		// What is wrong with other files names them: the call's answer says it.
+		d.Issues, d.Subflows = fl.Check(), activity.Subflows(fl, p, nil)
+	}
 	d.Flow.Layout(false)
-	d.Subflows = activity.Subflows(fl, func(from, name string) (*flow.Flow, string, error) {
-		if p == "" {
-			if load == nil {
-				return nil, "", errors.New("not given")
-			}
-			f, err := load(name)
-			return f, "", err
-		}
-		at := name
-		if !filepath.IsAbs(at) {
-			at = filepath.Join(filepath.Dir(from), name)
-		}
-		f, err := flow.Load(at)
-		return f, at, err
-	}, p)
 	return d
 }

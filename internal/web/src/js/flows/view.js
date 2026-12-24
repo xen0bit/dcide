@@ -5,8 +5,8 @@
 
 import { APIError, call, stream, withMedia } from "../api.js";
 import { app, error, info, status, warn } from "../app.js";
-import { button, confirmDialog, copy, debounce, download, fill, h, pickFiles, prompt, select, tabs } from "../dom.js";
-import { namedInputs, pickedItems } from "../files.js";
+import { button, confirmDialog, copy, debounce, download, fill, h, modal, pickFiles, prompt, select, tabs } from "../dom.js";
+import { holder, namedInputs, namesOf, pickedItems } from "../files.js";
 import { answerDialog } from "../human.js";
 import { Inputs, Picture } from "../inputs.js";
 import { fromPlain, parse, stringify, toPlain } from "../ojson.js";
@@ -14,9 +14,10 @@ import * as store from "../store.js";
 import { ProgressBar } from "../progress.js";
 import { EachChart } from "./chart.js";
 import { eachRecords, namesFiles, textClash } from "./each.js";
+import { embed, find, flowName, give, missing, names, testsFor, tops } from "./family.js";
 import { Graph } from "./graph.js";
 import { Inspector, kindLabel } from "./inspector.js";
-import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, subflowNames } from "./model.js";
+import { callFlow, clone, EXT, fileText, forServer, normFlow, parseFlow, testsOf, TESTS_EXT } from "./model.js";
 import { ended, HistoryPane, RunPane, TestsPane, toWire } from "./runs.js";
 
 const UNDO = 100;
@@ -70,15 +71,24 @@ export class FlowsView {
                 if (v) this.export(v);
             },
         });
+        const downloadSel = select([["", "Download ▾"], ["whole", "One file, with all it needs"], ["tests", "One file, with its tests too"], ["alone", "This flow alone"]], "", {
+            class: "menu",
+            title: "save NAME.flow.json, as dcide flow run reads it: with the flows it runs and its sample files in it, or alone",
+            onchange: (e) => {
+                const v = e.target.value;
+                e.target.value = "";
+                if (v) this.download(v);
+            },
+        });
         const toolbar = h(
             "div.toolbar",
             group("File",
                 button("New", () => this.newFlow(), { title: "a new flow: a start, one question, an end for each answer" }),
-                button("Open…", () => this.importFiles(), { title: "read a NAME.flow.json, with the sample files it names (pick them together)" }),
-                button("Open folder…", () => this.importFiles(true), { title: "read the flow in a folder, with its sub-flows, samples and test set" }),
+                button("Open…", () => this.importFiles(), { title: "read a NAME.flow.json, with the flows it runs and the sample files it names, unless they are in it (pick them together)" }),
+                button("Open folder…", () => this.importFiles(true), { title: "read a flow in a folder, with the flows it runs, its samples and test set" }),
                 button("Save", () => this.save(), { title: "keep the flow in this browser (Ctrl+S)" }),
                 button("Save as…", () => this.saveAs(), { title: "keep the flow in this browser under another name" }),
-                button("Download", () => this.download(), { title: "save NAME.flow.json, as dcide flow run reads it" }),
+                downloadSel,
             ),
             group("Build: add a node, then wire it",
                 ["ask", "rule", "set", "jq", "flow", "each", "end"].map((k) => button(`+ ${kindLabel(k)}`, () => this.addNode(k), { class: "small", title: app.info.node_kinds.find((x) => x.kind === k)?.help })),
@@ -101,9 +111,11 @@ export class FlowsView {
             { name: "Tests", content: this.tests.el },
             { name: "History", content: this.history.el },
         ], { small: true, onselect: (n) => n === "History" && this.history.refresh() });
-        const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser; Download writes one as a file for dcide flow run."));
+        const left = h("div.col.lib", h("h3", "Flows"), this.lib, h("div.muted.small", "Flows you save are kept in this browser, each with the flows it runs; Download writes one as a file for dcide flow run."));
         this.banner = h("div.banner", { hidden: true, role: "status" });
-        const center = h("div.col.canvas", this.banner, h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
+        this.lacks = h("div.banner", { hidden: true, role: "status" });
+        this.crumbs = h("div.row.crumbs", { hidden: true });
+        const center = h("div.col.canvas", this.banner, this.lacks, this.crumbs, h("div.row.head", this.title, this.bar.el, h("span.grow"), this.checkNote), toolbar, this.graph.el, this.bottom.el);
         this.side = tabs([
             { name: "Flow", content: this.inspector.el },
             { name: AGGREGATE, content: this.chart.el },
@@ -111,7 +123,10 @@ export class FlowsView {
         this.el = h("div.view.flows", left, center, h("div.col.insp", this.side.el));
         this.closeChart();
         this.agent = null; // the agent's flow this one was opened from: {key, text, agent}
-        this.lent = new Map(); // its sub-flows, by name
+        // Editing a flow that the open one holds: the way back up, and what
+        // the flow here is in (itself first).
+        this.trail = [];
+        this.chain = [];
         this.checkSoon = debounce(() => this.runCheck(), 300);
         this.commitSoon = debounce(() => this.commit(), 400);
         this.el.addEventListener("keydown", (e) => this.key(e));
@@ -136,8 +151,21 @@ export class FlowsView {
         return f ? stringify(forServer(f, { keepBlobs: true })) : "";
     }
 
+    /* whole is the open flow, though one that it holds is being edited. */
+    whole() {
+        return this.trail.length ? this.trail[0].flow : this.flow;
+    }
+
     dirty() {
-        return this.flow && this.text() !== this.savedText;
+        return this.flow && this.text(this.whole()) !== this.savedText;
+    }
+
+    /* put replaces the flow being edited, in the one that holds it too. */
+    put(f) {
+        this.flow = f;
+        this.chain[0] = f;
+        const t = this.trail[this.trail.length - 1];
+        if (t) t.owner.subflows[t.name] = f;
     }
 
     renderTitle() {
@@ -150,7 +178,7 @@ export class FlowsView {
         const saved = (await store.all("flows")).sort((a, b) => a.name.localeCompare(b.name));
         this.savedNames = saved.map((s) => s.name);
         const item = (name, sub, open, del) =>
-            h("li", { class: this.flow?.name === name ? "on" : "", onclick: open, title: sub },
+            h("li", { class: this.flow && this.whole().name === name ? "on" : "", onclick: open, title: sub },
                 h("span.name", name), h("span.muted.small", sub), del ? button("×", (e) => {
                     e.stopPropagation();
                     del();
@@ -164,13 +192,18 @@ export class FlowsView {
         );
     }
 
+    /* heldNames are the flows the open one holds that its nodes can run. */
+    heldNames() {
+        return [...new Set(this.chain.flatMap((f) => Object.keys(f.subflows || {})))];
+    }
+
     flowNames() {
-        return [...new Set([...(this.savedNames || []), ...this.lent.keys(), ...this.examples.map((e) => e.name)])];
+        return [...new Set([...(this.savedNames || []), ...this.examples.map((e) => e.name)])];
     }
 
     async confirmLeave() {
         if (!this.dirty()) return true;
-        return confirmDialog("Unsaved changes", `${this.flow.name} has changes that are not saved. Leave them?`, "Leave them");
+        return confirmDialog("Unsaved changes", `${this.whole().name} has changes that are not saved. Leave them?`, "Leave them");
     }
 
     /* blobOf is an input's file, when this browser keeps it. */
@@ -181,8 +214,9 @@ export class FlowsView {
     async setFlow(f, { savedText, select: sel = "", quiet = false } = {}) {
         this.flow = f;
         this.agent = null;
-        this.lent = new Map();
-        this.lentKept = false;
+        this.trail = [];
+        this.chain = [f];
+        this.crumbs.hidden = true;
         this.banner.hidden = true;
         this.savedText = savedText ?? "";
         this.undo = [];
@@ -238,10 +272,10 @@ export class FlowsView {
         else this.inputs.clear();
         const texts = records.filter((r) => !r.blob);
         if (texts.length > 1) info(`${doc.name} ran on ${texts.length} texts; the Inputs list holds one, the last. Run again uses them all.`);
+        await give(f, (name) => doc.subflows.get(name) || doc.subflows.get(name.split("/").pop()));
         await this.setFlow(f, { savedText: "", quiet: true });
         this.inputs.setTogether(true); // the agent's run read them all
         this.agent = { key, agent, text: agentText(doc) };
-        this.lent = new Map([...doc.subflows].map(([file, sub]) => [flowName(file), sub]));
         if (cases.length && !this.tests.kept) this.tests.lend(cases);
         else if (cases.length) info(`the test set you keep for ${f.name} is shown, not the agent's`);
         if (run) this.showRunResult(run);
@@ -271,7 +305,7 @@ export class FlowsView {
     }
 
     async openSaved(name) {
-        if (name === this.flow?.name && !this.dirty()) return;
+        if (this.flow && name === this.whole().name && !this.trail.length && !this.dirty()) return;
         if (!(await this.confirmLeave())) return;
         const rec = await store.get("flows", name);
         if (!rec) return warn(`${name} is not kept in this browser any more`);
@@ -294,7 +328,7 @@ export class FlowsView {
         await store.del("tests", name);
         await store.del("reports", name);
         await store.removeUnusedBlobs();
-        if (this.flow?.name === name) this.savedText = "";
+        if (this.flow && this.whole().name === name) this.savedText = "";
         await this.refreshLibrary();
         this.renderTitle();
     }
@@ -317,19 +351,17 @@ export class FlowsView {
             const text = await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text());
             const f = parseFlow(text);
             f.inputs = await this.exampleInputs(ex, f.inputs, f.files);
+            const read = (file) => call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(file)}`, { raw: true }).then((r) => r.text());
             if (ex.tests && !(await store.get("tests", f.name))) {
-                const suite = toPlain(parse(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.tests)}`, { raw: true }).then((r) => r.text())));
                 const cases = [];
-                for (const c of suite.cases || []) cases.push({ ...c, inputs: await this.exampleInputs(ex, c.inputs, f.files) });
+                for (const c of ex.tests === ex.flow ? testsOf(text) : toPlain(parse(await read(ex.tests))).cases || []) cases.push({ ...c, inputs: await this.exampleInputs(ex, c.inputs, f.files) });
                 await store.put("tests", f.name, { flow: f.name, cases });
             }
             this.inputs.clear();
-            const subs = new Map();
-            for (const file of ex.files.filter((x) => x.endsWith(EXT) && x !== ex.flow)) {
-                subs.set(flowName(file), parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(file)}`, { raw: true }).then((r) => r.text())));
-            }
+            const subs = [];
+            for (const file of ex.files.filter((x) => x.endsWith(EXT) && x !== ex.flow)) subs.push({ path: file, flow: parseFlow(await read(file)) });
+            embed(f, ex.flow, subs);
             await this.setFlow(f, { savedText: this.text(f), quiet });
-            this.lent = subs;
             this.example = name;
         } catch (e) {
             error(`example ${name}: ${e.message}`);
@@ -352,36 +384,36 @@ export class FlowsView {
     async save() {
         if (!this.flow) return false;
         this.commit();
-        if (!this.flow.name) {
+        const f = this.whole();
+        if (!f.name) {
             status("Give the flow a name first");
             return false;
         }
         if (this.agent && !this.agent.kept) {
             // Not opened from what is kept here: it may be another flow.
-            const was = await store.get("flows", this.flow.name);
-            if (was && stringify(was.flow) !== stringify(forServer(this.flow, { keepBlobs: true })) && !(await confirmDialog("Replace", `Another version of ${this.flow.name} is kept in this browser: replace it with this one? Save as… keeps both.`, "Replace"))) return false;
+            const was = await store.get("flows", f.name);
+            if (was && this.text(normFlow(was.flow)) !== this.text(f) && !(await confirmDialog("Replace", `Another version of ${f.name} is kept in this browser: replace it with this one? Save as… keeps both.`, "Replace"))) return false;
             this.agent.kept = true;
-            if (this.tests.cases.length && !this.tests.kept) await this.tests.keep();
         }
-        if (!this.lentKept) {
-            this.lentKept = true;
-            for (const [name, sub] of this.lent) {
-                if (await store.get("flows", name)) info(`${name}, which ${this.flow.name} runs, is kept in this browser already: yours was left as it is`);
-                else await store.put("flows", name, { name, flow: forServer(sub), saved: new Date().toISOString() });
-            }
+        const tests = this.trail.length ? this.trail[0].tests : this.tests;
+        if (tests.cases.length && !tests.kept) {
+            tests.kept = true;
+            await store.put("tests", f.name, { flow: f.name, cases: tests.cases });
         }
-        const kept = this.examples.some((e) => e.name === this.flow.name) && !this.savedNames?.includes(this.flow.name);
-        if (kept) info(`${this.flow.name} is kept in this browser now; the built-in example stays as it was`);
-        await store.put("flows", this.flow.name, { name: this.flow.name, flow: forServer(this.flow, { keepBlobs: true }), saved: new Date().toISOString() });
-        this.savedText = this.text();
-        localStorage.setItem("dcide.flow", this.flow.name);
+        const kept = this.examples.some((e) => e.name === f.name) && !this.savedNames?.includes(f.name);
+        if (kept) info(`${f.name} is kept in this browser now; the built-in example stays as it was`);
+        await store.put("flows", f.name, { name: f.name, flow: forServer(f, { keepBlobs: true }), saved: new Date().toISOString() });
+        this.savedText = this.text(f);
+        localStorage.setItem("dcide.flow", f.name);
         await this.refreshLibrary();
         this.renderTitle();
-        status(`Saved ${this.flow.name} in this browser`);
+        const n = Object.keys(f.subflows || {}).length;
+        status(`Saved ${f.name} in this browser${n ? `, with the ${n === 1 ? "flow" : `${n} flows`} it runs` : ""}`);
         return true;
     }
 
     async saveAs() {
+        await this.back(0); // the open flow is what is kept, not one it holds
         const name = await prompt("Save as", "Name", this.flow.name);
         if (!name?.trim()) return false;
         const old = this.flow.name;
@@ -401,48 +433,171 @@ export class FlowsView {
         return ok;
     }
 
-    download() {
+    /* download saves the open flow as a file: "whole", with the flows it
+     * runs and its sample files in it, and with its "tests"; or "alone". */
+    async download(how = "whole") {
         this.commit();
-        download(`${this.flow.name}${EXT}`, fileText(this.flow), "application/json");
-        if (this.flow.inputs?.some((i) => i.blob)) info("the flow's sample files are named by their names: put them beside the flow file to run it with dcide flow run");
+        const f = clone(this.whole());
+        if (how === "alone") {
+            f.subflows = undefined;
+            download(`${f.name}${EXT}`, fileText(f), "application/json");
+            const beside = [...names(f), ...f.inputs.filter((i) => i.blob).map((i) => i.path || i.name)];
+            if (beside.length) info(`${f.name}${EXT} needs these beside it to run: ${namesOf(beside)}`);
+            return;
+        }
+        await give(f, (name) => this.kept(name));
+        const lacks = missing(f);
+        const { hold, left } = holder(store.getBlob);
+        const out = forServer({ ...f, inputs: await hold(f.inputs) });
+        if (how === "tests") {
+            const { cases } = this.trail.length ? this.trail[0].tests : this.tests;
+            if (!cases.length) return status(`${f.name} has no tests yet`);
+            out.tests = [];
+            for (const c of cases) out.tests.push({ ...c, inputs: await hold(c.inputs) });
+        }
+        download(`${f.name}${EXT}`, stringify(out, 2) + "\n", "application/json");
+        if (lacks.length) warn(`${f.name}${EXT} is not whole: ${namesOf(lacks)}, which it runs, ${lacks.length === 1 ? "is" : "are"} not here`);
+        if (left.length) warn(`too large to go in ${f.name}${EXT}, put beside it: ${namesOf(left)}`);
+    }
+
+    /* readFlows are the flow files among picked ones, {path, file, flow},
+     * and those that are not flows are told of. */
+    async readFlows(files) {
+        const items = pickedItems(files);
+        const out = [];
+        for (const [i, file] of files.entries()) {
+            if (!file.name.endsWith(EXT) && !(files.length === 1 && file.name.endsWith(".json"))) continue;
+            try {
+                const text = await file.text();
+                out.push({ path: items[i].path, file, text, flow: parseFlow(text) });
+            } catch (e) {
+                error(`${items[i].path} is not a flow: ${e.message}`);
+            }
+        }
+        return out;
+    }
+
+    /* choose asks which of several flows to open. */
+    choose(flows, folder) {
+        return modal(folder ? `The flows in ${folder}` : "Which flow?", (close) => [
+            h("p", `${flows.length} flows here are run by no other. Open one, with the flows it runs:`),
+            h("ul.choose", flows.map((x) => h("li", button(x.flow.name || x.path, () => close(x), { title: x.path }), h("span.muted.small", x.flow.summary || x.path)))),
+        ]);
     }
 
     async importFiles(directory = false) {
         const files = await pickFiles(directory ? { directory } : { accept: ".json,image/*,audio/*,video/*,text/*,.pdf,.docx" });
-        const flows = files.filter((f) => f.name.endsWith(EXT));
-        const top = files[0]?.webkitRelativePath?.split("/")[0];
-        // A folder's own flow is called as it is, or runs the others in it.
-        let ff = flows.find((f) => f.name === top + EXT);
-        if (!ff && flows.length > 1) {
-            const texts = await Promise.all(flows.map((f) => f.text()));
-            ff = flows.find((f) => !texts.some((t) => t.includes(`"${f.name}"`)));
-        }
-        ff ||= flows[0] || (directory ? null : files.find((f) => f.name.endsWith(".json")));
-        if (!ff) return directory && files.length ? warn(`${top} has no ${EXT} file`) : undefined;
-        if (!(await this.confirmLeave())) return;
+        if (!files.length) return;
+        const folder = files[0].webkitRelativePath?.split("/")[0] || "";
+        const flows = await this.readFlows(files);
+        if (!flows.length) return warn(directory ? `${folder} has no ${EXT} file` : `pick a NAME${EXT} file`);
+        const top = tops(flows);
+        const it = top.length === 1 ? top[0] : await this.choose(top, folder);
+        if (!it || !(await this.confirmLeave())) return;
         try {
-            const f = parseFlow(await ff.text());
             const items = pickedItems(files);
-            const dir = items[files.indexOf(ff)].path.split("/").slice(0, -1).join("/");
-            const { inputs, missing } = await namedInputs(items, dir, f.inputs, f.files, store.putBlob);
-            f.inputs = inputs;
-            const subs = new Map();
-            for (const file of flows) if (file !== ff) subs.set(flowName(file.name), parseFlow(await file.text()));
-            if (missing.length) warn(`the flow names sample files not picked with it: ${missing.join(", ")}`);
+            const dir = it.path.split("/").slice(0, -1).join("/");
+            const f = embed(it.flow, it.path, flows);
+            const got = await namedInputs(items, dir, f.inputs, f.files, store.putBlob);
+            f.inputs = got.inputs;
+            if (got.missing.length) warn(`the flow names sample files not picked with it: ${namesOf(got.missing)}`);
             this.inputs.clear();
             await this.setFlow(f, { savedText: "" });
-            this.lent = subs;
-            await this.runCheck();
-            const set = files.find((x) => x.name === `${f.name}.tests.json`);
-            if (set && !this.tests.kept) {
-                const cases = [];
-                for (const c of toPlain(parse(await set.text())).cases || []) cases.push({ ...c, inputs: (await namedInputs(items, dir, c.inputs, f.files, store.putBlob)).inputs });
+            const sets = [];
+            for (const [i, file] of files.entries()) if (file.name.endsWith(TESTS_EXT)) sets.push({ path: items[i].path, suite: toPlain(parse(await file.text())) });
+            const set = testsFor(sets, it.path);
+            const tests = set ? set.suite.cases || [] : testsOf(it.text);
+            if (tests.length && this.tests.kept) info(`the test set you keep for ${f.name} is shown, not the one read with it`);
+            else if (tests.length) {
+                const at = set ? set.path.split("/").slice(0, -1).join("/") : dir;
+                const cases = [], lost = new Set();
+                for (const c of tests) {
+                    const ins = await namedInputs(items, at, c.inputs, f.files, store.putBlob);
+                    ins.missing.forEach((x) => lost.add(x));
+                    cases.push({ ...c, inputs: ins.inputs });
+                }
                 this.tests.lend(cases);
+                if (lost.size) warn(`its tests name files not picked with it: ${namesOf([...lost])}`);
             }
-            status(`Read ${ff.name}: Save keeps it in this browser`);
+            status(`Read ${it.path}: Save keeps it in this browser`);
         } catch (e) {
-            error(`open ${ff.name}: ${e.message}`);
+            error(`open ${it.path}: ${e.message}`);
         }
+    }
+
+    /* supply reads the flows that the open one runs and does not have. */
+    async supply(directory = false) {
+        const files = await pickFiles(directory ? { directory } : { accept: ".json" });
+        if (!files.length) return;
+        const f = this.whole();
+        const before = missing(f);
+        embed(f, "", await this.readFlows(files));
+        const after = missing(f);
+        if (after.some((n) => before.includes(n))) warn(`not among those files: ${namesOf(after.filter((n) => before.includes(n)))}`);
+        this.edited(true);
+        await this.runCheck();
+        this.inspector.show(this.graph.selected);
+        if (!this.check?.missing?.length) status(`${f.name} has the flows it runs: Save keeps them with it`);
+    }
+
+    /* showLacks says which flows the open one runs that are not here, and
+     * takes them. */
+    showLacks() {
+        const lacks = this.check?.missing || [];
+        this.lacks.hidden = !lacks.length;
+        if (!lacks.length) return;
+        fill(this.lacks,
+            h("span", `${this.flow.name} runs ${namesOf(lacks)}, which ${lacks.length === 1 ? "is" : "are"} not here. A browser cannot read the files beside the one you open: pick ${lacks.length === 1 ? "it" : "them"}, or the folder.`),
+            h("span.grow"),
+            button("Select sub-flows…", () => this.supply(), { title: `pick ${namesOf(lacks)}` }),
+            button("Open folder…", () => this.supply(true), { title: "take them from the folder they are in" }));
+    }
+
+    /* openSub edits a flow that a node runs: in place, when the open flow
+     * holds it, else as the flow of its own that it is. */
+    async openSub(name) {
+        const got = find(this.chain, name);
+        if (!got) return this.openByName(flowName(name));
+        this.commit();
+        const at = this.trail.findIndex((t) => t.flow === got.flow);
+        if (at >= 0) return this.back(at); // it runs one that it is in
+        const { cases, kept, last, runs } = this.tests;
+        this.trail.push({ flow: this.flow, chain: this.chain, undo: this.undo, redo: this.redo, committed: this.committed, selected: this.graph.selected, tests: { cases, kept, last, runs }, owner: got.owner, name });
+        this.chain = got.chain;
+        [this.undo, this.redo] = [[], []];
+        await this.turnTo(got.flow, "");
+        await this.tests.load();
+        status(`Editing ${name}, which ${this.trail[this.trail.length - 1].flow.name} runs: Save keeps them together`);
+    }
+
+    /* back goes up to the flow at place i of the trail. */
+    async back(i) {
+        if (i >= this.trail.length) return;
+        this.commit();
+        const t = this.trail[i];
+        this.trail.length = i;
+        [this.chain, this.undo, this.redo, this.committed] = [t.chain, t.undo, t.redo, t.committed];
+        await this.turnTo(t.flow, t.selected, t.committed);
+        Object.assign(this.tests, t.tests);
+        this.tests.render();
+    }
+
+    async turnTo(f, sel, committed) {
+        this.flow = f;
+        this.committed = committed ?? this.text();
+        this.commit(); // what was changed below is one step to undo here
+        this.graph.lit = [];
+        this.graph.litProb = new Map();
+        this.result.clear();
+        this.closeChart();
+        this.crumbs.hidden = !this.trail.length;
+        fill(this.crumbs, this.trail.map((t, i) => [button(`${i ? "" : "← "}${t.flow.name}`, () => this.back(i), { class: "small", title: `back to ${t.flow.name}` }), h("span.muted", "›")]), h("span", this.trail[this.trail.length - 1]?.name || ""));
+        this.unfitted = true;
+        this.select(sel);
+        this.shown();
+        this.renderTitle();
+        await this.runCheck();
+        this.history.refresh();
     }
 
     /* shown is called when the tab shows: a graph drawn while hidden is
@@ -490,7 +645,7 @@ export class FlowsView {
     }
 
     restore(text) {
-        this.flow = parseFlow(text);
+        this.put(parseFlow(text));
         this.committed = text;
         if (!this.flow.nodes.some((n) => n.id === this.graph.selected)) this.graph.selected = "";
         this.draw();
@@ -515,13 +670,14 @@ export class FlowsView {
     async runCheck() {
         if (!this.flow) return;
         try {
-            this.check = await call("flows/check", { body: { flow: forServer(this.flow) } });
+            this.check = await call("flows/check", { body: { flow: forServer(this.flow), subflows: await this.loadSubflows() } });
         } catch (e) {
             this.check = { issues: [{ message: e.message }], runs: false, endings: [] };
         }
         const issues = new Map();
         for (const i of this.check.issues || []) if (i.node && (!i.warning || !issues.has(i.node))) issues.set(i.node, i.warning ? "warning" : "error");
         this.graph.issues = issues;
+        this.showLacks();
         this.draw();
         this.inputs.defaultEach(!namesFiles(this.flow));
         const errs = (this.check.issues || []).filter((i) => !i.warning).length;
@@ -545,7 +701,8 @@ export class FlowsView {
             const r = await callFlow("flows/edit", { op, flow: forServer(this.flow, { keepBlobs: true }), ...extra });
             const blobs = new Map((this.flow.inputs || []).map((i) => [i.name, i.blob]));
             r.flow.inputs = (r.flow.inputs || []).map((i) => ({ ...i, blob: blobs.get(i.name) }));
-            this.flow = r.flow;
+            r.flow.subflows = this.flow.subflows; // with the files their samples keep
+            this.put(r.flow);
             this.edited(true);
             return r;
         } catch (e) {
@@ -598,34 +755,31 @@ export class FlowsView {
 
     subflowEndings(n) {
         if (!n?.flow) return [];
-        const name = n.flow.split("/").pop().replace(/\.flow\.json$|\.json$/, "");
-        return this.subflowCache?.get(name)?.nodes.filter((m) => m.kind === "end" && m.ending).map((m) => m.ending) || [];
+        const f = find(this.chain, n.flow)?.flow || this.subflowCache?.get(flowName(n.flow));
+        return f?.nodes.filter((m) => m.kind === "end" && m.ending).map((m) => m.ending) || [];
     }
 
-    async loadSubflows() {
+    /* kept is a flow that no node's own flow holds: one kept in this
+     * browser, or an example, by its name; null when there is none. */
+    async kept(file) {
         this.subflowCache = this.subflowCache || new Map();
-        const out = {};
-        const seen = new Set();
-        const want = [...subflowNames(this.flow)];
-        while (want.length) {
-            const file = want.shift();
-            const name = file.replace(/\.flow\.json$|\.json$/, "");
-            if (seen.has(name)) continue;
-            seen.add(name);
-            let f = this.lent.get(name) || null;
-            const rec = f ? null : await store.get("flows", name);
-            if (f) f = normFlow(forServer(f));
-            else if (rec) f = normFlow(rec.flow);
-            else if (this.examples.some((e) => e.name === name)) {
-                const ex = this.examples.find((e) => e.name === name);
-                f = parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text()));
-            }
-            if (!f) continue;
-            this.subflowCache.set(name, f);
-            out[`${name}${EXT}`] = forServer(f);
-            want.push(...subflowNames(f));
-        }
-        return out;
+        const name = flowName(file);
+        const rec = await store.get("flows", name);
+        let f = rec ? normFlow(rec.flow) : null;
+        const ex = f ? null : this.examples.find((e) => e.name === name);
+        if (ex) f = parseFlow(await call(`examples/${encodeURIComponent(name)}/${encodeURIComponent(ex.flow)}`, { raw: true }).then((r) => r.text()));
+        if (f) this.subflowCache.set(name, f);
+        else this.subflowCache.delete(name);
+        return f;
+    }
+
+    /* loadSubflows are the flows that the one here runs and does not hold:
+     * from the flows it is in, else kept in this browser. */
+    async loadSubflows() {
+        const f = clone(this.flow);
+        const own = new Set(Object.keys(f.subflows || {}));
+        await give(f, (name) => find(this.chain, name)?.flow || this.kept(name));
+        return Object.fromEntries(Object.entries(f.subflows || {}).filter(([k]) => !own.has(k)).map(([k, x]) => [k, forServer(x)]));
     }
 
     async flowRequest() {
@@ -1012,8 +1166,6 @@ export class FlowsView {
 function agentText(doc) {
     return stringify([forServer(doc.flow), [...doc.subflows].map(([k, f]) => [k, forServer(f)])]);
 }
-
-const flowName = (file) => file.replace(/\.flow\.json$|\.json$/, "");
 
 function shq(s) {
     return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;

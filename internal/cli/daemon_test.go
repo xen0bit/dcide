@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/xen0bit/dcide/internal/d1"
+	"github.com/xen0bit/dcide/internal/d1/assets"
 	"github.com/xen0bit/dcide/internal/daemon"
 	"github.com/xen0bit/dcide/internal/engine"
 	"github.com/xen0bit/dcide/internal/fakemodel"
@@ -474,5 +475,19 @@ func TestUnloadStopsTheDaemon(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.Socket); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("socket: %v", err)
+	}
+}
+
+// TestHeldModel: a load says which model it is loading, not d1-2B always.
+func TestHeldModel(t *testing.T) {
+	t.Setenv("DCIDE_MODEL", "")
+	for want, st := range map[string]*daemon.Status{
+		"clef-flash":             {Options: daemon.ModelOptions{Model: "clef-flash"}},
+		"kev-4b":                 {Options: daemon.ModelOptions{Model: "clef-flash"}, Info: &d1.Info{Model: "kev-4b"}},
+		assets.DefaultDecision(): {},
+	} {
+		if got := heldModel(st); got != want {
+			t.Errorf("%+v: %q, not %q", st.Options, got, want)
+		}
 	}
 }

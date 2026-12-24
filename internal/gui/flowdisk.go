@@ -50,7 +50,7 @@ func (v *flowsView) diskChanged() bool {
 		return false
 	}
 	if now.text != v.disk.text {
-		mine := v.marshal()
+		mine := flowText(v.whole())
 		if f, err := flow.Parse([]byte(now.text)); err != nil || !sameFlow(f, mine) {
 			return true
 		}
@@ -95,7 +95,7 @@ func (v *flowsView) askDisk() {
 func (v *flowsView) keepMine() {
 	v.disk = readDisk(v.path)
 	// What is here is not what the file has.
-	if f, err := flow.Parse([]byte(v.disk.text)); err != nil || !sameFlow(f, v.marshal()) {
+	if f, err := flow.Parse([]byte(v.disk.text)); err != nil || !sameFlow(f, flowText(v.whole())) {
 		v.saved = v.disk.text
 	}
 	v.banner.hide()
@@ -119,50 +119,6 @@ func (v *flowsView) reload() {
 // and its version when it was opened.
 type agentOrigin struct {
 	key, agent, text string
-}
-
-// loader reads sub-flows: those an agent's flow came with, or files.
-func (v *flowsView) loader() func(string) (*flow.Flow, error) {
-	lent := v.lent
-	return func(p string) (*flow.Flow, error) {
-		if f := lent[filepath.Base(p)]; f != nil {
-			return f.Clone(), nil
-		}
-		return flow.Load(p)
-	}
-}
-
-// saveLent writes an agent's sub-flows beside the flow, now that it has a
-// file, where its nodes look for them.
-func (v *flowsView) saveLent() {
-	lent := v.lent
-	v.lent, v.agent = nil, nil
-	seen := map[string]bool{}
-	var walk func(f *flow.Flow, dir string)
-	walk = func(f *flow.Flow, dir string) {
-		for _, n := range f.Nodes {
-			sub := lent[filepath.Base(n.Flow)]
-			if !flow.RunsFlow(n.Kind) || sub == nil || !filepath.IsLocal(n.Flow) {
-				continue
-			}
-			p := filepath.Join(dir, n.Flow)
-			if seen[p] {
-				continue
-			}
-			seen[p] = true
-			if fileExists(p) {
-				v.w.infof("%s is there already, and was left as it is", p)
-			} else if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				v.w.errorf("save the sub-flow: %v", err)
-			} else if err := sub.Save(p); err != nil {
-				v.w.errorf("save the sub-flow: %v", err)
-			} else {
-				v.w.infof("saved %s, which the flow runs", p)
-			}
-			walk(sub, filepath.Dir(p))
-		}
-	}
-	walk(v.f, filepath.Dir(v.path))
 }
 
 // banner is a line above a view, with what to do about it.

@@ -290,3 +290,41 @@ func TestFlowEachNode(t *testing.T) {
 		t.Fatalf("going on: %d %s %s", r.code, r.stdout, r.stderr)
 	}
 }
+
+// TestFlowBundle runs and tests the review-repo example as one file.
+func TestFlowBundle(t *testing.T) {
+	t.Setenv("DCIDE_HISTORY", t.TempDir())
+	dir := t.TempDir()
+	if r := runT(t, "", "flow", "examples", dir); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	ex := filepath.Join(dir, "review-repo")
+	fp, one := filepath.Join(ex, "review-repo.flow.json"), filepath.Join(dir, "one.flow.json")
+	for _, bad := range [][]string{{"--tests"}, {"--bundle", "--format", "svg"}, {"--bundle", "-o", fp}} {
+		if r := runT(t, "", append([]string{"flow", "export", fp}, bad...)...); r.code != ExitError {
+			t.Errorf("%v: %d", bad, r.code)
+		}
+	}
+	if r := runT(t, "", "flow", "export", fp, "--bundle", "--tests", "-o", one); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	b, err := os.ReadFile(one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := runT(t, "", "flow", "export", fp, "--bundle", "--tests"); r.stdout != string(b) {
+		t.Error("stdout has another bundle than the file")
+	}
+	if err := os.RemoveAll(ex); err != nil {
+		t.Fatal(err)
+	}
+	if r := runT(t, "", "flow", "check", one); r.code != 0 || !strings.Contains(r.stdout, ": ok, ") {
+		t.Errorf("check: %d %s", r.code, r.stdout)
+	}
+	if r := runT(t, "", "flow", "run", one, "--no-daemon"); r.code != 0 || !strings.Contains(r.stdout, "greet.c") {
+		t.Errorf("run: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if r := runT(t, "", "flow", "test", one, "--tag", "logic", "--no-daemon"); r.code != 0 || !strings.Contains(r.stdout, "1 passed, 0 failed") {
+		t.Errorf("test: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+}

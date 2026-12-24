@@ -22,6 +22,19 @@ A review, in steps: an each over windows(inputs) collects raw findings; a set no
 
 A list has no fields: `vars.findings.lines` is an error. Ask its items, `map(vars.findings, .lines)`, or one of them, `vars.findings[0].lines`.
 
+## Where the flows it runs are
+
+"flow", on an each or a flow node, names a flow in one of two places, tried in this order:
+
+- "subflows" of the flow itself, by exactly that name: `"subflows": {"scan.flow.json": {"name": "scan", "start": ..., "nodes": [...]}}`. One of those can use the ones beside it, and can have "subflows" of its own, which it looks in first.
+- A file of that name, from the folder of the flow that names it.
+
+Keep them as files while you work on them. `dcide flow export FLOW --bundle` (flow_bundle over MCP) then makes one file with every flow it runs, and its sample inputs, in it; `--tests` ("tests") puts the test set in too, under "tests". That file runs, and passes `dcide flow test`, anywhere on its own.
+
+A run whose sub-flow is in neither place is refused before anything is asked, by the names of all that are missing; flow_check names them too.
+
+The web page (`dcide serve --http`) cannot read the files beside one you open: a browser gives it only the files picked. Give a person the bundle to open there. Opened alone, a flow whose sub-flows are files says which it needs, and has **Select sub-flows…** and **Open folder…** to take them; a folder with several flows asks which to open. Over HTTP, and with "flow_json", no file is read at all: send a bundle, or the flows in the call's "subflows".
+
 ## Reshaping with jq
 
 For what expressions are clumsy at, such as grouping, joining lists and pairing items, a jq node runs a jq program over the run and keeps its value in a variable:

@@ -475,7 +475,13 @@ dcide load --http 127.0.0.1:8080   # then open http://127.0.0.1:8080/ui/
   the flow wants, named by their paths (`src/a.c`), up to 1000. A browser
   cannot ask git, so what `.gitignore` names is not left out; dot folders,
   `node_modules`, `vendor` and binaries are. **Open folder…** reads a flow
-  with its sub-flows, samples and test set.
+  with the flows it runs, samples and test set, asking which when the folder
+  has several.
+- A browser cannot read the files beside the one you open. A flow opened alone
+  says which flows it runs are missing, and **Select sub-flows…** or **Open
+  folder…** takes them; a [bundle](#one-file) needs none. From then on they are
+  kept with the flow: **Save** and **Download** take them along, and **Edit**,
+  on a node that runs one, opens it in place.
 - What the page makes stays in the browser: flows, test sets, saved asks,
   the history of runs, and the files they name. Settings shows how much,
   with a Clear button for each; **Download** and the **File** menu write
@@ -527,7 +533,7 @@ flow file, **Each** nodes run one over every file, or every finding, and
 flow is a JSON file, `NAME.flow.json`; `dcide flow guide` says how to write one.
 
 ```bash
-dcide flow examples ./examples            # four flows, their inputs and tests
+dcide flow examples ./examples            # six flows, their inputs and tests
 dcide flow run examples/support-triage/support-triage.flow.json \
     examples/support-triage/emails/refund.txt
 dcide flow test examples/support-triage/support-triage.tests.json
@@ -639,6 +645,21 @@ dcide flow test review.tests.json --tag logic  # only the cases tagged so
 A long run that fails or is stopped is kept with what it did so far, and
 `flow replay RUN` goes on from there.
 
+### One file
+
+A Sub-flow or Each node names the flow it runs. That is a file beside the flow,
+or one in the flow itself, under `subflows`. Files are easier to work on; one
+file is easier to hand over, and is what a browser can open:
+
+```bash
+dcide flow export review-repo.flow.json --bundle --tests -o review.flow.json
+dcide flow run review.flow.json ./repo      # needs no other file
+dcide flow test review.flow.json            # its tests are in it too
+```
+
+The bundle holds every flow it runs, its sample inputs and, with `--tests`, its
+test set. A flow that is in neither place is named before anything is asked.
+
 A test case can say more than the ending: `assert` lists expressions that
 must be true of the run (`"passes(\"scan\", \"rate\")"`,
 `"overlaps(vars.findings[0], [10, 14])"`), `expect_error` the error it
@@ -662,12 +683,14 @@ The examples run offline, and their tests pass with d1-2B:
   it, gathers what it finds by file with jq, checks each file again, and
   writes a report. It asks only yes/no and choice questions, so every
   decision model can run it.
+- **review-repo-bundle** is review-repo as one file, with the flows it runs,
+  sample code and tests in it.
 
 Over HTTP, `dcide serve --http ADDR` runs a flow sent in the request body:
 `POST /v1/flows/run` with `{"flow": {...}, "inputs": [{"text": "..."}]}`
-(pictures as base64 `data`), and returns the run. `subflows` has the flows
-it runs, by file name, `vars` its params, and `script` the steps of an
-earlier run to go on from.
+(pictures as base64 `data`), and returns the run. The flows it runs are in it,
+as in a [bundle](#one-file), or in `subflows`, by file name; `vars` has its
+params, and `script` the steps of an earlier run to go on from.
 
 ## Agents: dcide over MCP
 
@@ -702,6 +725,7 @@ with the skill alone.
 | `flow_run`, `flow_check`, `flow_show` | run a flow (a file, or `flow_json`) over inputs (`files` takes paths, globs and folders), and return the path taken, the ending and the files it makes; go on with a run that stopped (`resume`); check one; outline one |
 | `flow_test` | run test sets, by path or glob, and say what passes, what fails and what changed |
 | `guide` | how to write flows and test sets, a section at a time, with JSON Schemas |
+| `flow_bundle` | write a flow as [one file](#one-file), with the flows it runs, its sample inputs and its tests in it |
 | `flow_examples` | the built-in flows: listed, read, or copied out |
 | `dcide_status` | what answers, without loading anything: the models, what is downloaded, the loaded model |
 

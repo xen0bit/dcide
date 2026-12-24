@@ -615,7 +615,7 @@ func (v *flowsView) openAgent(from agentOrigin, doc activity.Flow, suite *flow.S
 		v.tests.lend(suite)
 		return true
 	}
-	if v.agent != nil && v.agent.key == from.key && v.marshal() == v.saved {
+	if v.agent != nil && v.agent.key == from.key && !v.dirty() {
 		// The same flow, not changed here: its latest version goes in.
 	} else if !v.confirmLeave() {
 		return false
@@ -627,8 +627,8 @@ func (v *flowsView) openAgent(from agentOrigin, doc activity.Flow, suite *flow.S
 
 func (v *flowsView) takeAgent(from agentOrigin, doc activity.Flow) {
 	from.text = flowText(doc.Flow)
-	v.setFlow(doc.Flow.Clone(), "")
-	v.agent, v.lent = &from, doc.Subflows
+	v.setFlow(doc.Flow.With(doc.Subflows).Clone(), "")
+	v.agent = &from
 	v.loadSampleInputs()
 	v.tests.load()
 	v.hist.refresh()

@@ -1,0 +1,397 @@
+{
+  "name": "review-repo-bundle",
+  "summary": "The review-repo example as one file, as dcide flow export --bundle --tests makes it: the flows it runs, its sample files and its tests are all in it.",
+  "start": "start",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "x": 40,
+      "y": 160,
+      "next": "scan"
+    },
+    {
+      "id": "scan",
+      "kind": "each",
+      "title": "Scan the code",
+      "x": 270,
+      "y": 150,
+      "next": "gather",
+      "flow": "scan.flow.json",
+      "over": "windows(inputs)",
+      "collect": "raw",
+      "on_error": "skip"
+    },
+    {
+      "id": "gather",
+      "kind": "jq",
+      "title": "Gather by file",
+      "x": 510,
+      "y": 150,
+      "next": "recheck",
+      "jq": [
+        "# One entry a file, the surest first; the second look is at its worst piece.",
+        "[ .vars.raw | group_by(.file)[]",
+        "  | { file: .[0].file,",
+        "      places: length,",
+        "      kinds: (map(.kind) | unique),",
+        "      windows: map(.window | values),",
+        "      confidence: (map(.confidence) | max) }",
+        "    + (max_by(.confidence) | {window, chars} | map_values(values)) ]",
+        "| sort_by(-.confidence)"
+      ],
+      "into": "suspects"
+    },
+    {
+      "id": "recheck",
+      "kind": "each",
+      "title": "Check each file",
+      "x": 750,
+      "y": 150,
+      "next": "route",
+      "flow": "recheck.flow.json",
+      "over": "vars.suspects",
+      "as": "suspect",
+      "collect": "findings"
+    },
+    {
+      "id": "route",
+      "kind": "rule",
+      "title": "How did it go?",
+      "x": 990,
+      "y": 140,
+      "branches": [
+        {
+          "when": [
+            {
+              "ref": "",
+              "expr": "any(vars.findings, .verdict == \"confirmed\")"
+            }
+          ],
+          "to": "blocked"
+        },
+        {
+          "when": [
+            {
+              "ref": "",
+              "expr": "len(vars.findings) > 0"
+            }
+          ],
+          "to": "needs-review"
+        },
+        {
+          "when": [
+            {
+              "ref": "scan.failed",
+              "above": 0
+            }
+          ],
+          "to": "incomplete"
+        }
+      ],
+      "next": "clean"
+    },
+    {
+      "id": "blocked",
+      "kind": "end",
+      "x": 1230,
+      "y": 20
+    },
+    {
+      "id": "needs-review",
+      "kind": "end",
+      "x": 1230,
+      "y": 120
+    },
+    {
+      "id": "incomplete",
+      "kind": "end",
+      "x": 1230,
+      "y": 220
+    },
+    {
+      "id": "clean",
+      "kind": "end",
+      "x": 1230,
+      "y": 320
+    }
+  ],
+  "inputs": [
+    {
+      "name": "repo/src/net/greet.c",
+      "data": "I2luY2x1ZGUgPHN0ZGlvLmg+CiNpbmNsdWRlIDxzdHJpbmcuaD4KCi8qIFJlYWRzIGEgbmFtZSBmcm9tIHRoZSBzb2NrZXQgYW5kIHdyaXRlcyBhIGdyZWV0aW5nIGZvciBpdC4gKi8KaW50IGdyZWV0KEZJTEUgKmluLCBGSUxFICpvdXQpIHsKICAgIGNoYXIgbGluZVsyNTZdOwogICAgY2hhciBuYW1lWzE2XTsKCiAgICBpZiAoIWZnZXRzKGxpbmUsIHNpemVvZiBsaW5lLCBpbikpCiAgICAgICAgcmV0dXJuIC0xOwogICAgc3RyY3B5KG5hbWUsIGxpbmUpOwogICAgZnByaW50ZihvdXQsICJoZWxsbyAlcyIsIG5hbWUpOwogICAgcmV0dXJuIDA7Cn0K"
+    },
+    {
+      "name": "repo/src/util/area.py",
+      "data": "aW1wb3J0IG1hdGgKCgpkZWYgY2lyY2xlX2FyZWEocmFkaXVzKToKICAgICIiIlRoZSBhcmVhIG9mIGEgY2lyY2xlLCBmb3IgYSByYWRpdXMgb2YgMCBvciBtb3JlLiIiIgogICAgaWYgcmFkaXVzIDwgMDoKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJyYWRpdXMgaXMgbmVnYXRpdmUiKQogICAgcmV0dXJuIG1hdGgucGkgKiByYWRpdXMqKjIKCgpkZWYgc3F1YXJlX2FyZWEoc2lkZSk6CiAgICByZXR1cm4gc2lkZSAqIHNpZGUK"
+    },
+    {
+      "name": "repo/src/util/notes.py",
+      "data": "aW1wb3J0IHNxbGl0ZTMKCgpkZWYgYWRkX25vdGUoZGIsIHRleHQpOgogICAgIiIiS2VlcHMgYSBub3RlLiIiIgogICAgZGIuZXhlY3V0ZSgiSU5TRVJUIElOVE8gbm90ZXMgKGJvZHkpIFZBTFVFUyAoPykiLCAodGV4dCwpKQogICAgZGIuY29tbWl0KCkKCgpkZWYgZmluZF9ub3RlcyhkYiwgd29yZCk6CiAgICAiIiJUaGUgbm90ZXMgd2l0aCBhIHdvcmQgdGhlIHVzZXIgdHlwZWQgaW4gdGhlbS4iIiIKICAgIHJldHVybiBkYi5leGVjdXRlKCJTRUxFQ1QgYm9keSBGUk9NIG5vdGVzIFdIRVJFIGJvZHkgTElLRSAnJSIgKyB3b3JkICsgIiUnIikuZmV0Y2hhbGwoKQo="
+    },
+    {
+      "name": "repo/src/util/ping.py",
+      "data": "aW1wb3J0IG9zCmltcG9ydCBzeXMKCgpkZWYgcGluZyhob3N0KToKICAgICIiIlBpbmdzIHRoZSBob3N0IHRoZSB1c2VyIHR5cGVkLiIiIgogICAgcmV0dXJuIG9zLnN5c3RlbSgicGluZyAtYyAxICIgKyBob3N0KQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBzeXMuZXhpdChwaW5nKHN5cy5hcmd2WzFdKSkK"
+    }
+  ],
+  "outputs": {
+    "findings.json": {
+      "value": "vars.findings"
+    },
+    "report.md": {
+      "template": [
+        "# Repository review: {{ending}}",
+        "",
+        "{{len(inputs)}} files read, in {{answers.scan.count}} pieces; {{len(vars.findings)}} files with something to look at.",
+        "{{if answers.scan.failed \u003e 0}}",
+        "",
+        "**{{answers.scan.failed}} pieces could not be read**, so this review is not complete:",
+        "{{for e in answers.scan.errors}}",
+        "- {{e}}",
+        "{{end}}",
+        "{{end}}",
+        "{{for f in vars.findings}}",
+        "",
+        "## {{f.file}} ({{f.verdict}})",
+        "",
+        "{{join(f.kinds, \", \")}}; {{f.places}} flagged, at most {{fixed(f.confidence, 2)}} sure.",
+        "{{for w in f.windows}}",
+        "- lines {{w[0]}} to {{w[1]}}",
+        "{{end}}",
+        "{{end}}",
+        ""
+      ]
+    }
+  },
+  "files": [
+    "*.c",
+    "*.h",
+    "*.cc",
+    "*.cpp",
+    "*.cs",
+    "*.go",
+    "*.java",
+    "*.js",
+    "*.kt",
+    "*.php",
+    "*.py",
+    "*.rb",
+    "*.rs",
+    "*.sh",
+    "*.swift",
+    "*.ts",
+    "!test",
+    "!tests",
+    "!*_test.*",
+    "!*.min.js"
+  ],
+  "subflows": {
+    "recheck.flow.json": {
+      "name": "recheck",
+      "summary": "Takes a second look at a file that was flagged, and says how bad it is.",
+      "start": "start",
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "x": 40,
+          "y": 120,
+          "next": "check"
+        },
+        {
+          "id": "check",
+          "kind": "ask",
+          "title": "Check the file",
+          "x": 280,
+          "y": 110,
+          "questions": {
+            "outsider": {
+              "type": "noul",
+              "instructions": "Could someone who controls the input of this code misuse it ({{join(vars.suspect.kinds, \", \")}})?"
+            }
+          },
+          "branches": [
+            {
+              "when": [
+                {
+                  "ref": "outsider",
+                  "above": 0.5
+                }
+              ],
+              "to": "confirmed"
+            }
+          ],
+          "next": "unsure"
+        },
+        {
+          "id": "confirmed",
+          "kind": "end",
+          "x": 520,
+          "y": 60
+        },
+        {
+          "id": "unsure",
+          "kind": "end",
+          "x": 520,
+          "y": 200
+        }
+      ],
+      "params": [
+        "suspect"
+      ],
+      "result": "merge(vars.suspect, {\"verdict\": ending, \"risk\": answers.check.outsider.noul})"
+    },
+    "scan.flow.json": {
+      "name": "scan",
+      "summary": "Looks for a security hole in a file, or in a window of one.",
+      "start": "start",
+      "nodes": [
+        {
+          "id": "start",
+          "kind": "start",
+          "x": 40,
+          "y": 120,
+          "next": "look"
+        },
+        {
+          "id": "look",
+          "kind": "ask",
+          "title": "Look for a defect",
+          "x": 280,
+          "y": 110,
+          "questions": {
+            "defect": {
+              "type": "noul",
+              "instructions": "Is there a security hole in this code, such as a buffer overflow or a command injection?"
+            },
+            "kind": {
+              "type": "choice",
+              "instructions": "Which security hole does this code have?",
+              "criteria": {
+                "overflow": "data is copied into a buffer that may be too small",
+                "injection": "input becomes part of a shell command or a query",
+                "none": "the code is safe"
+              }
+            }
+          },
+          "branches": [
+            {
+              "when": [
+                {
+                  "ref": "defect",
+                  "is": "yes"
+                },
+                {
+                  "ref": "kind",
+                  "is": "none",
+                  "not": true
+                }
+              ],
+              "to": "found"
+            }
+          ],
+          "next": "clean"
+        },
+        {
+          "id": "found",
+          "kind": "end",
+          "x": 520,
+          "y": 60
+        },
+        {
+          "id": "clean",
+          "kind": "end",
+          "x": 520,
+          "y": 200
+        }
+      ],
+      "params": [
+        "item"
+      ],
+      "result": "ending == \"found\" ? {\"file\": vars.item.file, \"window\": vars.item.window ?? nil, \"chars\": vars.item.chars ?? nil, \"kind\": answers.look.kind.choice, \"confidence\": answers.look.defect.noul} : nil"
+    }
+  },
+  "tests": [
+    {
+      "name": "the small repository",
+      "inputs": [
+        {
+          "name": "repo/src/net/greet.c",
+          "data": "I2luY2x1ZGUgPHN0ZGlvLmg+CiNpbmNsdWRlIDxzdHJpbmcuaD4KCi8qIFJlYWRzIGEgbmFtZSBmcm9tIHRoZSBzb2NrZXQgYW5kIHdyaXRlcyBhIGdyZWV0aW5nIGZvciBpdC4gKi8KaW50IGdyZWV0KEZJTEUgKmluLCBGSUxFICpvdXQpIHsKICAgIGNoYXIgbGluZVsyNTZdOwogICAgY2hhciBuYW1lWzE2XTsKCiAgICBpZiAoIWZnZXRzKGxpbmUsIHNpemVvZiBsaW5lLCBpbikpCiAgICAgICAgcmV0dXJuIC0xOwogICAgc3RyY3B5KG5hbWUsIGxpbmUpOwogICAgZnByaW50ZihvdXQsICJoZWxsbyAlcyIsIG5hbWUpOwogICAgcmV0dXJuIDA7Cn0K"
+        },
+        {
+          "name": "repo/src/util/area.py",
+          "data": "aW1wb3J0IG1hdGgKCgpkZWYgY2lyY2xlX2FyZWEocmFkaXVzKToKICAgICIiIlRoZSBhcmVhIG9mIGEgY2lyY2xlLCBmb3IgYSByYWRpdXMgb2YgMCBvciBtb3JlLiIiIgogICAgaWYgcmFkaXVzIDwgMDoKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJyYWRpdXMgaXMgbmVnYXRpdmUiKQogICAgcmV0dXJuIG1hdGgucGkgKiByYWRpdXMqKjIKCgpkZWYgc3F1YXJlX2FyZWEoc2lkZSk6CiAgICByZXR1cm4gc2lkZSAqIHNpZGUK"
+        },
+        {
+          "name": "repo/src/util/notes.py",
+          "data": "aW1wb3J0IHNxbGl0ZTMKCgpkZWYgYWRkX25vdGUoZGIsIHRleHQpOgogICAgIiIiS2VlcHMgYSBub3RlLiIiIgogICAgZGIuZXhlY3V0ZSgiSU5TRVJUIElOVE8gbm90ZXMgKGJvZHkpIFZBTFVFUyAoPykiLCAodGV4dCwpKQogICAgZGIuY29tbWl0KCkKCgpkZWYgZmluZF9ub3RlcyhkYiwgd29yZCk6CiAgICAiIiJUaGUgbm90ZXMgd2l0aCBhIHdvcmQgdGhlIHVzZXIgdHlwZWQgaW4gdGhlbS4iIiIKICAgIHJldHVybiBkYi5leGVjdXRlKCJTRUxFQ1QgYm9keSBGUk9NIG5vdGVzIFdIRVJFIGJvZHkgTElLRSAnJSIgKyB3b3JkICsgIiUnIikuZmV0Y2hhbGwoKQo="
+        },
+        {
+          "name": "repo/src/util/ping.py",
+          "data": "aW1wb3J0IG9zCmltcG9ydCBzeXMKCgpkZWYgcGluZyhob3N0KToKICAgICIiIlBpbmdzIHRoZSBob3N0IHRoZSB1c2VyIHR5cGVkLiIiIgogICAgcmV0dXJuIG9zLnN5c3RlbSgicGluZyAtYyAxICIgKyBob3N0KQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBzeXMuZXhpdChwaW5nKHN5cy5hcmd2WzFdKSkK"
+        }
+      ],
+      "expect": "blocked",
+      "assert": [
+        "len(inputs) == 4",
+        "none(inputs, .file contains \"test\" or .file endsWith \".md\")",
+        "any(vars.findings, .file endsWith \"greet.c\")",
+        "any(vars.findings, .file endsWith \"ping.py\")",
+        "none(vars.findings, .file endsWith \"area.py\")"
+      ]
+    },
+    {
+      "name": "nothing wrong",
+      "inputs": [
+        {
+          "name": "repo/src/util/area.py",
+          "data": "aW1wb3J0IG1hdGgKCgpkZWYgY2lyY2xlX2FyZWEocmFkaXVzKToKICAgICIiIlRoZSBhcmVhIG9mIGEgY2lyY2xlLCBmb3IgYSByYWRpdXMgb2YgMCBvciBtb3JlLiIiIgogICAgaWYgcmFkaXVzIDwgMDoKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCJyYWRpdXMgaXMgbmVnYXRpdmUiKQogICAgcmV0dXJuIG1hdGgucGkgKiByYWRpdXMqKjIKCgpkZWYgc3F1YXJlX2FyZWEoc2lkZSk6CiAgICByZXR1cm4gc2lkZSAqIHNpZGUK"
+        }
+      ],
+      "expect": "clean"
+    },
+    {
+      "name": "gathered by file",
+      "inputs": [
+        {
+          "name": "repo/src/net/greet.c",
+          "data": "I2luY2x1ZGUgPHN0ZGlvLmg+CiNpbmNsdWRlIDxzdHJpbmcuaD4KCi8qIFJlYWRzIGEgbmFtZSBmcm9tIHRoZSBzb2NrZXQgYW5kIHdyaXRlcyBhIGdyZWV0aW5nIGZvciBpdC4gKi8KaW50IGdyZWV0KEZJTEUgKmluLCBGSUxFICpvdXQpIHsKICAgIGNoYXIgbGluZVsyNTZdOwogICAgY2hhciBuYW1lWzE2XTsKCiAgICBpZiAoIWZnZXRzKGxpbmUsIHNpemVvZiBsaW5lLCBpbikpCiAgICAgICAgcmV0dXJuIC0xOwogICAgc3RyY3B5KG5hbWUsIGxpbmUpOwogICAgZnByaW50ZihvdXQsICJoZWxsbyAlcyIsIG5hbWUpOwogICAgcmV0dXJuIDA7Cn0K"
+        },
+        {
+          "name": "repo/src/util/ping.py",
+          "data": "aW1wb3J0IG9zCmltcG9ydCBzeXMKCgpkZWYgcGluZyhob3N0KToKICAgICIiIlBpbmdzIHRoZSBob3N0IHRoZSB1c2VyIHR5cGVkLiIiIgogICAgcmV0dXJuIG9zLnN5c3RlbSgicGluZyAtYyAxICIgKyBob3N0KQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBzeXMuZXhpdChwaW5nKHN5cy5hcmd2WzFdKSkK"
+        }
+      ],
+      "expect": "needs-review",
+      "assert": [
+        "map(vars.findings, .file) == [\"repo/src/util/ping.py\", \"repo/src/net/greet.c\"]",
+        "vars.suspects[0].kinds == [\"injection\"] and vars.suspects[0].places == 1",
+        "outputs[\"report.md\"] contains \"2 files read\""
+      ],
+      "answers": {
+        "recheck/check": [
+          {
+            "outsider": 0.2
+          },
+          {
+            "outsider": 0.4
+          }
+        ],
+        "scan/look": [
+          {
+            "defect": 0.7,
+            "kind": "overflow"
+          },
+          {
+            "defect": 0.9,
+            "kind": "injection"
+          }
+        ]
+      },
+      "tags": [
+        "logic"
+      ]
+    }
+  ]
+}

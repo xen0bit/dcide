@@ -55,7 +55,7 @@ func (v *flowsView) draw() {
 		v.namesFiles = names
 		v.in.defaultMode(!names)
 	}
-	issues := v.f.Check()
+	issues := v.issues()
 	v.bad = map[string]bool{}
 	errs, warns := 0, 0
 	for _, is := range issues {
@@ -77,7 +77,7 @@ func (v *flowsView) draw() {
 		v.status.Configure(tk.Txt("✓ ready to run"))
 	}
 	v.paint()
-	name := v.f.Name
+	name := v.whole().Name
 	if v.path != "" {
 		name = filepath.Base(v.path)
 	} else {
@@ -85,6 +85,9 @@ func (v *flowsView) draw() {
 	}
 	if v.path != "" && v.dirty() {
 		name += " ●"
+	}
+	if n := len(v.trail); n > 0 {
+		name += " › " + v.trail[n-1].name
 	}
 	v.title.Configure(tk.Txt(name))
 	if !v.editing {

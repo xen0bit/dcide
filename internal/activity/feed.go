@@ -389,26 +389,19 @@ func (w *Watcher) take() ([]Line, bool) {
 	return lines, w.ended
 }
 
-// Subflows are the flows f's sub-flow nodes run, and theirs, by file name.
-// Ones that do not load are left out: running the flow says why.
-func Subflows(f *flow.Flow, load func(from, name string) (*flow.Flow, string, error), from string) map[string]*flow.Flow {
+// maxSubflows bounds the flows shown with one.
+const maxSubflows = 32
+
+// Subflows are the flow files that f, whose file is path, runs, and those
+// they run, by file name; what f embeds is in it. Ones that do not load are
+// left out: running the flow says why.
+func Subflows(f *flow.Flow, path string, load func(string) (*flow.Flow, error)) map[string]*flow.Flow {
 	out := map[string]*flow.Flow{}
-	var walk func(f *flow.Flow, from string)
-	walk = func(f *flow.Flow, from string) {
-		for _, n := range f.Nodes {
-			name := base(n.Flow)
-			if !flow.RunsFlow(n.Kind) || name == "" || out[name] != nil || len(out) >= 32 {
-				continue
-			}
-			sub, at, err := load(from, n.Flow)
-			if err != nil {
-				continue
-			}
-			out[name] = sub
-			walk(sub, at)
+	for _, n := range f.Needs(path, load) {
+		if name := base(n.Name); n.Err == nil && !n.Embedded && out[name] == nil && len(out) < maxSubflows {
+			out[name] = n.Flow.Slim()
 		}
 	}
-	walk(f, from)
 	if len(out) == 0 {
 		return nil
 	}

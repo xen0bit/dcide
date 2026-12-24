@@ -82,6 +82,14 @@ type Flow struct {
 	// such as "**/*.c", and "!**/test/**" for those it does not. Without
 	// one that takes, it takes every text file.
 	Files []string `json:"files,omitempty"`
+
+	// Subflows are flows that its nodes run, and those that these run, by
+	// the name the nodes give: with them the flow needs no other file. A
+	// name is looked up here before it is looked for on disk.
+	Subflows map[string]*Flow `json:"subflows,omitempty"`
+	// Tests are cases to try the flow on, for one that is shared as one
+	// file; else they are in NAME.tests.json.
+	Tests []Case `json:"tests,omitempty"`
 }
 
 // Output is a file a run makes: a template filled in, or an expression's
@@ -149,7 +157,8 @@ type Node struct {
 	Set map[string]any     `json:"set,omitempty"`
 	Add map[string]float64 `json:"add,omitempty"`
 
-	// Flow is a sub-flow or each node's flow file, relative to this one.
+	// Flow is the flow a sub-flow or each node runs: a name under the
+	// flow's subflows, or a file, relative to this one.
 	Flow string `json:"flow,omitempty"`
 	// With gives the sub-flow's params values: expressions.
 	With map[string]string `json:"with,omitempty"`
@@ -369,9 +378,13 @@ func (i Issue) String() string {
 	return s
 }
 
-// Check lists what is wrong with the flow; a flow with an issue that is
-// not a warning does not run.
-func (f *Flow) Check() []Issue {
+// Check lists what is wrong with the flow and those embedded in it; a flow
+// with an issue that is not a warning does not run. The files it runs are
+// not looked at: CheckFiles does that.
+func (f *Flow) Check() []Issue { return f.checkAll("", nil) }
+
+// checkOwn is Check of the flow alone.
+func (f *Flow) checkOwn() []Issue {
 	var out []Issue
 	bad := func(node, format string, args ...any) {
 		out = append(out, Issue{Node: node, Message: fmt.Sprintf(format, args...)})
@@ -539,6 +552,11 @@ func (f *Flow) Check() []Issue {
 	for _, n := range f.Nodes {
 		if !reached[n.ID] && f.Node(f.Start) != nil {
 			warn(n.ID, "no path from the start reaches this node")
+		}
+	}
+	if len(f.Tests) > 0 {
+		if err := (&Suite{Cases: f.Tests}).check(); err != nil {
+			bad("", "tests: %v", err)
 		}
 	}
 	if len(f.Nodes) > 0 && len(f.Endings()) == 0 {

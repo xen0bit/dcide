@@ -118,7 +118,7 @@ details > summary { cursor: pointer; color: var(--muted); }
 .seg button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
-select.menu { width: 7.5em; }
+select.menu { width: 8.5em; }
 select.menu.examples { width: 9.5em; }
 select { max-width: 100%; }
 .chip { white-space: nowrap; display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--panel2); font-size: 12px; }
@@ -416,3 +416,6 @@ svg.graph.readonly .portdot { cursor: default; pointer-events: none; }
 .command { margin: 6px 0; }
 .command code { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; flex: 1; overflow-wrap: anywhere; }
 .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--hover); border-radius: var(--radius); }
+.crumbs { align-items: center; gap: 6px; }
+ul.choose { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+ul.choose li { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }

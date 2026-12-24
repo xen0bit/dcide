@@ -211,11 +211,12 @@ func (w *walker) itemInputs(fr *frame, item any) ([]Input, error) {
 
 // each runs a node's flow over every item of its list.
 func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scripted *Step) error {
-	sf, path, err := w.load(fr, n)
+	sub, err := w.load(fr.in, n, fr.depth)
 	if err != nil {
 		return err
 	}
-	room, whole := w.room(fr, sf, path)
+	sf := sub.f
+	room, whole := w.room(fr, sub)
 	w.e.pieces = func(item any, size, over int) ([]any, error) { return w.pieces(fr, item, size, over, room), nil }
 	w.e.sized, w.e.lineSized = 0, 0
 	v, err := w.e.eval(n.Over, fr.k, nil)
@@ -286,9 +287,9 @@ func (w *walker) each(ctx context.Context, fr *frame, n *Node, step *Step, scrip
 		asked := maps.Clone(w.asked)
 		ins, err := w.itemInputs(fr, item)
 		if err != nil {
-			run = &Run{ID: id, Kind: RunFlow, Name: sf.Name, Path: path, Error: err.Error()}
+			run = &Run{ID: id, Kind: RunFlow, Name: sf.Name, Path: sub.file(), Error: err.Error()}
 		} else {
-			run, err = w.sub(progress.Inside(ctx), fr, n, sf, path, id, ins, vars, script, true)
+			run, err = w.sub(progress.Inside(ctx), fr, n, sub, id, ins, vars, script, true)
 		}
 		if err != nil && ctx.Err() == nil && tooBig(err) {
 			if ps, most := w.smaller(fr, item, whole); len(ps) > 0 {

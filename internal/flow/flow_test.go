@@ -304,7 +304,7 @@ func TestExportsAndRename(t *testing.T) {
 // with the fake model, which reaches an ending for every case.
 func TestExamples(t *testing.T) {
 	exs := Examples()
-	if len(exs) != 5 {
+	if len(exs) != 6 {
 		t.Fatalf("%d examples", len(exs))
 	}
 	dir := t.TempDir()
@@ -335,7 +335,7 @@ func TestExamples(t *testing.T) {
 				t.Errorf("%s: case %s expects %q, which the flow never ends with (%v)", ex.Name, c.Name, c.Expect, endings)
 			}
 			for _, in := range ResolveInputs(c.Inputs, filepath.Dir(sp)) {
-				if _, err := os.Stat(in.Path); err != nil {
+				if _, err := os.Stat(in.Path); err != nil && in.Data == nil {
 					t.Error(err)
 				}
 			}

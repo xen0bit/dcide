@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildCond, defaultCond, exprLines, matchTest, parseExprLines, parseSetLines, setLines, testsFor } from "../js/flows/conds.js";
-import { branchLabel, clone, condLabel, forServer, itemName, parseFlow, ports, refs, subflowNames, varNames } from "../js/flows/model.js";
+import { branchLabel, clone, condLabel, forServer, itemName, parseFlow, ports, refs, varNames } from "../js/flows/model.js";
+import { names } from "../js/flows/family.js";
 import { stringify } from "../js/ojson.js";
 
 test("an item is named by its file, its lines, and its characters when a line is cut", () => {
@@ -27,7 +28,7 @@ describe("collections and expressions", () => {
 
     test("refs, ports and sub-flows of an each node", () => {
         const f = parseFlow(readFileSync(`${dir}review-code.flow.json`, "utf8"));
-        expect(subflowNames(f)).toEqual(["scan.flow.json", "verify.flow.json"]);
+        expect(names(f)).toEqual(["scan.flow.json", "verify.flow.json"]);
         expect(varNames(f)).toEqual(["raw", "unique", "checked", "findings"]);
         const rs = refs(f, f.nodes.find((n) => n.id === "route"));
         for (const ref of ["scan.failed", "vars.findings", "scan", ""]) expect(rs.some((r) => r.ref === ref)).toBe(true);

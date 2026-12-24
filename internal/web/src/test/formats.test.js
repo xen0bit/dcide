@@ -3,7 +3,8 @@ import { checkSaved, clock, exportRows, folderFiles, globMatch, ofFiles, progres
 import { parse, stringify, toPlain, fromPlain } from "../js/ojson.js";
 import { optionLines, parseOptionLines, parseSchema, schemaText, specsToSchema, newSpec, kindOf } from "../js/questions.js";
 import { buildCond, defaultCond, matchTest, parseSetLines, setLines, testsFor } from "../js/flows/conds.js";
-import { branchLabel, condLabel, fileText, forServer, normFlow, parseFlow, ports, refs, subflowNames } from "../js/flows/model.js";
+import { branchLabel, condLabel, fileText, forServer, normFlow, parseFlow, ports, refs } from "../js/flows/model.js";
+import { names } from "../js/flows/family.js";
 
 describe("ojson", () => {
     test("keeps keys that look like numbers in their order", () => {
@@ -171,7 +172,7 @@ describe("flows", () => {
     });
 
     test("sub-flows by file name", () => {
-        expect(subflowNames(parseFlow(triage))).toEqual(["helper.flow.json"]);
+        expect(names(parseFlow(triage)).map((n) => n.split("/").pop())).toEqual(["helper.flow.json"]);
     });
 
     test("a flow as the server sends it, plain", () => {

@@ -259,7 +259,8 @@ type AskFunc func(ctx context.Context, r Request) (*engine.Result, error)
 // Runner runs flows.
 type Runner struct {
 	Ask AskFunc
-	// Load reads a sub-flow's file (nil: Load).
+	// Load reads the file of a sub-flow that is not embedded (nil: Load;
+	// NotGiven for a flow that has no file).
 	Load func(path string) (*Flow, error)
 	// Script are steps whose answers are used instead of asking, while
 	// the run passes the same nodes in the same order: how a run is
@@ -309,15 +310,16 @@ func NewID(t time.Time) string {
 // whether it ended, failed or was stopped.
 func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) *Run {
 	inputs, _, folders := f.takeFolders(inputs)
-	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Clone(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}, Given: r.Vars, Base: r.Base}
+	run := &Run{ID: NewID(time.Now()), Kind: RunFlow, Name: f.Name, Path: path, Flow: f.Slim(), Inputs: inputs, Model: r.Model, Started: time.Now(), Vars: map[string]any{}, Given: r.Vars, Base: r.Base}
 	// Each input is read once a run, however many nodes ask about it.
 	ctx, done := engine.WithReadCache(ctx)
 	defer done()
-	w := &walker{r: r, ctx: ctx, e: newEvaluator(ctx), texts: map[string]*inputText{}, flows: map[string]*Flow{}, asked: map[string]int{}, top: run, saved: time.Now()}
+	w := &walker{r: r, ctx: ctx, e: newEvaluator(ctx), texts: map[string]*inputText{}, flows: map[string]*Flow{}, checked: map[string]bool{}, asked: map[string]int{}, top: run, saved: time.Now()}
 	err := f.Err()
 	if err == nil {
 		err = folders
 	}
+	root := &scope{f: f, path: path, key: path}
 	if err == nil {
 		var given any
 		if given, err = jsonValue(r.Vars); err == nil {
@@ -325,11 +327,13 @@ func (r *Runner) Run(ctx context.Context, f *Flow, path string, inputs []Input) 
 				maps.Copy(run.Vars, m)
 			}
 			if len(r.Script) == 0 {
-				err = w.answerable(f, path, "", 0)
+				if err = w.complete(f, path); err == nil {
+					err = w.answerable(root, "", 0)
+				}
 			}
 		}
 		if err == nil {
-			err = w.walk(ctx, w.frame(f, path, inputs, run, append([]Step(nil), r.Script...), nil))
+			err = w.walk(ctx, w.frame(root, inputs, run, append([]Step(nil), r.Script...), nil))
 		}
 	}
 	run.Seconds = time.Since(run.Started).Seconds()
@@ -392,15 +396,31 @@ func (r *Runner) cannotAnswer(at string, qs []prompt.Named) error {
 	return nil
 }
 
+// complete finds the flows that f runs and that are nowhere to be found,
+// before anything is asked.
+func (w *walker) complete(f *Flow, path string) error {
+	var errs []string
+	for _, n := range f.Needs(path, w.read) {
+		var m *MissingError
+		if errors.As(n.Err, &m) {
+			errs = append(errs, n.At+": "+n.Err.Error())
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(errs, "; "))
+}
+
 // answerable finds a question the model does not answer in f or a flow it
 // runs, before anything is asked. What is wrong with a flow it runs is left
 // for the run to say.
-func (w *walker) answerable(f *Flow, path, at string, depth int) error {
+func (w *walker) answerable(s *scope, at string, depth int) error {
 	if w.r.Answers == nil || depth > maxDepth {
 		return nil
 	}
-	for i := range f.Nodes {
-		n := &f.Nodes[i]
+	for i := range s.f.Nodes {
+		n := &s.f.Nodes[i]
 		switch {
 		case n.Kind == KindAsk:
 			if _, fixed := w.r.Fixed[at+n.ID]; fixed {
@@ -414,8 +434,8 @@ func (w *walker) answerable(f *Flow, path, at string, depth int) error {
 				return err
 			}
 		case RunsFlow(n.Kind):
-			if sf, p, err := w.load(&frame{path: path, depth: depth}, n); err == nil {
-				if err := w.answerable(sf, p, at+n.ID+"/", depth+1); err != nil {
+			if sub, err := w.load(s, n, depth); err == nil {
+				if err := w.answerable(sub, at+n.ID+"/", depth+1); err != nil {
 					return err
 				}
 			}
@@ -479,8 +499,9 @@ type walker struct {
 	texts map[string]*inputText
 	// warnings are what the run did other than its flow says.
 	warnings []string
-	flows    map[string]*Flow // read, checked, by path
-	asked    map[string]int   // asks answered with fixed answers, by place
+	flows    map[string]*Flow // read, by path
+	checked  map[string]bool
+	asked    map[string]int // asks answered with fixed answers, by place
 	top      *Run
 	saved    time.Time
 }
@@ -488,7 +509,7 @@ type walker struct {
 // frame is a flow being walked: the run's, or a sub-flow's within it.
 type frame struct {
 	f      *Flow
-	path   string
+	in     *scope
 	inputs []Input
 	run    *Run
 	k      facts
@@ -501,8 +522,8 @@ type frame struct {
 	each bool
 }
 
-func (w *walker) frame(f *Flow, path string, inputs []Input, run *Run, script []Step, in *frame) *frame {
-	fr := &frame{f: f, path: path, inputs: inputs, run: run, script: script}
+func (w *walker) frame(s *scope, inputs []Input, run *Run, script []Step, in *frame) *frame {
+	fr := &frame{f: s.f, in: s, inputs: inputs, run: run, script: script}
 	if in != nil {
 		fr.depth, fr.each = in.depth+1, in.each
 	}
@@ -582,7 +603,7 @@ func (w *walker) walk(ctx context.Context, fr *frame) error {
 			}
 			k.answers[n.ID] = step.AnswerMap()
 		case KindFlow:
-			sf, path, err := w.load(fr, n)
+			sub, err := w.load(fr.in, n, fr.depth)
 			if err != nil {
 				return fmt.Errorf("%s: %w", n.ID, err)
 			}
@@ -594,16 +615,17 @@ func (w *walker) walk(ctx context.Context, fr *frame) error {
 			if scripted != nil && scripted.Sub != nil {
 				script = scripted.Sub.Steps
 			}
-			sub, err := w.sub(progress.Inside(ctx), fr, n, sf, path, run.ID+"/"+n.ID, fr.inputs, vars, script, false)
-			step.Sub = sub
+			sf := sub.f
+			ran, err := w.sub(progress.Inside(ctx), fr, n, sub, run.ID+"/"+n.ID, fr.inputs, vars, script, false)
+			step.Sub = ran
 			if err != nil {
 				return broken(fmt.Errorf("%s: %w", sf.Name, err))
 			}
-			out := map[string]any{"ending": sub.Ending}
+			out := map[string]any{"ending": ran.Ending}
 			if sf.Result != "" {
-				out["result"] = sub.Result
+				out["result"] = ran.Result
 			}
-			maps.Copy(out, sub.Vars)
+			maps.Copy(out, ran.Vars)
 			step.Answers, _ = json.Marshal(out)
 			k.answers[n.ID] = out
 		case KindEach:
@@ -718,34 +740,43 @@ func (w *walker) with(fr *frame, n *Node) (map[string]any, error) {
 	return out, nil
 }
 
-// load is the flow a node runs, read and checked once a run.
-func (w *walker) load(fr *frame, n *Node) (*Flow, string, error) {
-	if fr.depth >= maxDepth {
-		return nil, "", fmt.Errorf("sub-flows nest more than %d deep", maxDepth)
+// load is the flow that node n of s runs, read and checked once a run.
+func (w *walker) load(s *scope, n *Node, depth int) (*scope, error) {
+	if depth >= maxDepth {
+		return nil, fmt.Errorf("sub-flows nest more than %d deep", maxDepth)
 	}
-	p := subPath(fr.path, n.Flow)
+	// Embedded ones were checked with the flow they are in.
+	return s.find(n.Flow, func(p string) (*Flow, error) {
+		f, err := w.read(p)
+		if err == nil && !w.checked[p] {
+			err = f.Err()
+			w.checked[p] = err == nil
+		}
+		return f, err
+	})
+}
+
+// read is a flow file, read once a run.
+func (w *walker) read(p string) (*Flow, error) {
 	if f := w.flows[p]; f != nil {
-		return f, p, nil
+		return f, nil
 	}
 	load := w.r.Load
 	if load == nil {
 		load = Load
 	}
 	f, err := load(p)
-	if err == nil {
-		err = f.Err()
-	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	w.flows[p] = f
-	return f, p, nil
+	return f, nil
 }
 
-// sub runs flow sf for node n. The run is returned with its error too.
-func (w *walker) sub(ctx context.Context, in *frame, n *Node, sf *Flow, path, id string, inputs []Input, vars map[string]any, script []Step, each bool) (*Run, error) {
-	run := &Run{ID: id, Kind: RunFlow, Name: sf.Name, Path: path, Inputs: inputs, Model: w.r.Model, Started: time.Now(), Vars: vars}
-	fr := w.frame(sf, path, inputs, run, script, in)
+// sub runs flow s for node n. The run is returned with its error too.
+func (w *walker) sub(ctx context.Context, in *frame, n *Node, s *scope, id string, inputs []Input, vars map[string]any, script []Step, each bool) (*Run, error) {
+	run := &Run{ID: id, Kind: RunFlow, Name: s.f.Name, Path: s.file(), Inputs: inputs, Model: w.r.Model, Started: time.Now(), Vars: vars}
+	fr := w.frame(s, inputs, run, script, in)
 	fr.at, fr.each = in.at+n.ID+"/", in.each || each
 	if fr.each {
 		// Which they were: what they say is in the run's own, once.

@@ -56,11 +56,22 @@ func (s *Suite) Pick(tags []string, name string) *Suite {
 	return out
 }
 
-// LoadSuite reads a suite file.
+// LoadSuite reads a suite file, or the tests that a flow file holds.
 func LoadSuite(path string) (*Suite, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasSuffix(path, ".flow.json") {
+		f, err := Parse(b)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if len(f.Tests) == 0 {
+			return nil, fmt.Errorf("%s holds no tests: give its test set, NAME.tests.json", path)
+		}
+		s := &Suite{Flow: filepath.Base(path), Cases: f.Tests}
+		return s, s.check()
 	}
 	var s Suite
 	dec := json.NewDecoder(strings.NewReader(string(b)))

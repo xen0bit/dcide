@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -877,5 +879,63 @@ func TestFlowEach(t *testing.T) {
 	}})
 	if !strings.Contains(string(body), "not so: len(vars.got) == 2") || strings.Contains(string(body), `not so: runs`) {
 		t.Errorf("assertions: %s", body)
+	}
+}
+
+// lastRun is the run a stream ends with.
+func lastRun(t *testing.T, body []byte) flow.Run {
+	t.Helper()
+	ls := lines(t, body)
+	var run flow.Run
+	if err := json.Unmarshal(ls[len(ls)-1]["run"], &run); err != nil {
+		t.Fatalf("no run: %s", body)
+	}
+	return run
+}
+
+// TestFlowMissingSubflow says which flows a flow needs when it is checked,
+// not once it runs, and takes one that has them in it.
+func TestFlowMissingSubflow(t *testing.T) {
+	srv, _ := newTest(t, nil)
+	b, err := os.ReadFile(filepath.Join("..", "flow", "examples", "review-repo-bundle", "review-repo-bundle.flow.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var whole, bare map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(b, &whole), json.Unmarshal(b, &bare)); err != nil {
+		t.Fatal(err)
+	}
+	delete(bare, "subflows")
+	var got struct {
+		Runs    bool
+		Missing []string
+		Issues  []flow.Issue
+	}
+	check := func(body map[string]any) {
+		t.Helper()
+		got.Missing, got.Issues = nil, nil
+		if _, out := post(t, srv, "flows/check", body); json.Unmarshal(out, &got) != nil {
+			t.Fatalf("%s", out)
+		}
+	}
+	check(map[string]any{"flow": bare})
+	if got.Runs || !slices.Equal(got.Missing, []string{"scan.flow.json", "recheck.flow.json"}) || got.Issues[0].Node == "" {
+		t.Errorf("without them: %+v", got)
+	}
+	check(map[string]any{"flow": bare, "subflows": whole["subflows"]})
+	if !got.Runs || got.Missing != nil {
+		t.Errorf("beside it: %+v", got)
+	}
+	check(map[string]any{"flow": whole})
+	if !got.Runs || got.Missing != nil {
+		t.Errorf("in it: %+v", got)
+	}
+	_, out := post(t, srv, "flows/run", map[string]any{"flow": whole, "inputs": []map[string]any{{"text": "yes"}}})
+	if run := lastRun(t, out); run.Error != "" || run.Ending == "" || len(run.Flow.Subflows) != 2 {
+		t.Errorf("run: %q %s", run.Ending, run.Error)
+	}
+	_, out = post(t, srv, "flows/run", map[string]any{"flow": bare, "inputs": []map[string]any{{"text": "yes"}}})
+	if run := lastRun(t, out); !strings.Contains(run.Error, "missing sub-flow scan.flow.json") || len(run.Steps) > 0 {
+		t.Errorf("run without them: %q after %d steps", run.Error, len(run.Steps))
 	}
 }
