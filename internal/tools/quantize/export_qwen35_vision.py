@@ -20,7 +20,9 @@
 
 onnx-community publishes Qwen3.5-2B's vision encoder, which VLX-Decide uses as
 it is; there is none for a 9B tower (27 blocks of 1152, merged to 4096), which
-Cloudflare/clef-flash carries. This writes one with the same interface:
+Cloudflare/clef-flash carries, or for Qwen4-35B-A3B's (the same 27 blocks,
+merged to 2048), which Cloudflare/clef-2 carries. This writes one with the
+same interface:
 
     pixel_values    float32 [patches, 1536]  one picture, or one pair of video frames
     image_grid_thw  int64   [1, 3]           1, rows, columns of 16-pixel patches
@@ -46,16 +48,26 @@ import onnx
 import onnxruntime as ort
 import torch
 from safetensors import safe_open
-from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5VisionConfig
-from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel, apply_rotary_pos_emb_vision
+from transformers.models.qwen3_5.modeling_qwen3_5 import apply_rotary_pos_emb_vision
 from transformers.vision_utils import _interpolation_axis_taps_weights
 
 
-def load_tower(weights: Path) -> Qwen3_5VisionModel:
-    cfg = json.loads((weights / "config.json").read_text())
-    vc = Qwen3_5VisionConfig(**cfg["vision_config"])
+def tower_of(vision_config: dict):
+    """An empty tower: Qwen4's is Qwen3.5's under another name (transformers 5.26 or later has it)."""
+    if vision_config.get("model_type", "").startswith("qwen4"):
+        from transformers.models.qwen4_moe.configuration_qwen4_moe import Qwen4MoeVisionConfig as Config
+        from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeVisionModel as Tower
+    else:
+        from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5VisionConfig as Config
+        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel as Tower
+    vc = Config(**vision_config)
     vc._attn_implementation = "eager"
-    tower = Qwen3_5VisionModel(vc).float().eval()
+    return Tower(vc).float().eval()
+
+
+def load_tower(weights: Path):
+    cfg = json.loads((weights / "config.json").read_text())
+    tower = tower_of(cfg["vision_config"])
     index = json.loads((weights / "model.safetensors.index.json").read_text())["weight_map"]
     state, prefix = {}, "model.visual."
     shards = sorted({f for k, f in index.items() if k.startswith(prefix)})
@@ -89,7 +101,7 @@ class MHA(torch.autograd.Function):
 class OneGrid(torch.nn.Module):
     """The tower over one picture or pair of frames, its grid read from image_grid_thw."""
 
-    def __init__(self, tower: Qwen3_5VisionModel):
+    def __init__(self, tower):
         super().__init__()
         self.t = tower
         self.merge = tower.spatial_merge_size
@@ -134,7 +146,7 @@ def reference(tower, pixels, grid):
         return tower(torch.from_numpy(pixels), torch.tensor([grid])).pooler_output.numpy()
 
 
-def export(tower: Qwen3_5VisionModel, out: Path):
+def export(tower, out: Path):
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name("vision_encoder_fp32_tmp.onnx")
     model = OneGrid(tower).eval()
@@ -184,7 +196,7 @@ def check(tower, path: Path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--weights", required=True, type=Path, help="a Qwen3.5 checkpoint, such as Cloudflare/clef-flash")
+    ap.add_argument("--weights", required=True, type=Path, help="a Qwen3.5 or Qwen4 checkpoint, such as Cloudflare/clef-flash")
     ap.add_argument("--out", required=True, type=Path, help="the graph to write, such as OUT/onnx/vision_encoder_fp16.onnx")
     ap.add_argument("--check", action="store_true", help="compare the graph with the PyTorch tower")
     a = ap.parse_args()

@@ -11,6 +11,8 @@ tokenizer it already has.
 
     uv run internal/tools/d1fixtures/tokenizer_families.py OUT_DIR D1_2B_TOKENIZER NAME=tokenizer.json...
 
+Families that are not named keep what the file has.
+
 The Go test reads the tokenizers themselves from DCIDE_TEST_TOKENIZERS (a folder of NAME.json), except d1-3B's.
 """
 import json
@@ -39,7 +41,8 @@ MORE = [
 
 def main(out_dir, d1_2b, *named):
     texts = CORPUS + MORE
-    fam = {}
+    out = os.path.join(out_dir, "tokenizer_families.json")
+    fam = json.load(open(out, encoding="utf-8")) if os.path.exists(out) else {}
     for spec in named:
         name, path = spec.split("=", 1)
         tok = Tokenizer.from_file(path)
@@ -49,7 +52,7 @@ def main(out_dir, d1_2b, *named):
             assert mine["model"] == base["model"], "d1-3B's vocabulary or merges differ from d1-2B's"
             json.dump({"pre_tokenizer": mine["pre_tokenizer"], "added_tokens": mine["added_tokens"]},
                       open(os.path.join(out_dir, "tokenizer_d1_3b_patch.json"), "w"), ensure_ascii=False)
-    with open(os.path.join(out_dir, "tokenizer_families.json"), "w", encoding="utf-8") as f:
+    with open(out, "w", encoding="utf-8") as f:
         json.dump(fam, f, ensure_ascii=False)
 
 

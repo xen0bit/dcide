@@ -14,15 +14,16 @@ import (
 // clef serializes as Cloudflare's joint_schema_model.py encode_record does:
 // a system prompt and the state, then every question as a schema field -
 // its number, name, type and instructions, and its options as JSON - each
-// piece tokenized on its own. The graph (Ollaya's export of the backbone and
-// the joint schema head, rewritten by export_clef_flash.py to read media)
-// takes the ids, padded to a multiple of 64, their Qwen3.5 3D positions, the
+// piece tokenized on its own. The graph (clef-flash's is Ollaya's export of
+// the backbone and the joint schema head, rewritten by export_clef_flash.py
+// to read media; clef-2's is written by export_clef2.py) takes the ids, padded to a multiple of 64, their Qwen3.5 3D positions, the
 // vision encoder's rows for the picture and video placeholders, and the
 // spans of each question's instructions and of each option, and returns a
 // logit per option.
 type clef struct {
 	tok          *tokenizer.Tokenizer
 	pad          int64
+	media        qwenRules
 	maxTokens    int
 	multiple     int
 	types        map[string]int64
@@ -30,8 +31,13 @@ type clef struct {
 	schema       []int64
 }
 
-// clefDecision is the keys of Ollaya's decision.json this reads.
+// clefDecision is the keys of a release's decision.json this reads. One
+// without a model or media, as clef-flash's, is clef-flash's.
 type clefDecision struct {
+	Model string `json:"model"`
+	Media struct {
+		Hidden int `json:"hidden"` // the vision encoder's row width
+	} `json:"media"`
 	MaxTokens int              `json:"max_tokens"`
 	Pad       *int64           `json:"pad"`
 	Types     map[string]int64 `json:"type_index"`
@@ -54,7 +60,13 @@ func newClef(tok *tokenizer.Tokenizer, decision []byte) (*clef, error) {
 			return nil, fmt.Errorf("decision.json: %w", err)
 		}
 	}
-	c := &clef{tok: tok, maxTokens: d.MaxTokens, multiple: max(1, d.Contract.Multiple), types: d.Types}
+	c := &clef{tok: tok, media: clefRules, maxTokens: d.MaxTokens, multiple: max(1, d.Contract.Multiple), types: d.Types}
+	if d.Model != "" {
+		c.media.model = d.Model
+	}
+	if d.Media.Hidden > 0 {
+		c.media.hidden = d.Media.Hidden
+	}
 	if d.Pad != nil {
 		c.pad = *d.Pad
 	} else {
@@ -87,10 +99,11 @@ func (c *clef) labels(q prompt.Question) []string {
 	return []string{"true", "false"}
 }
 
-// clefRules are how dcide sizes clef-flash's media: a picture within 65,536
-// to 1,638,400 pixels, d1-2B's budget (at most 1600 tokens), where its
-// processor allows up to 16,777,216 (16,384 tokens, four times all that
-// clef-flash reads); and a clip by vision.ClefVideo.
+// clefRules are how dcide sizes a clef's media: a picture within 65,536 to
+// 1,638,400 pixels, d1-2B's budget (at most 1600 tokens), where their
+// processors allow up to 16,777,216 (16,384 tokens, more than either reads
+// here); and a clip by vision.ClefVideo. The name and width are clef-flash's;
+// clef-2's decision.json gives its own.
 var clefRules = qwenRules{
 	model:    "clef-flash",
 	imageMin: 65536, imageMax: vision.DefaultMaxPixels,
@@ -98,10 +111,10 @@ var clefRules = qwenRules{
 	hidden: 4096,
 }
 
-func (c *clef) rules() qwenRules { return clefRules }
+func (c *clef) rules() qwenRules { return c.media }
 
 func (c *clef) rows(stateValue any, qs []prompt.Named) ([]markerRow, error) {
-	return c.rowsWith(stateValue, qs, qwenMedia{}, ort.F32Tensor([]float32{}, 0, int64(clefRules.hidden)))
+	return c.rowsWith(stateValue, qs, qwenMedia{}, ort.F32Tensor([]float32{}, 0, int64(c.media.hidden)))
 }
 
 // rowsWith serializes media as encode_record does: their placeholders and

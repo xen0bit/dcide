@@ -131,6 +131,7 @@ run, what each reads, its size and whether it is downloaded:
 | `kev-0.6b` | text: choice, score, noul | 0.4 GB | [onnx-community/kev-0.6b-ONNX](https://huggingface.co/onnx-community/kev-0.6b-ONNX), Apache-2.0 |
 | `kev-4b` | text: choice, score, noul | 2.5 GB | [onnx-community/kev-4b-ONNX](https://huggingface.co/onnx-community/kev-4b-ONNX), Apache-2.0 |
 | `clef-flash` | text, pictures, video: choice, score, noul | 11.6 GB | [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX), Apache-2.0: Cloudflare/clef-flash, 4 and 8 bits |
+| `clef-2` | text, pictures, video: choice, score, noul | 37.8 GB | [billytesterman/clef-2-dcide-ONNX](https://huggingface.co/billytesterman/clef-2-dcide-ONNX), Apache-2.0: Cloudflare/clef-2, 4 and 8 bits |
 | `vlx-decide-2b` | text, pictures, video: choice, score, noul | 2.5 GB | [billytesterman/VLX-Decide-1.0-2B-dcide-ONNX](https://huggingface.co/billytesterman/VLX-Decide-1.0-2B-dcide-ONNX), OmAI Model License: commercial use only below US$10M annual revenue |
 | `julia-1` | text: choice, score, noul | 0.6 GB | [SupersonicLabs/Julia-1-ONNX](https://huggingface.co/SupersonicLabs/Julia-1-ONNX), Apache-2.0 |
 | `gliner2.5-decide` | text: choice, score, noul | 0.8 GB | [onnx-community/GLiNER2.5-Decide-ONNX](https://huggingface.co/onnx-community/GLiNER2.5-Decide-ONNX), Apache-2.0 |
@@ -146,7 +147,7 @@ A model that hears sound (`d1-omni-2B`, `d1-omni-600M`) is given sound files and
 sound tracks as they are, with no speech model and no transcript in
 between. A model that reads text only refuses pictures, and reads a video as
 its sound track, as `d1-3B` does a video; a question type a model does not
-answer is refused. `d1-omni-600M`, `kev-*`, `clef-flash`,
+answer is refused. `d1-omni-600M`, `kev-*`, `clef-flash`, `clef-2`,
 `vlx-decide-2b`, `julia-1` and `gliner2.5-decide` answer only choice, score
 and noul questions;
 d1-omni-600M reads pictures or one sound (up to 30 seconds) a request, not
@@ -158,7 +159,12 @@ the state and the questions together. So it reads a picture within
 1,638,400 pixels (at most 1600 tokens) and a clip as its processor does, two
 frames a second, but within 4,194,304 pixels in all (at most 2048 tokens),
 where the checkpoint's processor allows 16,777,216 and 25,165,824; media
-under those bounds are read exactly as the checkpoint would.
+under those bounds are read exactly as the checkpoint would. clef-2 is
+clef-flash's successor, a mixture of experts of 35B parameters, 3B of them
+used for each token. It reads media by the same bounds and up to 8192 tokens
+in all. It needs 25 to 38 GB of memory on a CPU, the more the longer the
+request, or a GPU that holds its 22 to 24 GB of weights with room to spare; 12 GB
+of its download is a table that stays on disk and is read a few rows a token.
 VLX-Decide reads one question a pass, so a request costs a pass a question; its
 pictures and videos are encoded once for them all. It reads a video as its
 own runtime does: two frames a second, 4 to 32 of them spread over the clip,
@@ -869,7 +875,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
 | `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.32, with the WebGPU plugin 0.6 for WebGPU |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
-| `--max-tokens` | `DCIDE_MAX_TOKENS` | what the model reads: 65536; 16384 for d1-omni, 8192 for kev and Julia, 4096 for clef; 11500 for the d1 models on a GPU, whose attention overflows past that (`--device cpu` reads the rest, slowly, in memory that grows with the square of the length) |
+| `--max-tokens` | `DCIDE_MAX_TOKENS` | what the model reads: 65536; 16384 for d1-omni, 8192 for kev, Julia and clef-2, 4096 for clef-flash; 11500 for the d1 models on a GPU, whose attention overflows past that (`--device cpu` reads the rest, slowly, in memory that grows with the square of the length) |
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
 | `--daemon` | `DCIDE_DAEMON` | `auto`: use a loaded model when there is one; `never` |
 | `--socket` | `DCIDE_SOCKET` | `dcide.sock` in the runtime folder |

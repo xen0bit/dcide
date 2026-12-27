@@ -42,7 +42,8 @@ const (
 	// every question's branch in one block-causal pass and scores each
 	// option's </opt> token against its question's <decide> token.
 	FamilyKev = "kev"
-	// FamilyClef is Cloudflare's clef: a Qwen3.5 decoder that reads the
+	// FamilyClef is Cloudflare's clef: a Qwen decoder (clef-flash's Qwen3.5,
+	// clef-2's Qwen4 mixture of experts) that reads the
 	// state and a schema of every question and its options, and a joint
 	// schema head over the question and option spans that returns a logit
 	// per option.
@@ -77,7 +78,10 @@ type DecisionVariant struct {
 	// as its sound track.
 	Modalities []string `json:"modalities"`
 	// Questions are the question types it answers; empty means all of them.
-	Questions []string        `json:"questions,omitempty"`
+	Questions []string `json:"questions,omitempty"`
+	// MaxTokens is what the variant reads in one pass, where that is not its
+	// family's number (see Tokens).
+	MaxTokens int             `json:"max_tokens,omitempty"`
 	Graphs    Graphs          `json:"graphs"`
 	CPU       []string        `json:"cpu"`
 	GPU       []string        `json:"gpu,omitempty"` // fetched only for CUDA, in place of Graphs.Decoder's files
@@ -110,6 +114,9 @@ func AnswersOf(name string) func(typ string) bool {
 // Tokens is the most tokens the variant reads in one pass, questions and
 // all. (--max-tokens may lower it, and a GPU's memory may end sooner.)
 func (v DecisionVariant) Tokens() int {
+	if v.MaxTokens > 0 {
+		return v.MaxTokens
+	}
 	switch v.Family {
 	case FamilyClef:
 		return 4096
