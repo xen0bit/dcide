@@ -331,9 +331,9 @@ func (m *modelsView) drawReport(r *session.StatusReport) {
 	t.t.Insert("end", fmt.Sprintf("%-14s", "WebGPU"), "key")
 	switch {
 	case r.WebGPU.Candidate && r.WebGPU.Cached:
-		yesNo(t, true, "a GPU, and the WebGPU build is downloaded", "")
+		yesNo(t, true, "a GPU, and the WebGPU plugin is downloaded", "")
 	case r.WebGPU.Candidate:
-		yesNo(t, false, "", "a GPU, but the WebGPU build is not downloaded")
+		yesNo(t, false, "", "a GPU, but the WebGPU plugin is not downloaded")
 	default:
 		yesNo(t, false, "", r.WebGPU.Why)
 	}
@@ -596,7 +596,7 @@ func (m *modelsView) fetch() {
 	w := m.w
 	go func() {
 		err := session.Fetch(ctx, s.D1, s.ASR, ao, spec, func(stage string) {
-			msg := map[string]string{session.FetchedModel: s.D1.Model + " and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the CUDA libraries are ready", session.FetchedWebGPU: "the WebGPU build is ready"}[stage]
+			msg := map[string]string{session.FetchedModel: s.D1.Model + " and ONNX Runtime are ready", session.FetchedSpeech: "the speech model is ready", session.FetchedGPU: "the CUDA libraries are ready", session.FetchedWebGPU: "the WebGPU plugin is ready"}[stage]
 			post(func() { w.infof("fetch: %s", msg) })
 		})
 		th.flush()

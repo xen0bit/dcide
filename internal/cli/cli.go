@@ -249,7 +249,7 @@ func (m *modelFlags) register(fs *pflag.FlagSet) {
 	fs.StringVar(&m.language, "language", "", "the language spoken, "+strings.Join(asr.Languages, ", ")+" (default $DCIDE_ASR_LANGUAGE, else detected)")
 	fs.IntVar(&m.maxTokens, "max-tokens", 0, "refuse requests longer than this many tokens")
 	fs.BoolVar(&m.offline, "offline", false, "never download; fail if the model is not cached")
-	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download what the GPU needs: the CUDA stack (several GB) or the WebGPU build")
+	fs.BoolVar(&m.fetchGPU, "fetch-gpu", false, "let --device auto download what the GPU needs: the CUDA stack (several GB) or the WebGPU plugin")
 	fs.BoolVarP(&m.verbose, "verbose", "v", false, "say what is loaded and where it runs, on stderr")
 }
 

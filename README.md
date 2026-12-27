@@ -71,8 +71,8 @@ The first question downloads the model (about 2 GB) and ONNX Runtime into
 the user cache directory, and the first question about sound downloads the
 speech model (2.3 GB, or 0.5 GB for Nano: see [Sound](#sound)). To do it ahead
 of time, run `dcide fetch`; add `--audio` for the speech model and `--gpu` for what your GPU runs on: the
-CUDA libraries on an NVIDIA GPU, else the WebGPU build of ONNX Runtime
-(24 MB; `--gpu-backend cuda|webgpu` picks one). If pwrq has already
+CUDA libraries on an NVIDIA GPU, else the WebGPU plugin of ONNX Runtime
+(5 to 19 MB; `--gpu-backend cuda|webgpu` picks one). If pwrq has already
 downloaded the same pinned files, dcide reads them from pwrq's cache. It never
 writes there.
 
@@ -858,7 +858,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | flag | environment | default |
 |---|---|---|
 | `--model`, `-m` | `DCIDE_MODEL` | `dcide models use`'s choice, else `d1-2B`. See [Models](#models) |
-| `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else WebGPU when there is a GPU and the WebGPU build is downloaded (Linux and Windows), else CPU. Also `cpu`, `gpu` (the best GPU), `cuda`, `webgpu`, `coreml` (macOS) |
+| `--device` | `DCIDE_DEVICE` | `auto`: CUDA when an NVIDIA GPU (driver ≥ 580) and the CUDA 13 / cuDNN 9 libraries are present, else WebGPU when there is a GPU and the WebGPU plugin is downloaded (Linux and Windows), else CPU. Also `cpu`, `gpu` (the best GPU), `cuda`, `webgpu`, `coreml` (macOS) |
 | `--threads` | `DCIDE_THREADS` | ONNX Runtime's choice |
 | `--gpu-id` | `DCIDE_GPU_ID` | 0 (CUDA) |
 | `--model-dir` | `DCIDE_MODEL_DIR` | the cache |
@@ -867,7 +867,7 @@ static binary; Tcl/Tk is unpacked into your cache folder on first use.
 | `--asr-device` | `DCIDE_ASR_DEVICE` | `auto`: the GPU when d1 runs on it, else CPU. Also `cpu`, `gpu`, `cuda`, `webgpu` |
 | `--language` | `DCIDE_ASR_LANGUAGE` | detected by the speech model |
 | `--cache-dir` | `DCIDE_CACHE_DIR` | `~/.cache/dcide/d1`, `~/Library/Caches/dcide/d1`, `%LocalAppData%\dcide\d1` |
-| `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.30 (CPU, CUDA), 1.27 (WebGPU) |
+| `--ort-lib` | `DCIDE_ORT_LIB`, `ONNXRUNTIME_LIB` | the pinned ONNX Runtime: 1.32, with the WebGPU plugin 0.6 for WebGPU |
 | `--offline` | `DCIDE_OFFLINE=1` | download what is missing |
 | `--max-tokens` | `DCIDE_MAX_TOKENS` | what the model reads: 65536; 16384 for d1-omni, 8192 for kev and Julia, 4096 for clef; 11500 for the d1 models on a GPU, whose attention overflows past that (`--device cpu` reads the rest, slowly, in memory that grows with the square of the length) |
 | | `DCIDE_CUDA_PATH` | where to look first for CUDA libraries |
@@ -889,7 +889,7 @@ WebGPU runs on Vulkan on Linux (the GPU's Vulkan driver and `libvulkan.so.1`
 must be installed: Mesa's RADV for AMD, ANV for Intel), Direct3D 12 on
 Windows and Metal on macOS (`--device webgpu`; `auto` there keeps to the
 CPU). It runs the same q4 decoder the CPU does, so it needs nothing more
-than the 24 MB runtime; answers differ from the CPU's by a hundredth or two
+than the plugin, 5 to 19 MB; answers differ from the CPU's by a hundredth or two
 of probability, as CUDA's do. Loading compiles shaders, which takes a few
 seconds the first time, so keep the model loaded (`dcide load`) when you ask
 often. On NVIDIA's Vulkan driver Dawn prints two harmless "maxDynamic...

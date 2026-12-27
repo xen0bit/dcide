@@ -1,7 +1,10 @@
 package assets
 
 import (
+	"context"
+	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,13 +16,13 @@ func TestLockPinsWebGPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, plat := range []string{"linux/amd64", "darwin/arm64", "windows/amd64"} {
+	for _, plat := range []string{"linux/amd64", "linux/arm64", "darwin/arm64", "windows/amd64", "windows/arm64"} {
 		w, ok := l.ONNXRuntime.WebGPU[plat]
 		if !ok || len(w.SHA256) != 64 || len(w.Libs) != 1 || w.Version == "" || !strings.HasPrefix(w.URL, "https://files.pythonhosted.org/") {
-			t.Errorf("no WebGPU ONNX Runtime pinned for %s: %+v", plat, w)
+			t.Errorf("no WebGPU plugin pinned for %s: %+v", plat, w)
 		}
-		if !strings.Contains(w.Libs[0], w.Version) && !strings.HasSuffix(w.Libs[0], ".dll") {
-			t.Errorf("%s: library %s is not of version %s", plat, w.Libs[0], w.Version)
+		if _, ok := l.ONNXRuntime.CPU[plat]; !ok {
+			t.Errorf("%s: no CPU build to load the plugin into", plat)
 		}
 	}
 }
@@ -30,7 +33,7 @@ func TestRuntimeWheelVersions(t *testing.T) {
 		t.Errorf("the CPU build's version %s, want the lock's %s", v, l.ONNXRuntime.Version)
 	}
 	if w, v, ok := RuntimeWheel(FlavourWebGPU); ok && v != w.Version {
-		t.Errorf("the WebGPU build's version %s, want its own %s", v, w.Version)
+		t.Errorf("the WebGPU plugin's version %s, want its own %s", v, w.Version)
 	}
 	if _, _, ok := RuntimeWheel("tpu"); ok {
 		t.Error("a build nobody pins")
@@ -39,8 +42,8 @@ func TestRuntimeWheelVersions(t *testing.T) {
 
 func TestFlavourOf(t *testing.T) {
 	for lib, want := range map[string]string{
-		"/opt/ort/libonnxruntime.so.1.30.0":                                      FlavourCPU,
-		"/cache/runtime/onnxruntime-1.30.0-linux-amd64-cuda/libonnxruntime.so":   FlavourCUDA,
+		"/opt/ort/libonnxruntime.so.1.32.0":                                      FlavourCPU,
+		"/cache/runtime/onnxruntime-1.32.0-linux-amd64-cuda/libonnxruntime.so":   FlavourCUDA,
 		"/site-packages/onnxruntime_gpu/libonnxruntime.so":                       FlavourCUDA,
 		"/cache/runtime/onnxruntime-1.27.0-linux-amd64-webgpu/libonnxruntime.so": FlavourWebGPU,
 		`C:\ort-webgpu\onnxruntime.dll`:                                          FlavourWebGPU,
@@ -72,6 +75,45 @@ func TestCompanionsOnlyForWebGPUOnWindows(t *testing.T) {
 	rt.Flavour = FlavourCUDA
 	if len(rt.Companions()) != 0 {
 		t.Error("companions for the CUDA build")
+	}
+}
+
+// TestWebGPURuntimeIsTheCPUBuildAndThePlugin resolves both from a cache, and
+// neither when one is missing.
+func TestWebGPURuntimeIsTheCPUBuildAndThePlugin(t *testing.T) {
+	if !WebGPUPlatform() {
+		t.Skip("no WebGPU plugin for this platform")
+	}
+	userCache(t)
+	o := Options{CacheDir: t.TempDir(), Offline: true}
+	put := func(flavour string) string {
+		w, v, _ := RuntimeWheel(flavour)
+		dir, lib := runtimeDir(&o, v, flavour), path.Base(w.Libs[0])
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{lib: "", ".complete": lib + "\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(dir, lib)
+	}
+	ro := RuntimeOptions{Options: o, Flavour: FlavourWebGPU}
+	plugin := put(FlavourWebGPU)
+	if _, err := ResolveRuntime(context.Background(), ro); !errors.Is(err, ErrNotFetched) {
+		t.Errorf("without the CPU build: %v, want ErrNotFetched", err)
+	}
+	cpu := put(FlavourCPU)
+	rt, err := ResolveRuntime(context.Background(), ro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Path != cpu || rt.Plugin != plugin || rt.Flavour != FlavourWebGPU {
+		t.Errorf("got %+v, want %s with %s", rt, cpu, plugin)
+	}
+	if rt, err := ResolveRuntime(context.Background(), RuntimeOptions{Options: o}); err != nil || rt.Plugin != "" {
+		t.Errorf("the CPU build: %+v, %v", rt, err)
 	}
 }
 

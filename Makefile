@@ -73,7 +73,7 @@ test-model:
 	@ucache=$$(dirname "$$(go env GOCACHE)"); \
 	for cache in "$$DCIDE_CACHE_DIR" "$$ucache/dcide/d1" "$$ucache/pwrq/d1"; do \
 		dir=$$(ls -d "$$cache"/models/LiquidAI__d1-2B-ONNX/* 2>/dev/null | head -1); \
-		lib=$$(ls "$$cache"/runtime/*-cpu/*onnxruntime*.so* "$$cache"/runtime/*-cpu/*onnxruntime*.dylib "$$cache"/runtime/*-cpu/onnxruntime.dll 2>/dev/null | head -1); \
+		lib=$$(ls "$$cache"/runtime/*-cpu/*onnxruntime*.so* "$$cache"/runtime/*-cpu/*onnxruntime*.dylib "$$cache"/runtime/*-cpu/onnxruntime.dll 2>/dev/null | grep -v _providers_ | sort -V | tail -1); \
 		if [ -n "$$dir" ] && [ -n "$$lib" ]; then break; fi; \
 	done; \
 	test -n "$$dir" -a -n "$$lib" || { echo "no cached model: run dcide fetch"; exit 1; }; \

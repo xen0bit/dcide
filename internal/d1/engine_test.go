@@ -130,8 +130,8 @@ func normalize(v any) any {
 }
 
 // diff lists where got and want differ: numbers by more than a tolerance
-// that allows for ONNX Runtime 1.30 here and 1.32 in the reference, and for
-// a box edge moving one thousandth.
+// that allows for another CPU's kernels than the reference's, and for a box
+// edge moving one thousandth.
 func diff(at string, got, want any) []string {
 	switch w := want.(type) {
 	case map[string]any:

@@ -18,12 +18,13 @@ import (
 const (
 	FlavourCPU    = "cpu"
 	FlavourCUDA   = "cuda"   // onnxruntime-gpu: NVIDIA's CUDA
-	FlavourWebGPU = "webgpu" // onnxruntime-webgpu: any GPU, through Dawn
+	FlavourWebGPU = "webgpu" // the CPU build and the onnxruntime-ep-webgpu plugin: any GPU, through Dawn
 )
 
 // Runtime is a resolved ONNX Runtime library.
 type Runtime struct {
 	Path    string // the library to load
+	Plugin  string // FlavourWebGPU: the execution provider's library, "" for a library the user named
 	Flavour string // FlavourCPU, FlavourCUDA or FlavourWebGPU
 	Source  string // "flag", "cache", "download"
 }
@@ -37,19 +38,25 @@ type RuntimeOptions struct {
 }
 
 // companions are the libraries ONNX Runtime loads from its own folder: its
-// providers, and on Windows the shader compiler WebGPU's Dawn loads.
+// providers, and on Windows the shader compiler WebGPU's Dawn loads from the
+// plugin's.
 var companions = regexp.MustCompile(`^((lib)?onnxruntime_providers_(shared|cuda)\.(so|dll|dylib)|dxcompiler\.dll|dxil\.dll)$`)
 
 // Companions are the libraries beside a runtime that must be loaded before
 // its first session, because it opens them by name later, after the loader
-// has forgotten its folder: Dawn's DirectX shader compiler, on Windows.
+// has forgotten its folder: Dawn's DirectX shader compiler, on Windows,
+// beside the WebGPU plugin (or a library with WebGPU in it).
 func (r *Runtime) Companions() []string {
 	if r.Flavour != FlavourWebGPU || runtime.GOOS != "windows" {
 		return nil
 	}
+	lib := r.Plugin
+	if lib == "" {
+		lib = r.Path
+	}
 	var out []string
 	for _, name := range []string{"dxil.dll", "dxcompiler.dll"} {
-		p := filepath.Join(filepath.Dir(r.Path), name)
+		p := filepath.Join(filepath.Dir(lib), name)
 		if _, err := os.Stat(p); err == nil {
 			out = append(out, p)
 		}
@@ -69,7 +76,7 @@ func flavourOf(lib string) string {
 }
 
 // RuntimeWheel is the pinned wheel of a build for this platform, and its
-// version.
+// version; for FlavourWebGPU, the plugin's.
 func RuntimeWheel(flavour string) (Wheel, string, bool) {
 	l, err := Locked()
 	if err != nil {
@@ -130,6 +137,33 @@ func ResolveRuntime(ctx context.Context, opt RuntimeOptions) (*Runtime, error) {
 	if flavour == "" {
 		flavour = FlavourCPU
 	}
+	if flavour != FlavourWebGPU {
+		return resolveWheel(ctx, opt, flavour)
+	}
+	plugin, err := resolveWheel(ctx, opt, FlavourWebGPU)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := resolveWheel(ctx, opt, FlavourCPU)
+	if err != nil {
+		return nil, err
+	}
+	rt.Plugin, rt.Flavour = plugin.Path, FlavourWebGPU
+	return rt, nil
+}
+
+// ResolveWebGPUPlugin finds the WebGPU plugin alone, for a runtime the user
+// named that has no WebGPU in it.
+func ResolveWebGPUPlugin(ctx context.Context, opt RuntimeOptions) (string, error) {
+	rt, err := resolveWheel(ctx, opt, FlavourWebGPU)
+	if err != nil {
+		return "", err
+	}
+	return rt.Path, nil
+}
+
+// resolveWheel finds the library of one pinned wheel.
+func resolveWheel(ctx context.Context, opt RuntimeOptions, flavour string) (*Runtime, error) {
 	plat := Platform()
 	wheel, version, ok := RuntimeWheel(flavour)
 	if !ok {
@@ -154,7 +188,9 @@ func ResolveRuntime(ctx context.Context, opt RuntimeOptions) (*Runtime, error) {
 		return nil, fmt.Errorf("ONNX Runtime (%s) is not in the cache: %w", flavour, ErrNotFetched)
 	}
 	p, err := fetchWheel(ctx, &opt.Options, wheel, dir, func(name string) bool {
-		return slices.Contains(wheel.Libs, name) || companions.MatchString(path.Base(name)) && strings.HasPrefix(name, "onnxruntime/capi/")
+		folder := path.Dir(wheel.Libs[0])
+		return slices.Contains(wheel.Libs, name) || companions.MatchString(path.Base(name)) && path.Dir(name) == folder ||
+			path.Dir(name) == path.Join(folder, d3d12Dir)
 	}, path.Base(wheel.Libs[0]))
 	if err != nil {
 		return nil, err
@@ -162,8 +198,12 @@ func ResolveRuntime(ctx context.Context, opt RuntimeOptions) (*Runtime, error) {
 	return &Runtime{Path: p, Flavour: flavour, Source: "download"}, nil
 }
 
-// fetchWheel downloads a wheel and unpacks the files keep picks, flat, into
-// dir; it returns the path of main inside dir.
+// d3d12Dir is the folder the WebGPU plugin looks for its Direct3D 12 runtime
+// in, beside itself, on Windows.
+const d3d12Dir = "D3D12"
+
+// fetchWheel downloads a wheel and unpacks the files keep picks, flat (but
+// for d3d12Dir), into dir; it returns the path of main inside dir.
 func fetchWheel(ctx context.Context, o *Options, w Wheel, dir string, keep func(string) bool, main string) (string, error) {
 	tmp := filepath.Join(o.Cache(), "downloads", w.File)
 	o.logf("downloading %s (%s)", w.File, HumanBytes(w.Size))
@@ -203,11 +243,18 @@ func unzip(archive, dir string, keep func(string) bool) error {
 		if f.FileInfo().IsDir() || !keep(f.Name) {
 			continue
 		}
+		dst := filepath.Join(dir, path.Base(f.Name))
+		if path.Base(path.Dir(f.Name)) == d3d12Dir {
+			dst = filepath.Join(dir, d3d12Dir, path.Base(f.Name))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		err = writeFileFrom(filepath.Join(dir, path.Base(f.Name)), rc, 0o755)
+		err = writeFileFrom(dst, rc, 0o755)
 		_ = rc.Close()
 		if err != nil {
 			return err

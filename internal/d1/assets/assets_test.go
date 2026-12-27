@@ -134,11 +134,12 @@ func TestOfflineRefuses(t *testing.T) {
 }
 
 // TestUnzipKeepsOnlyWhatIsAsked mirrors taking ONNX Runtime out of its
-// wheel: the library and its providers, flat, nothing else.
+// wheel: the library and its providers, flat, the WebGPU plugin's Direct3D
+// runtime in its own folder, nothing else.
 func TestUnzipKeepsOnlyWhatIsAsked(t *testing.T) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, name := range []string{"onnxruntime/capi/libonnxruntime.so.1.30.0", "onnxruntime/capi/libonnxruntime_providers_shared.so", "onnxruntime/__init__.py"} {
+	for _, name := range []string{"onnxruntime/capi/libonnxruntime.so.1.32.0", "onnxruntime/capi/libonnxruntime_providers_shared.so", "onnxruntime/capi/D3D12/D3D12Core.dll", "onnxruntime/__init__.py"} {
 		w, _ := zw.Create(name)
 		_, _ = w.Write([]byte(name))
 	}
@@ -148,7 +149,7 @@ func TestUnzipKeepsOnlyWhatIsAsked(t *testing.T) {
 	_ = os.WriteFile(archive, buf.Bytes(), 0o644)
 	out := filepath.Join(dir, "out")
 	keep := func(name string) bool {
-		return name == "onnxruntime/capi/libonnxruntime.so.1.30.0" || companions.MatchString(filepath.Base(name))
+		return name == "onnxruntime/capi/libonnxruntime.so.1.32.0" || companions.MatchString(filepath.Base(name)) || strings.Contains(name, "/D3D12/")
 	}
 	if err := unzip(archive, out, keep); err != nil {
 		t.Fatal(err)
@@ -158,8 +159,11 @@ func TestUnzipKeepsOnlyWhatIsAsked(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, ",") != "libonnxruntime.so.1.30.0,libonnxruntime_providers_shared.so" {
+	if strings.Join(names, ",") != "D3D12,libonnxruntime.so.1.32.0,libonnxruntime_providers_shared.so" {
 		t.Fatalf("unpacked %v", names)
+	}
+	if _, err := os.Stat(filepath.Join(out, "D3D12", "D3D12Core.dll")); err != nil {
+		t.Error(err)
 	}
 }
 

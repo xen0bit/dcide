@@ -721,54 +721,54 @@
     }
   },
   "onnxruntime": {
-    "version": "1.30.0",
+    "version": "1.32.0",
     "cpu": {
       "darwin/arm64": {
         "name": "onnxruntime",
-        "file": "onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl",
-        "url": "https://files.pythonhosted.org/packages/31/6f/48169f2e62b405bff5053cbd1d73fb5ce41ef7ecd13bb3bfcc191e689b8a/onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl",
-        "sha256": "001ed726c9bd5e2bc92faade7d37d889e9606a350b7d5529f0227df2e3bb57fd",
-        "size": 21544867,
+        "file": "onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+        "url": "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+        "sha256": "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e",
+        "size": 22519308,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.1.30.0.dylib"
+          "onnxruntime/capi/libonnxruntime.1.32.0.dylib"
         ]
       },
       "linux/amd64": {
         "name": "onnxruntime",
-        "file": "onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "url": "https://files.pythonhosted.org/packages/34/35/e7f862dbacbc99fadd9b14a614e49c99bf0f35fd9927a82f096e3de33531/onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "sha256": "fa688e7891a6aa206636fe7372e27ee75fd17713289f6b4fc7b190e0a7de9328",
-        "size": 23585654,
+        "file": "onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "url": "https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "sha256": "99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8",
+        "size": 27780211,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.so.1.30.0"
+          "onnxruntime/capi/libonnxruntime.so.1.32.0"
         ]
       },
       "linux/arm64": {
         "name": "onnxruntime",
-        "file": "onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_aarch64.whl",
-        "url": "https://files.pythonhosted.org/packages/16/bd/cbc5b8f91963689fdd622f463508c01d0aa95d3f944747b1e0b1eb2160b8/onnxruntime-1.30.0-cp312-cp312-manylinux_2_28_aarch64.whl",
-        "sha256": "6c32a000d5139a38ba9349030b0032e3331acb559d596b22738d9d2b343a2b83",
-        "size": 21345202,
+        "file": "onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_aarch64.whl",
+        "url": "https://files.pythonhosted.org/packages/4a/8f/1e43fb994513c7c7a9c6965272ef89d963c1bd4080993a6267bf913701d1/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_aarch64.whl",
+        "sha256": "e36c187006e7a7c8b8d6d57f1a209dd63f52430dca6c282b177718ad6b841054",
+        "size": 23196724,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.so.1.30.0"
+          "onnxruntime/capi/libonnxruntime.so.1.32.0"
         ]
       },
       "windows/amd64": {
         "name": "onnxruntime",
-        "file": "onnxruntime-1.30.0-cp312-cp312-win_amd64.whl",
-        "url": "https://files.pythonhosted.org/packages/a6/13/0f1699f6de549c9324bc9112a2a85b14c517904cd11b562a654643b755a1/onnxruntime-1.30.0-cp312-cp312-win_amd64.whl",
-        "sha256": "f3501472571f1b1eee50e017851e7929f5ea37312d2d8c2494a19e8fc58b4a38",
-        "size": 14311470,
+        "file": "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+        "url": "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+        "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
+        "size": 16698767,
         "libs": [
           "onnxruntime/capi/onnxruntime.dll"
         ]
       },
       "windows/arm64": {
         "name": "onnxruntime",
-        "file": "onnxruntime-1.30.0-cp312-cp312-win_arm64.whl",
-        "url": "https://files.pythonhosted.org/packages/a2/17/02b13e5f51461f0453b18ab854e2d0bc1b6ec353241b05a2ee6b79e35d87/onnxruntime-1.30.0-cp312-cp312-win_arm64.whl",
-        "sha256": "dc4c706f1935ebb62356e6a095b047859badd854482c40560888e95c328ed262",
-        "size": 14175072,
+        "file": "onnxruntime-1.32.0-cp312-cp312-win_arm64.whl",
+        "url": "https://files.pythonhosted.org/packages/5d/e1/2ee4e15cebe7c2868e1d9ef391450db0951e6bbb2f01b2eb926722e19397/onnxruntime-1.32.0-cp312-cp312-win_arm64.whl",
+        "sha256": "64d394c69d561af3efd4d4f49dcac8f11d0ce135a20701c16d53b74056cd4cf8",
+        "size": 16030610,
         "libs": [
           "onnxruntime/capi/onnxruntime.dll"
         ]
@@ -777,20 +777,20 @@
     "cuda": {
       "linux/amd64": {
         "name": "onnxruntime-gpu",
-        "file": "onnxruntime_gpu-1.30.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "url": "https://files.pythonhosted.org/packages/9e/80/d96143329dbe925d434b016c890a5caa785fac8e14a1570e5d6818b63545/onnxruntime_gpu-1.30.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-        "sha256": "6acc0f4b3d5ac5f2984432faa59dd8fcce6775f8b43a7140afa0f322c7a703b1",
-        "size": 246685715,
+        "file": "onnxruntime_gpu-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "url": "https://files.pythonhosted.org/packages/ce/8b/c48e90baf9b9389c4c709dae202938e03a01c7ffc792888bafcf60e9a6b6/onnxruntime_gpu-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "sha256": "09637f3e38a1addc308dec5ef825a36eeb786e9615f45ec76aa29909df5cdd36",
+        "size": 251396935,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.so.1.30.0"
+          "onnxruntime/capi/libonnxruntime.so.1.32.0"
         ]
       },
       "windows/amd64": {
         "name": "onnxruntime-gpu",
-        "file": "onnxruntime_gpu-1.30.0-cp312-cp312-win_amd64.whl",
-        "url": "https://files.pythonhosted.org/packages/19/ef/e15db03ea1fce9bc60349add2604df8c39abac10d28d4eef27b621845139/onnxruntime_gpu-1.30.0-cp312-cp312-win_amd64.whl",
-        "sha256": "882da66f936e1f560b155118c5953dc45268cd92893abb8d31a940f4d1effb36",
-        "size": 160478594,
+        "file": "onnxruntime_gpu-1.32.0-cp312-cp312-win_amd64.whl",
+        "url": "https://files.pythonhosted.org/packages/ee/3b/6ce3c2548db5f8f3e639373640fa7f7fcdbcbce7b754971c0b293ab105b5/onnxruntime_gpu-1.32.0-cp312-cp312-win_amd64.whl",
+        "sha256": "d8bc5d7668872889d605c1e7253581e021db7dea41a142ad2ab78d6d96f3f289",
+        "size": 157765830,
         "libs": [
           "onnxruntime/capi/onnxruntime.dll"
         ]
@@ -798,36 +798,58 @@
     },
     "webgpu": {
       "darwin/arm64": {
-        "name": "onnxruntime-webgpu",
-        "version": "1.27.0",
-        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-macosx_14_0_arm64.whl",
-        "url": "https://files.pythonhosted.org/packages/b4/1f/be670672fa0dc367fd28113b5e410a6e71cb6ee66c188ed1a8eb1439c941/onnxruntime_webgpu-1.27.0-cp312-cp312-macosx_14_0_arm64.whl",
-        "sha256": "8e6c43281318283a31977ebe752e7b0454db9b2dc42c768ac88641952357196a",
-        "size": 24081620,
+        "name": "onnxruntime-ep-webgpu",
+        "version": "0.6.0",
+        "file": "onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+        "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+        "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+        "size": 5069045,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.1.27.0.dylib"
+          "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.dylib"
         ]
       },
       "linux/amd64": {
-        "name": "onnxruntime-webgpu",
-        "version": "1.27.0",
-        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
-        "url": "https://files.pythonhosted.org/packages/24/11/6cd5f840be97819cbd172bacc1868726ab5fa54ceaaa79508c5a64e61233/onnxruntime_webgpu-1.27.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
-        "sha256": "fe5e49e00ad71bc667316d57670bfbf525438783d4a3468e0d337314ec985cbe",
-        "size": 25163729,
+        "name": "onnxruntime-ep-webgpu",
+        "version": "0.6.0",
+        "file": "onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+        "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+        "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79",
+        "size": 7244584,
         "libs": [
-          "onnxruntime/capi/libonnxruntime.so.1.27.0"
+          "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so"
+        ]
+      },
+      "linux/arm64": {
+        "name": "onnxruntime-ep-webgpu",
+        "version": "0.6.0",
+        "file": "onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_aarch64.whl",
+        "url": "https://files.pythonhosted.org/packages/0b/03/9386f307447c5805774f8a870bd1eb0e853db0848a3213d419e17f6f113c/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_aarch64.whl",
+        "sha256": "974d8d2cdc280bdb962ef19a306e5bd98ed17bfdfd40c8f540010fb48283740a",
+        "size": 6404194,
+        "libs": [
+          "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so"
         ]
       },
       "windows/amd64": {
-        "name": "onnxruntime-webgpu",
-        "version": "1.27.0",
-        "file": "onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl",
-        "url": "https://files.pythonhosted.org/packages/df/28/016260c51c877ba5b3eba823b43107e894659e73e0ecf250eb07e801e3c2/onnxruntime_webgpu-1.27.0-cp312-cp312-win_amd64.whl",
-        "sha256": "7ef99275b13e8cb9584bd0db7a6f00ebf76095601eeccf7d34749b89ee991c19",
-        "size": 27226899,
+        "name": "onnxruntime-ep-webgpu",
+        "version": "0.6.0",
+        "file": "onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+        "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+        "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+        "size": 18122790,
         "libs": [
-          "onnxruntime/capi/onnxruntime.dll"
+          "onnxruntime_ep_webgpu/onnxruntime_providers_webgpu.dll"
+        ]
+      },
+      "windows/arm64": {
+        "name": "onnxruntime-ep-webgpu",
+        "version": "0.6.0",
+        "file": "onnxruntime_ep_webgpu-0.6.0-py3-none-win_arm64.whl",
+        "url": "https://files.pythonhosted.org/packages/22/bf/4633c7635bdc690ac881ac6a7ae56975721753aad3742d2b5a750d77575f/onnxruntime_ep_webgpu-0.6.0-py3-none-win_arm64.whl",
+        "sha256": "f7a32f04edd5cb9d2b43f60f64d6f186ac93f32029b066f243c04b6e4bac24a3",
+        "size": 18903622,
+        "libs": [
+          "onnxruntime_ep_webgpu/onnxruntime_providers_webgpu.dll"
         ]
       }
     }

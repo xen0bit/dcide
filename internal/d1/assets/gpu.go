@@ -79,7 +79,7 @@ func nvidiaDriver() string {
 	return ""
 }
 
-// The libraries ONNX Runtime 1.30's CUDA execution provider (CUDA 13) loads,
+// The libraries ONNX Runtime 1.32's CUDA execution provider (CUDA 13) loads,
 // by the name the loader looks for; cuDNN's sub-libraries are taken from the
 // folder libcudnn is found in.
 var cudaLibs = map[string][]string{

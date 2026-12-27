@@ -34,7 +34,7 @@ const (
 	FetchedModel  = "model"  // d1-2B and ONNX Runtime
 	FetchedSpeech = "speech" // the speech model
 	FetchedGPU    = "gpu"    // the CUDA stack and the q4f16 decoder
-	FetchedWebGPU = "webgpu" // the WebGPU build of ONNX Runtime
+	FetchedWebGPU = "webgpu" // the WebGPU plugin of ONNX Runtime
 )
 
 // GPUBackend is the GPU build this machine runs on: CUDA where there is an
@@ -211,7 +211,7 @@ type GPUReport struct {
 	Missing []string
 }
 
-// WebGPUReport is what was found for the WebGPU build: whether this
+// WebGPUReport is what was found for the WebGPU plugin: whether this
 // machine seems to have a GPU it runs on, and whether it is downloaded.
 type WebGPUReport struct {
 	Candidate bool

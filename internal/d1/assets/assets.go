@@ -68,8 +68,8 @@ type Lock struct {
 		Version string           `json:"version"`
 		CPU     map[string]Wheel `json:"cpu"`
 		CUDA    map[string]Wheel `json:"cuda"`
-		// WebGPU is the build whose WebGPU execution provider runs on any
-		// GPU: Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS.
+		// WebGPU is the plugin whose WebGPU execution provider, loaded into
+		// the CPU build, runs on any GPU: Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS.
 		WebGPU map[string]Wheel `json:"webgpu,omitempty"`
 	} `json:"onnxruntime"`
 	CUDA map[string][]Wheel `json:"cuda"`

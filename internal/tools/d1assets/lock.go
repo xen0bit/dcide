@@ -20,10 +20,11 @@ import (
 // The pins `lock` writes. Change these, run `make d1.lock`, and commit the
 // lock: every build and every download then agrees on the same bytes.
 const (
-	ortVersion = "1.30.0"
-	// webgpuVersion is onnxruntime-webgpu's, which trails onnxruntime's.
-	// dcide asks for C API 18, which every release since 1.18 serves.
-	webgpuVersion = "1.27.0"
+	ortVersion = "1.32.0"
+	// webgpuVersion is onnxruntime-ep-webgpu's: the WebGPU execution provider
+	// as a plugin, loaded into the CPU build above (1.24.4 or newer). It took
+	// over from onnxruntime-webgpu, a whole build, whose last is 1.27.0.
+	webgpuVersion = "0.6.0"
 	// The CPython tag of the wheels the runtime is taken from. Only the shared
 	// library inside is used; the tag just picks one of the identical copies.
 	pyTag = "cp312"
@@ -231,17 +232,20 @@ var gpuPlatforms = map[string]struct{ tag, lib string }{
 	"windows/amd64": {"win_amd64", "onnxruntime/capi/onnxruntime.dll"},
 }
 
-// webgpuPlatforms are those onnxruntime-webgpu ships for. Its library has
-// Dawn linked in; on Windows Dawn loads the DirectX shader compiler, which
-// the wheel carries beside it (see assets' companions).
+// webgpuPlatforms are those onnxruntime-ep-webgpu ships for. Its library has
+// Dawn linked in; on Windows Dawn loads the DirectX shader compiler and a
+// Direct3D 12 runtime, which the wheel carries beside it (see assets'
+// companions).
 var webgpuPlatforms = map[string]struct{ tag, lib string }{
-	"linux/amd64":   {"manylinux_2_28_x86_64", "onnxruntime/capi/libonnxruntime.so." + webgpuVersion},
-	"darwin/arm64":  {"macosx_14_0_arm64", "onnxruntime/capi/libonnxruntime." + webgpuVersion + ".dylib"},
-	"windows/amd64": {"win_amd64", "onnxruntime/capi/onnxruntime.dll"},
+	"linux/amd64":   {"manylinux_2_28_x86_64", "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so"},
+	"linux/arm64":   {"manylinux_2_28_aarch64", "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so"},
+	"darwin/arm64":  {"macosx_14_0_universal2", "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.dylib"},
+	"windows/amd64": {"win_amd64", "onnxruntime_ep_webgpu/onnxruntime_providers_webgpu.dll"},
+	"windows/arm64": {"win_arm64", "onnxruntime_ep_webgpu/onnxruntime_providers_webgpu.dll"},
 }
 
 // cudaWheels are NVIDIA's CUDA 13 and cuDNN 9 libraries, the versions
-// onnxruntime-gpu 1.30 was built against.
+// onnxruntime-gpu 1.30 was built against; 1.32 asks for the same majors.
 var cudaWheels = []struct{ name, version string }{
 	{"nvidia-cuda-runtime", "13.0.96"},
 	{"nvidia-cublas", "13.1.1.3"},
@@ -362,14 +366,14 @@ func lock(ctx context.Context, out string) error {
 	}
 
 	l.ONNXRuntime.WebGPU = map[string]assets.Wheel{}
-	webgpu, err := pypi(ctx, "onnxruntime-webgpu", webgpuVersion)
+	webgpu, err := pypi(ctx, "onnxruntime-ep-webgpu", webgpuVersion)
 	if err != nil {
 		return err
 	}
 	for plat, w := range webgpuPlatforms {
-		wh, ok := pickWheel(webgpu, "onnxruntime-webgpu", []string{w.tag}, true)
+		wh, ok := pickWheel(webgpu, "onnxruntime-ep-webgpu", []string{w.tag}, false)
 		if !ok {
-			return fmt.Errorf("no onnxruntime-webgpu %s wheel for %s", webgpuVersion, plat)
+			return fmt.Errorf("no onnxruntime-ep-webgpu %s wheel for %s", webgpuVersion, plat)
 		}
 		wh.Version, wh.Libs = webgpuVersion, []string{w.lib}
 		l.ONNXRuntime.WebGPU[plat] = wh

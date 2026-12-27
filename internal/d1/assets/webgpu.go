@@ -9,11 +9,11 @@ import (
 	"slices"
 )
 
-// WebGPU is what was found of a GPU the WebGPU build of ONNX Runtime can
+// WebGPU is what was found of a GPU ONNX Runtime's WebGPU plugin can
 // run on: any vendor's (AMD, Intel, NVIDIA, Apple, integrated or not),
 // through Vulkan on Linux, Direct3D 12 on Windows and Metal on macOS.
 type WebGPU struct {
-	// Candidate: the platform has the build and the machine seems to have
+	// Candidate: the platform has the plugin and the machine seems to have
 	// a GPU for it. Whether a session opens is known only by trying.
 	Candidate bool
 	// Cached: the runtime and the decoder it runs (q4, the CPU's) are
@@ -25,14 +25,14 @@ type WebGPU struct {
 // Why is a one-line reason WebGPU is not a candidate, "" when it is.
 func (w WebGPU) Why() string { return w.why }
 
-// WebGPUPlatform reports whether this platform has a WebGPU build of ONNX
-// Runtime.
+// WebGPUPlatform reports whether this platform has ONNX Runtime's WebGPU
+// plugin.
 func WebGPUPlatform() bool {
 	_, _, ok := RuntimeWheel(FlavourWebGPU)
 	return ok
 }
 
-// FindWebGPU looks for what the WebGPU build needs. It never loads anything:
+// FindWebGPU looks for what the WebGPU plugin needs. It never loads anything:
 // on Linux a GPU is a DRM render node and a Vulkan loader, so a container
 // with neither, or a machine whose only Vulkan device is the lavapipe
 // software rasteriser, is not a candidate.
@@ -100,7 +100,7 @@ func vulkanLoader() string {
 	return ""
 }
 
-// FetchWebGPU downloads the WebGPU build of ONNX Runtime and the decoder it
+// FetchWebGPU downloads ONNX Runtime, its WebGPU plugin and the decoder it
 // runs, the q4 one the CPU runs too.
 func FetchWebGPU(ctx context.Context, o *Options) error {
 	if _, err := ResolveRuntime(ctx, RuntimeOptions{Options: *o, Flavour: FlavourWebGPU, Fetch: true}); err != nil {
