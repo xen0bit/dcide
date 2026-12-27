@@ -67,7 +67,19 @@ const (
 	fnReleaseCUDAProviderOptions            = 208
 	fnSessionOptionsAppendExecutionProvider = 216
 	fnAddExternalInitializersFromMemory     = 279
+
+	// Served from API version pluginAPIVersion on.
+	fnRegisterExecutionProviderLibrary        = 301
+	fnUnregisterExecutionProviderLibrary      = 302
+	fnGetEpDevices                            = 303
+	fnSessionOptionsAppendExecutionProviderV2 = 304
+	fnEpDeviceEpName                          = 312
 )
+
+// pluginAPIVersion is the OrtApi version (ONNX Runtime 1.22) that added
+// execution providers in libraries of their own. It is asked for only when
+// one is loaded, so an older library still runs everything else.
+const pluginAPIVersion = 22
 
 const (
 	logError = 3
@@ -151,9 +163,15 @@ type Library struct {
 	Path    string
 	Version string
 	api     unsafe.Pointer // const OrtApi*
+	getAPI  uintptr        // OrtApiBase::GetApi
 
 	mu  sync.Mutex
 	env uintptr // OrtEnv*, created on first use
+
+	// ep is the execution provider LoadPlugin added, and epDevice the
+	// OrtEpDevice* its sessions run on.
+	ep       string
+	epDevice uintptr
 }
 
 var (
@@ -199,10 +217,70 @@ func Load(path string) (*Library, error) {
 	if api == 0 {
 		return nil, fmt.Errorf("%s: onnxruntime %s does not serve C API version %d (1.18 or newer is required)", path, version, apiVersion)
 	}
-	l := &Library{Path: path, Version: version, api: toPointer(api)}
+	l := &Library{Path: path, Version: version, api: toPointer(api), getAPI: getAPI}
 	loaded[path] = l
 	last = l
 	return l, nil
+}
+
+// LoadPlugin opens the onnxruntime library at path with the execution
+// provider ep from the library at plugin. The Library it returns is apart
+// from Load's for the same path, which does not have the provider: what runs
+// on the CPU there is not taken to be on a GPU.
+func LoadPlugin(path, plugin, ep string) (*Library, error) {
+	base, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	key := base.Path + "\x00" + plugin
+	if l, ok := loaded[key]; ok {
+		last = l
+		return l, nil
+	}
+	if call(base.getAPI, pluginAPIVersion) == 0 {
+		return nil, fmt.Errorf("%s: onnxruntime %s cannot load execution providers from other libraries (1.22 or newer is required)", path, base.Version)
+	}
+	l := &Library{Path: base.Path, Version: base.Version, api: base.api, getAPI: base.getAPI, ep: ep}
+	if err := l.register(plugin); err != nil {
+		return nil, err
+	}
+	loaded[key] = l
+	last = l
+	return l, nil
+}
+
+// register loads the plugin into the environment and finds its device.
+func (l *Library) register(plugin string) error {
+	env, err := l.environment()
+	if err != nil {
+		return err
+	}
+	name, path := cString(l.ep), osString(plugin)
+	defer runtime.KeepAlive(name)
+	err = l.do(fnRegisterExecutionProviderLibrary, env, ptrOf(name), ptrOf(path))
+	runtime.KeepAlive(path)
+	if err != nil {
+		return fmt.Errorf("loading %s: %w", plugin, err)
+	}
+	var devices, n uintptr
+	escape(&devices)
+	escape(&n)
+	err = l.do(fnGetEpDevices, env, uintptr(unsafe.Pointer(&devices)), uintptr(unsafe.Pointer(&n)))
+	if err == nil {
+		for i := range n {
+			d := *(*uintptr)(unsafe.Add(toPointer(devices), i*ptrSize))
+			if goString(call(l.fn(fnEpDeviceEpName), d)) == l.ep {
+				l.epDevice = d
+				return nil
+			}
+		}
+		err = fmt.Errorf("%s found no GPU it can use", l.ep)
+	}
+	// Left registered, the name would be refused on the next try.
+	_ = l.do(fnUnregisterExecutionProviderLibrary, env, ptrOf(name))
+	return err
 }
 
 const ptrSize = unsafe.Sizeof(uintptr(0))
@@ -258,8 +336,11 @@ func (l *Library) Providers() ([]string, error) {
 }
 
 // HasProvider reports whether the library was built with the named execution
-// provider (e.g. "CUDAExecutionProvider").
+// provider (e.g. "CUDAExecutionProvider"), or LoadPlugin added it.
 func (l *Library) HasProvider(name string) bool {
+	if l.ep != "" && l.ep == name {
+		return true
+	}
 	ps, err := l.Providers()
 	if err != nil {
 		return false
@@ -401,6 +482,20 @@ func (l *Library) appendProvider(opts uintptr, o SessionOptions) error {
 		}
 		return nil
 	case WebGPU:
+		if l.epDevice != 0 {
+			env, err := l.environment()
+			if err != nil {
+				return err
+			}
+			devices := []uintptr{l.epDevice}
+			err = l.do(fnSessionOptionsAppendExecutionProviderV2, opts, env, ptrOf(devices), 1, 0, 0, 0)
+			runtime.KeepAlive(devices)
+			if err != nil {
+				return fmt.Errorf("WebGPU: %w", err)
+			}
+			return nil
+		}
+		// A build with WebGPU in it (onnxruntime-webgpu), named by the user.
 		name := cString("WebGPU")
 		err := l.do(fnSessionOptionsAppendExecutionProvider, opts, ptrOf(name), 0, 0, 0)
 		runtime.KeepAlive(name)

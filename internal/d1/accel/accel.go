@@ -1,7 +1,7 @@
 // Package accel brings up a GPU build of ONNX Runtime: the CUDA build, for
 // NVIDIA GPUs, with the driver and CUDA libraries found (or fetched) and
-// preloaded; or the WebGPU build, for any GPU. d1 and the speech model share
-// it, and so share the one runtime a process loads.
+// preloaded; or the CPU build with the WebGPU plugin, for any GPU. d1 and
+// the speech model share it, and so share the one runtime a process loads.
 package accel
 
 import (
@@ -18,6 +18,8 @@ const (
 	CUDAProvider   = "CUDAExecutionProvider"
 	WebGPUProvider = "WebGpuExecutionProvider"
 )
+
+var errNoWebGPU = errors.New("the WebGPU plugin of ONNX Runtime is not in the cache; `dcide fetch --gpu` installs it")
 
 // Of is the GPU provider a loaded runtime offers, ort.CPU when it has none.
 func Of(l *ort.Library) ort.Provider {
@@ -66,10 +68,11 @@ func LoadCUDA(ctx context.Context, ao assets.Options, lib string, fetch bool) (*
 	return rt, l, nil
 }
 
-// LoadWebGPU returns the WebGPU build of ONNX Runtime. Unless force, it
-// refuses a machine FindWebGPU sees no GPU on, so that auto never settles
-// for a software rasteriser slower than the CPU build; fetch lets the
-// runtime be downloaded when it is missing.
+// LoadWebGPU returns ONNX Runtime with the WebGPU plugin loaded into it, or
+// lib itself when it was built with WebGPU. Unless force, it refuses a
+// machine FindWebGPU sees no GPU on, so that auto never settles for a
+// software rasteriser slower than the CPU build; fetch lets what is missing
+// be downloaded.
 func LoadWebGPU(ctx context.Context, ao assets.Options, lib string, fetch, force bool) (*assets.Runtime, *ort.Library, error) {
 	if w := assets.FindWebGPU(&ao); !w.Candidate && (!force || !assets.WebGPUPlatform()) {
 		return nil, nil, errors.New(w.Why())
@@ -77,19 +80,37 @@ func LoadWebGPU(ctx context.Context, ao assets.Options, lib string, fetch, force
 	rt, err := assets.ResolveRuntime(ctx, assets.RuntimeOptions{Options: ao, Lib: lib, Flavour: assets.FlavourWebGPU, Fetch: fetch})
 	if err != nil {
 		if errors.Is(err, assets.ErrNotFetched) {
-			return nil, nil, errors.New("the WebGPU build of ONNX Runtime is not in the cache; `dcide fetch --gpu` installs it")
+			return nil, nil, errNoWebGPU
 		}
 		return nil, nil, err
+	}
+	if rt.Plugin == "" { // lib
+		l, err := ort.Load(rt.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if l.HasProvider(WebGPUProvider) {
+			rt.Flavour = assets.FlavourWebGPU
+			if err := ort.Preload(rt.Companions()); err != nil {
+				return nil, nil, fmt.Errorf("loading the shader compiler: %w", err)
+			}
+			return rt, l, nil
+		}
+		rt.Plugin, err = assets.ResolveWebGPUPlugin(ctx, assets.RuntimeOptions{Options: ao, Fetch: fetch})
+		if errors.Is(err, assets.ErrNotFetched) {
+			return nil, nil, errNoWebGPU
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		rt.Flavour = assets.FlavourWebGPU
 	}
 	if err := ort.Preload(rt.Companions()); err != nil {
 		return nil, nil, fmt.Errorf("loading the shader compiler: %w", err)
 	}
-	l, err := ort.Load(rt.Path)
+	l, err := ort.LoadPlugin(rt.Path, rt.Plugin, WebGPUProvider)
 	if err != nil {
 		return nil, nil, err
-	}
-	if !l.HasProvider(WebGPUProvider) {
-		return nil, nil, fmt.Errorf("%s is not a WebGPU build of ONNX Runtime", rt.Path)
 	}
 	return rt, l, nil
 }

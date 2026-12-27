@@ -62,7 +62,7 @@ type Options struct {
 	ORTLib   string // an onnxruntime library to load instead of the pinned one
 	Offline  bool   // never download
 	// FetchGPU lets device auto download what a GPU needs: the CUDA stack
-	// (several gigabytes) or the WebGPU build and the fp16 decoder. Off, auto
+	// (several gigabytes) and the fp16 decoder, or the WebGPU plugin. Off, auto
 	// uses a GPU only when it is already there; the GPU devices always fetch
 	// what they need.
 	FetchGPU bool

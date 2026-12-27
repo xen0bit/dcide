@@ -38,11 +38,11 @@ func (m *modelFlags) assetOptions(o d1.Options, env Env) assets.Options {
 
 // runFetch is `dcide fetch [--gpu] [--audio]`: the model and ONNX Runtime
 // downloaded ahead of the first question, with --gpu what this machine's
-// GPU runs on (the CUDA stack on NVIDIA, else the WebGPU build), and with
+// GPU runs on (the CUDA stack on NVIDIA, else the WebGPU plugin), and with
 // --audio the speech model.
 func runFetch(ctx context.Context, args []string, env Env) error {
 	fs, m := subFlags("fetch")
-	gpu := fs.Bool("gpu", false, "also fetch what the GPU runs on: the CUDA 13 / cuDNN 9 libraries and the q4f16 decoder on NVIDIA (several GB), else the WebGPU build of ONNX Runtime (24 MB)")
+	gpu := fs.Bool("gpu", false, "also fetch what the GPU runs on: the CUDA 13 / cuDNN 9 libraries and the q4f16 decoder on NVIDIA (several GB), else the WebGPU plugin of ONNX Runtime (5 to 19 MB)")
 	backend := fs.String("gpu-backend", "", "with --gpu, the GPU build to fetch instead of this machine's: cuda or webgpu")
 	speech := fs.Bool("audio", false, "also fetch the speech model sound is written down with: Cohere Transcribe 2 (2.3 GB), or the one --asr-model names")
 	help := fs.BoolP("help", "h", false, "show this help")
@@ -83,7 +83,7 @@ func runFetch(ctx context.Context, args []string, env Env) error {
 		case session.FetchedGPU:
 			_, _ = fmt.Fprintf(env.Stderr, "dcide: the CUDA stack and the q4f16 decoder are ready (cache %s)\n", ao.Cache())
 		case session.FetchedWebGPU:
-			_, _ = fmt.Fprintf(env.Stderr, "dcide: the WebGPU build of ONNX Runtime is ready (cache %s)\n", ao.Cache())
+			_, _ = fmt.Fprintf(env.Stderr, "dcide: the WebGPU plugin of ONNX Runtime is ready (cache %s)\n", ao.Cache())
 		}
 	})
 }
