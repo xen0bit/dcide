@@ -61,12 +61,14 @@ same ids as clef-2's `tiktoken.model` on 20,043 test texts.
 ## Accuracy
 
 The reference is Cloudflare's PyTorch code in fp32, over the 12 cases (21 questions, up to 4,865 tokens) in dcide's
-`internal/d1/testdata/reference_clef2.json`. FILL IN: worst and mean difference in probability, and picks changed
-(the last lines of `reference_clef2.py`).
+`internal/d1/testdata/reference_clef2.json`. On the CPU, the q4 graphs are within 0.0374 of PyTorch's probabilities
+(mean 0.0079) and change no picks.
 
 ## Speed and memory
 
-FILL IN: the machine, seconds and peak memory at about 1,000, 4,000 and 8,000 tokens on the CPU, and the same on a GPU.
+On an Intel Core i7-7700 (4 cores, 8 threads) with 62 GiB of RAM, on the CPU with ONNX Runtime 1.32, one question
+takes 28.2 s at 1,042 tokens, 110.9 s at 3,868 tokens and 250.0 s at 8,062 tokens, peaking at 24.2 GiB, 26.2 GiB and
+30.0 GiB of resident memory. A GPU was not measured.
 
 ## How it was made
 

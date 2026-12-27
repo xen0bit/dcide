@@ -103,7 +103,11 @@ uv run export_qwen35_vision.py --weights CLEF2_DIR --out OUT/onnx/vision_encoder
 ```
 
 `check_clef2.py` compares both graphs with transformers' and Cloudflare's code on a tiny random model: the unquantized
-graph is within 1e-5 of PyTorch. The release itself is still to be made: see [CLEF2.md](CLEF2.md).
+graph is within 1e-5 of PyTorch.
+
+Over `internal/d1/testdata/reference_clef2.json` (`internal/tools/d1fixtures/reference_clef2.py`), on the CPU the
+q4 graphs are within 0.0374 of Cloudflare's PyTorch code in fp32 (mean 0.0079), with no answer changed. It is
+published at [billytesterman/clef-2-dcide-ONNX](https://huggingface.co/billytesterman/clef-2-dcide-ONNX).
 
 ## `export_qwen35_vision.py`: a Qwen3.5 or Qwen4 vision tower
 

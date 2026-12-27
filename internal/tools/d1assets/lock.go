@@ -123,8 +123,8 @@ var decisionVariants = map[string]assets.DecisionVariant{
 	// CPU graph's weights too, so they are in both lists; the last _data_1 is
 	// the n-gram table, read from disk on every backend.
 	"clef-2": {
-		Label: "clef-2: Cloudflare, 35B (3B active), text, pictures and video, needs 38 GB of memory (choice, score, noul)", Family: assets.FamilyClef,
-		Repo: "billytesterman/clef-2-dcide-ONNX", Revision: "", License: "apache-2.0", // TODO: the revision, once uploaded (see quantize/CLEF2.md)
+		Label: "clef-2: Cloudflare, 35B (3B active), text, pictures and video, needs 30 GB of memory (choice, score, noul)", Family: assets.FamilyClef,
+		Repo: "billytesterman/clef-2-dcide-ONNX", Revision: "94c2c860031f6b6ba401de7d06c909b11770fc31", License: "apache-2.0",
 		Modalities: []string{assets.Text, assets.Image, assets.Video}, Questions: []string{"noul", "choice", "score"},
 		MaxTokens: 8192,
 		Graphs:    assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4bf16.onnx", Vision: "onnx/vision_encoder_fp16.onnx"},
