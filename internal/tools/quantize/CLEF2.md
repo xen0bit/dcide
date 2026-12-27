@@ -114,7 +114,7 @@ DCIDE_TEST_DEVICE=cuda DCIDE_TEST_CLEF2_DIR=cache DCIDE_TEST_ORT_LIB=$LIB \
 - Correct the numbers for clef-2 in `README.md` (Models) and in the label in `lock.go` with those measured in 4, 5
   and 7. Memory is a projection there now.
 - Add the accuracy to `README.md` in this folder.
-- `make test lint`, delete this file, commit, and open the pull request. It is stacked on `onnxruntime-1.32` (#22).
+- `make test lint`, delete this file, commit, and open the pull request.
 
 ## What has been checked, and what has not
 
