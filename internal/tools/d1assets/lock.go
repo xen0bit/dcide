@@ -117,6 +117,27 @@ var decisionVariants = map[string]assets.DecisionVariant{
 			"tokenizer.json", "tokenizer_config.json", "decision.json", "calibration.json", "config.json", "LICENSE",
 		},
 	},
+	// clef-2 (Apache-2.0): Cloudflare's joint schema head on Qwen4-35B-A3B,
+	// written by internal/tools/quantize/export_clef2.py (its vision tower by
+	// export_qwen35_vision.py). CUDA's graph computes in bf16 and reads the
+	// CPU graph's weights too, so they are in both lists; the last _data_1 is
+	// the n-gram table, read from disk on every backend.
+	"clef-2": {
+		Label: "clef-2: Cloudflare, 35B (3B active), text, pictures and video, needs 30 GB of memory (choice, score, noul)", Family: assets.FamilyClef,
+		Repo: "billytesterman/clef-2-dcide-ONNX", Revision: "94c2c860031f6b6ba401de7d06c909b11770fc31", License: "apache-2.0",
+		Modalities: []string{assets.Text, assets.Image, assets.Video}, Questions: []string{"noul", "choice", "score"},
+		MaxTokens: 8192,
+		Graphs:    assets.Graphs{Decoder: "onnx/model_q4.onnx", DecoderGPU: "onnx/model_q4bf16.onnx", Vision: "onnx/vision_encoder_fp16.onnx"},
+		CPU: []string{
+			"onnx/model_q4.onnx", "onnx/model_q4.onnx_data", "onnx/model_q4.onnx_data_1",
+			"onnx/vision_encoder_fp16.onnx", "onnx/vision_encoder_fp16.onnx_data",
+			"tokenizer.json", "tokenizer_config.json", "decision.json", "calibration.json", "config.json", "LICENSE",
+		},
+		GPU: []string{
+			"onnx/model_q4bf16.onnx", "onnx/model_q4bf16.onnx_data",
+			"onnx/model_q4.onnx_data", "onnx/model_q4.onnx_data_1",
+		},
+	},
 	// VLX-Decide-1.0-2B (OmAI Model License v1.0: commercial use only below
 	// US$10M annual revenue): its text path, exported from onnx-community's
 	// Qwen3.5-2B graph with noncausal attention and VLX's readouts by
@@ -322,6 +343,10 @@ func lock(ctx context.Context, out string) error {
 	l := assets.Lock{}
 	l.Decision.Default, l.Decision.Variants = decisionDefault, map[string]assets.DecisionVariant{}
 	for name, v := range decisionVariants {
+		if v.Revision == "" { // not uploaded yet
+			fmt.Fprintf(os.Stderr, "d1assets: %s has no revision: left out of the lock\n", name)
+			continue
+		}
 		files, err := pinRepo(ctx, v.Repo, v.Revision, append(append([]string(nil), v.CPU...), v.GPU...))
 		if err != nil {
 			return err

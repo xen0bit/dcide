@@ -200,6 +200,20 @@ func TestDecisionVariants(t *testing.T) {
 	}
 }
 
+// TestWantedKeepsSharedWeights: a GPU graph that reads the CPU graph's
+// weights (clef-2's) lists them, and gets them without the CPU graph itself.
+func TestWantedKeepsSharedWeights(t *testing.T) {
+	v := DecisionVariant{
+		Graphs: Graphs{Decoder: "m.onnx", DecoderGPU: "g.onnx"},
+		CPU:    []string{"m.onnx", "m.onnx_data", "m.onnx_data_1", "tokenizer.json"},
+		GPU:    []string{"g.onnx", "g.onnx_data", "m.onnx_data", "m.onnx_data_1"},
+	}
+	want := []string{"tokenizer.json", "g.onnx", "g.onnx_data", "m.onnx_data", "m.onnx_data_1"}
+	if got := wanted(v, true); !slices.Equal(got, want) {
+		t.Fatalf("wanted %v, want %v", got, want)
+	}
+}
+
 func TestWantedSwapsTheDecoderOnCUDA(t *testing.T) {
 	_, v, _ := DecisionVariantOf("d1-omni-2B")
 	got := wanted(v, true)

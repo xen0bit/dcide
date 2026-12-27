@@ -83,10 +83,36 @@ Over `internal/d1/testdata/reference_clef.json` (`internal/tools/d1fixtures/refe
 within 0.017 of Ollaya's fp32 graph, with no answer changed. It is published at
 [billytesterman/clef-flash-dcide-ONNX](https://huggingface.co/billytesterman/clef-flash-dcide-ONNX).
 
-## `export_qwen35_vision.py`: a Qwen3.5 vision tower
+## `export_clef2.py`: clef-2 at 4 and 8 bits
+
+Nobody publishes a graph of Cloudflare/clef-2 (Qwen4-35B-A3B under clef-flash's joint head), so this script writes
+one node by node, with clef-flash's inputs and outputs. It streams the checkpoint, so it needs little memory:
+
+- 4 bits: the experts (`QMoE`) and the n-gram table, which has a file of its own.
+- 8 bits: the other large matrices (`MatMulNBits`).
+- bf16 as published: the embeddings, LM head, routers, norms, convolutions and joint head.
+
+It writes two graphs over the same weights: `model_q4.onnx` computes in fp32, for the CPU and WebGPU, and
+`model_q4bf16.onnx` in bf16, for CUDA, whose `QMoE` has no fp32. Both look up the n-gram table and the embeddings with
+a uint16 `GatherND`, which ONNX Runtime has for the CPU alone, so those 14 GB never go to a GPU.
+
+```bash
+uv run export_clef2.py --dry-run                     # names and shapes only, from the Hub
+uv run export_clef2.py --weights CLEF2_DIR --out OUT
+uv run export_qwen35_vision.py --weights CLEF2_DIR --out OUT/onnx/vision_encoder_fp16.onnx --check
+```
+
+`check_clef2.py` compares both graphs with transformers' and Cloudflare's code on a tiny random model: the unquantized
+graph is within 1e-5 of PyTorch.
+
+Over `internal/d1/testdata/reference_clef2.json` (`internal/tools/d1fixtures/reference_clef2.py`), on the CPU the
+q4 graphs are within 0.0374 of Cloudflare's PyTorch code in fp32 (mean 0.0079), with no answer changed. It is
+published at [billytesterman/clef-2-dcide-ONNX](https://huggingface.co/billytesterman/clef-2-dcide-ONNX).
+
+## `export_qwen35_vision.py`: a Qwen3.5 or Qwen4 vision tower
 
 onnx-community publishes Qwen3.5-2B's vision encoder, but none for the 9B tower that clef-flash carries (27 blocks
-of 1152, merged to 4096). This script exports one from a checkpoint's own `model.visual.*` weights, with the
+of 1152, merged to 4096), nor for clef-2's (the same, merged to 2048). This script exports one from a checkpoint's own `model.visual.*` weights, with the
 2B encoder's interface: `pixel_values` [patches, 1536] and `image_grid_thw` [1, 3] in, `image_features` out. dcide
 calls it once a picture or pair of video frames. The graph reads that one grid: it resamples the position table to
 it, runs full attention (`com.microsoft` MultiHeadAttention), and merges 2x2 blocks. Weights are fp16; inputs and

@@ -18,8 +18,12 @@ func TestVariantTokens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := assets.TokensOf(name); n == 0 || n != want[v.Family] {
-			t.Errorf("%s: %d tokens, and its family %s reads %d", name, n, v.Family, want[v.Family])
+		reads := want[v.Family]
+		if v.MaxTokens > 0 { // its own files' number, as clef-2's decision.json
+			reads = v.MaxTokens
+		}
+		if n := assets.TokensOf(name); n == 0 || n != reads {
+			t.Errorf("%s: %d tokens, and it reads %d", name, n, reads)
 		}
 	}
 	if assets.TokensOf("someone-elses") != 0 {

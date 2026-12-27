@@ -1,8 +1,8 @@
 package d1
 
 // The tokens a pass of each family reads, unless its own files say another
-// number; assets.DecisionVariant.Tokens says the same to those who have not
-// loaded one.
+// number (clef-2's say 8192); assets.DecisionVariant.Tokens says the same to
+// those who have not loaded one.
 const (
 	clefMaxTokens = 4096
 	kevMaxTokens  = 8192

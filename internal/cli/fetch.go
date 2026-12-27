@@ -215,9 +215,10 @@ Output (default: {"answers": {...}, "input_tokens", "seconds", "device"}):
 
 Model:
   -m, --model NAME         the decision model: d1-2B (default), d1-omni-2B
-                           (hears sound itself), d1-3B, clef-flash (9B), the
-                           quick text-only kev, julia and gliner models, and
-                           more; dcide models lists them all
+                           (hears sound itself), d1-3B, clef-flash (9B),
+                           clef-2 (35B, a 38 GB download), the quick text-only
+                           kev, julia and gliner models, and more; dcide
+                           models lists them all
       --device D           auto (default), cpu, gpu (the best GPU), cuda
                            (NVIDIA), webgpu (AMD, Intel, any GPU) or coreml
       --threads N, --gpu-id N, --max-tokens N, --set-size N

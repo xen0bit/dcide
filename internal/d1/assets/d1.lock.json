@@ -2,6 +2,102 @@
   "decision": {
     "default": "d1-2B",
     "variants": {
+      "clef-2": {
+        "label": "clef-2: Cloudflare, 35B (3B active), text, pictures and video, needs 30 GB of memory (choice, score, noul)",
+        "family": "clef",
+        "repo": "billytesterman/clef-2-dcide-ONNX",
+        "revision": "94c2c860031f6b6ba401de7d06c909b11770fc31",
+        "license": "apache-2.0",
+        "modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "questions": [
+          "noul",
+          "choice",
+          "score"
+        ],
+        "max_tokens": 8192,
+        "graphs": {
+          "decoder": "onnx/model_q4.onnx",
+          "decoder_gpu": "onnx/model_q4bf16.onnx",
+          "vision": "onnx/vision_encoder_fp16.onnx"
+        },
+        "cpu": [
+          "onnx/model_q4.onnx",
+          "onnx/model_q4.onnx_data",
+          "onnx/model_q4.onnx_data_1",
+          "onnx/vision_encoder_fp16.onnx",
+          "onnx/vision_encoder_fp16.onnx_data",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "decision.json",
+          "calibration.json",
+          "config.json",
+          "LICENSE"
+        ],
+        "gpu": [
+          "onnx/model_q4bf16.onnx",
+          "onnx/model_q4bf16.onnx_data",
+          "onnx/model_q4.onnx_data",
+          "onnx/model_q4.onnx_data_1"
+        ],
+        "files": {
+          "LICENSE": {
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
+            "size": 11544
+          },
+          "calibration.json": {
+            "sha256": "16180173d812d1f3a051e4eb8f858df495ccfcf15719e875719e8136c97bcfd0",
+            "size": 165
+          },
+          "config.json": {
+            "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+            "size": 3831
+          },
+          "decision.json": {
+            "sha256": "a1b93e0f733024d3001f59ce7430717fa3981df564ae261f00f624110b520d85",
+            "size": 2434
+          },
+          "onnx/model_q4.onnx": {
+            "sha256": "bea0e268d5d5027943947ca0b2d2b7babd5fa270492817535aeb9f4c3b13f757",
+            "size": 869613
+          },
+          "onnx/model_q4.onnx_data": {
+            "sha256": "0d5cec0a4efb76f6ce1f280e8f99efe1eae9b9571d29d6359b01a25f710d0494",
+            "size": 25017176066
+          },
+          "onnx/model_q4.onnx_data_1": {
+            "sha256": "35e5d09284853b8f5f5c45c1ac79085e2277dd89fda06bec036e1494cdcb4d7f",
+            "size": 11840265216
+          },
+          "onnx/model_q4bf16.onnx": {
+            "sha256": "76d8031d6f1f108126789c9d07528c8b87c7e541445d54933bf2cbd9797bb777",
+            "size": 862928
+          },
+          "onnx/model_q4bf16.onnx_data": {
+            "sha256": "ab04400974dfae668997a6fb715fa31687d750a6b70591045b3e3260c27d4930",
+            "size": 2125168640
+          },
+          "onnx/vision_encoder_fp16.onnx": {
+            "sha256": "79d7a9144c202f7e23918948b6b36be52e4e0a7b28aa87ae3c06219ec1961c7e",
+            "size": 358266
+          },
+          "onnx/vision_encoder_fp16.onnx_data": {
+            "sha256": "c1e338fde1f64198ad96f98873c1a0840ff353e8e3b70d6acf673dbad70cc815",
+            "size": 893142496
+          },
+          "tokenizer.json": {
+            "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+            "size": 13305274
+          },
+          "tokenizer_config.json": {
+            "sha256": "530726b89874b5718007a8d85e36a05616c370ce236a90dc5c6fcf7d3d7fb589",
+            "size": 7645
+          }
+        }
+      },
       "clef-flash": {
         "label": "clef-flash: Cloudflare, 9B, text, pictures and video, slow on a CPU (choice, score, noul)",
         "family": "clef",

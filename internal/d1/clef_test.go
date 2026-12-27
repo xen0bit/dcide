@@ -16,7 +16,8 @@ import (
 	"github.com/xen0bit/dcide/internal/d1/ort"
 )
 
-// clefRef is internal/tools/d1fixtures/reference_clef.py's output.
+// clefRef is the output of internal/tools/d1fixtures' reference_clef.py, or
+// of reference_clef2.py, which has no FP32 and leaves out a text's positions.
 type clefRef struct {
 	Cases []struct {
 		Name      string          `json:"name"`
@@ -42,9 +43,9 @@ type clefRef struct {
 	} `json:"cases"`
 }
 
-func loadClefRef(t *testing.T) clefRef {
+func loadClefRef(t *testing.T, file string) clefRef {
 	var ref clefRef
-	testdata.Load(t, "reference_clef.json", &ref)
+	testdata.Load(t, file, &ref)
 	if len(ref.Cases) < 9 {
 		t.Fatalf("only %d cases", len(ref.Cases))
 	}
@@ -56,14 +57,31 @@ func loadClefRef(t *testing.T) clefRef {
 // their 3D positions, each encoder call's pixels, and the question and
 // option spans.
 func TestClefRows(t *testing.T) {
-	fam, err := newMarkerFamily(assets.FamilyClef, familyTokenizer(t, "clef"), nil)
+	testClefRows(t, "clef", "", loadClefRef(t, "reference_clef.json"))
+}
+
+// TestClef2Rows is TestClefRows for clef-2: its tokenizer, and states over
+// clef-flash's 4,096 tokens.
+func TestClef2Rows(t *testing.T) {
+	c := testClefRows(t, "clef2", clef2Decision, loadClefRef(t, "reference_clef2.json"))
+	if r := c.rules(); c.maxTokens != 8192 || r.model != "clef-2" || r.hidden != 2048 || c.pad != 248044 {
+		t.Errorf("clef-2 reads %d tokens, %+v, pad %d", c.maxTokens, r, c.pad)
+	}
+}
+
+// clef2Decision is what dcide reads of export_clef2.py's decision.json.
+const clef2Decision = `{"model": "clef-2", "max_tokens": 8192, "pad": 248044, "contract": {"seq_multiple": 64},
+	"type_index": {"noul": 0, "choice": 1, "score": 2}, "media": {"hidden": 2048}}`
+
+func testClefRows(t *testing.T, tokenizer, decision string, ref clefRef) *clef {
+	fam, err := newMarkerFamily(assets.FamilyClef, familyTokenizer(t, tokenizer), []byte(decision))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := fam.(*clef)
-	for _, cs := range loadClefRef(t).Cases {
+	for _, cs := range ref.Cases {
 		req := vlxCaseRequest(t, cs.State, cs.Questions, cs.Images, cs.Video)
-		media, err := qwenPrepare(req.Media, clefRules)
+		media, err := qwenPrepare(req.Media, c.rules())
 		if err != nil {
 			t.Fatalf("%s: %v", cs.Name, err)
 		}
@@ -78,6 +96,11 @@ func TestClefRows(t *testing.T) {
 		}
 		pos, total := r.extra["position_ids"].I64, int(r.extra["position_ids"].Shape[1])
 		for axis := range 3 {
+			if cs.Positions[axis] == nil && len(media.inputs) == 0 {
+				for i := range cs.IDs {
+					cs.Positions[axis] = append(cs.Positions[axis], int64(i))
+				}
+			}
 			if got := pos[axis*total : axis*total+len(r.ids)]; !slices.Equal(got, cs.Positions[axis]) {
 				t.Errorf("%s: positions on axis %d\n got %v\nwant %v", cs.Name, axis, got, cs.Positions[axis])
 			}
@@ -113,6 +136,7 @@ func TestClefRows(t *testing.T) {
 			t.Errorf("%s: %d padded ids, %d positions", cs.Name, n, total)
 		}
 	}
+	return c
 }
 
 // TestClefAnswers answers the cases with dcide's clef-flash graph, from
@@ -132,7 +156,7 @@ func TestClefAnswers(t *testing.T) {
 	}
 	defer m.Close()
 	worst, worstPT := 0.0, 0.0
-	for _, c := range loadClefRef(t).Cases {
+	for _, c := range loadClefRef(t, "reference_clef.json").Cases {
 		req := vlxCaseRequest(t, c.State, c.Questions, c.Images, c.Video)
 		resp, err := m.Ask(context.Background(), req)
 		if err != nil {
@@ -162,4 +186,82 @@ func TestClefAnswers(t *testing.T) {
 		}
 	}
 	t.Logf("worst against the fp32 graph: %.4f; against Cloudflare's PyTorch model: %.4f", worst, worstPT)
+}
+
+// TestClef2Answers answers clef-2's cases with dcide's graph, from
+// DCIDE_TEST_CLEF2_DIR (export_clef2.py's output) or, when that is "cache",
+// from what `dcide fetch` put there: the only way to CUDA's own graph. The
+// CPU is held to the same graph's answers in Python, a GPU to PyTorch's.
+// DCIDE_TEST_CLEF2_REFERENCE names another reference_clef2.py output, such
+// as a rehearsal's.
+func TestClef2Answers(t *testing.T) {
+	dir, lib := os.Getenv("DCIDE_TEST_CLEF2_DIR"), os.Getenv("DCIDE_TEST_ORT_LIB")
+	if dir == "" || lib == "" {
+		t.Skip("set DCIDE_TEST_CLEF2_DIR and DCIDE_TEST_ORT_LIB to run clef-2")
+	}
+	device := os.Getenv("DCIDE_TEST_DEVICE")
+	if device == "" {
+		device = CPU
+	}
+	var ref clefRef
+	f := os.Getenv("DCIDE_TEST_CLEF2_REFERENCE")
+	rehearsal := f != "" // random weights: quantizing them alone moves answers by 0.13
+	if rehearsal {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &ref); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		ref = loadClefRef(t, "reference_clef2.json")
+	}
+	o := Options{Model: "clef-2", Device: device, ModelDir: dir, ORTLib: lib, Offline: true}
+	if dir == "cache" {
+		o.ModelDir = ""
+	}
+	if !assets.IsDecisionVariant(o.Model) { // before it is pinned, a folder runs under its family's other name
+		o.Model = "clef-flash"
+	}
+	m, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	worst, sum, n, flips := 0.0, 0.0, 0, 0
+	for _, c := range ref.Cases {
+		req := vlxCaseRequest(t, c.State, c.Questions, c.Images, c.Video)
+		resp, err := m.Ask(context.Background(), req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		for i, q := range req.Questions {
+			w := c.Rows[i]
+			if len(w.Q4) == 0 || len(w.PyTorch) == 0 {
+				t.Fatal("reference_clef2.json has no answers yet: run reference_clef2.py without --rows-only")
+			}
+			got := markerProbs(t, m.marker, q.Question, resp.Answers[q.Name].(map[string]any))
+			q4, pt := w.Q4, w.PyTorch
+			if q.Question.Type == "choice" { // the reference's are in name order
+				q4, pt = make([]float64, len(got)), make([]float64, len(got))
+				for k, o := range q.Question.Options {
+					at := slices.Index(w.Options, o.Name)
+					q4[k], pt[k] = w.Q4[at], w.PyTorch[at]
+				}
+			}
+			if d := worstDiff(got, q4); device == CPU && d > 2e-3 {
+				t.Errorf("%s/%s: %v, want %v", c.Name, q.Name, got, q4)
+			}
+			d := worstDiff(got, pt)
+			if device != CPU && !rehearsal && d > 0.15 {
+				t.Errorf("%s/%s on %s: %v, PyTorch %v", c.Name, q.Name, device, got, pt)
+			}
+			if slices.Index(got, slices.Max(got)) != slices.Index(pt, slices.Max(pt)) {
+				flips++
+			}
+			worst, sum, n = math.Max(worst, d), sum+d, n+1
+		}
+	}
+	t.Logf("%s against Cloudflare's PyTorch code: worst %.4f, mean %.4f, %d of %d picks changed", device, worst, sum/float64(n), flips, n)
 }
